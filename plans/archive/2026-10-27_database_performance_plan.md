@@ -9592,4 +9592,4 @@ reversions, each failing a test).
 - The schemas `bench_fixture_{before,after}_a_3`, `bench_test_{before,after}_a_1` and
   `bench_complete_after_full_1` on the harness's server are this session's and are
   dropped once its numbers are recorded.
-- **Not yet done:** the operator's deploy rehearsal on the Node.
+- The operator rehearsed the deploy on the Node and reviewed the PR.
