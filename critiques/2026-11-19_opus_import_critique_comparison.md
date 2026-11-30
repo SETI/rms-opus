@@ -43,19 +43,29 @@ out of the totals. Counts that the earlier critique took over all three packages
 re-measured over `opus_import` alone on both trees, so that like is compared with like
 (section 3).
 
-## Status at a124e126
+## Status at 155a9653
 
-This section records how commit `a124e126` (branch `db-perf-pr-26`) changes this
+This section records how commit `155a9653` (branch `db-perf-pr-26`) changes this
 comparison. The comparison below was written against `2794cd36` and is kept as written,
 with that tree's figures and line numbers. Four squash merges reached the branch after it:
 `acb22dd4` (`[DB · PR-26a]`), `c8fb9d0c` (`[DB · PR-26b]`), `56b917e7` (`[DB · PR-26c]`)
 and `a124e126` (`[DB · PR-26d]`). `2794cd36` is a commit of the PR-26a branch from before
 its squash, so it is not an ancestor of `a124e126`; the merge base is `0eb24745`.
 
+Then `7182147e` and `ceb1dd25` were committed to the branch directly, and `155a9653`
+merged `main` into it without changing a file. Between `a124e126` and `155a9653` only
+`docs/user_guide_deployment.rst`, `pyproject.toml`, `src/opus_deploy/server/README.txt`
+(one line longer after its line 117), `src/opus_import/import_all.py`,
+`src/opus_import/table_schemas/obs_ring_geometry.json` and goldens changed, so every
+other location and command result in this section holds at both. Where the evidence
+names `a124e126` as the commit that made a fix, the fix is in `155a9653` too.
+
 The statuses of the new findings come from the status sections added to the three
 2026-11-19 source reports and the combined report, each checked against the tree at
-`a124e126`. The earlier findings those fixes touch were re-checked at `a124e126` as well.
-The counts below are counted from those tables.
+`a124e126` and re-checked at `155a9653` where a file changed between them. The earlier
+findings those fixes touch were re-checked at `a124e126` as well. The counts below are
+counted from those tables. The open and partly fixed findings are filed as issues; each
+report's status table names the issue for each finding.
 
 ### The new findings
 
@@ -63,15 +73,16 @@ Grouped as section 4 groups them:
 
 | Group | Findings | Fixed | Partly fixed | Open |
 | --- | ---: | ---: | ---: | ---: |
-| 4.1 Branch work | 38 | 24 | 2 | 12 |
+| 4.1 Branch work | 38 | 26 | 0 | 12 |
 | 4.2 Older, missed | 21 | 7 | 1 | 13 |
 | 4.3 On main after `2bfc2a0e` | 2 | 2 | 0 | 0 |
 | 4.4 With a counterpart in the earlier critiques | 19 | 1 | 3 | 15 |
-| **All** | **80** | **34** | **6** | **40** |
+| **All** | **80** | **36** | **4** | **40** |
 
-- **4.1.** Fixed: C1, C2, C7, T5, and D1-D4, D7-D9, D11, D13-D18, D21, D27, D28 and
-  D31-D33. Partly fixed: D6 (the user guide's list of failing steps) and D12 (the
-  `opus_import_all --help` epilog). Open: C4, C5, C8, C11, C12, C15, C16, C21, T8, T13,
+- **4.1.** Fixed: C1, C2, C7, T5, and D1-D4, D6-D9, D11-D18, D21, D27, D28 and
+  D31-D33. D6 (the user guide's list of failing steps) and D12 (the
+  `opus_import_all --help` epilog) were partly fixed at `a124e126`; `7182147e` finished
+  both. Open: C4, C5, C8, C11, C12, C15, C16, C21, T8, T13,
   T14 and T15. The critical finding's defect, C1, is fixed; its structural cause, C5, is
   open.
 - **4.2.** Fixed: C22, D5, D10, D19, D20, D24 and D25. Partly fixed: T2 (the missing and
@@ -111,7 +122,7 @@ One earlier finding is closed, so section 1's and section 2's tallies become:
 
 ### Measurements the fixes changed
 
-| Measure | `2bfc2a0e` (quoted above) | `2794cd36` | `a124e126` |
+| Measure | `2bfc2a0e` (quoted above) | `2794cd36` | `a124e126` and `155a9653` |
 | --- | ---: | ---: | ---: |
 | Coverage floor, `fail_under` | -- | 74 | 79 |
 | Unit tier, `opus_import` statements | 40% | 69.06% (8,313 of 12,038) | 70.00% (8,490 of 12,128) |
@@ -123,9 +134,11 @@ One earlier finding is closed, so section 1's and section 2's tallies become:
 | Lines over 100 characters | 4 | 12 | 8 |
 | `pytest.raises` asserting only the type | 2 of 11 | 18 of 104 | 18 of 112 |
 
-How each `a124e126` figure was measured. The structural and test counts' commands were also
-run on `2794cd36` (through `git archive` or `git grep`) and reproduce that column; its
-coverage figures are the test critique's clean run.
+How each `a124e126` figure was measured; at `155a9653` the floor, the long lines and the
+asserts were measured again and are the same, and no file the other figures count changed.
+The structural and test counts' commands were also run on `2794cd36` (through `git archive`
+or `git grep`) and reproduce that column; its coverage figures are the test critique's
+clean run.
 
 - **Floor:** `pyproject.toml:336`, raised in `56b917e7`.
 - **Unit tier:** the test critique's command, with `PYTHONPATH` unset and the data file
@@ -147,7 +160,7 @@ coverage figures are the test critique's clean run.
 
 ## Executive summary
 
-The section "Status at a124e126" above records how the later fixes change this comparison.
+The section "Status at 155a9653" above records how the later fixes change this comparison.
 
 ### What improved
 

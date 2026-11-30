@@ -66,13 +66,13 @@ which says nothing specific about the import.
    - **main** means every cited line was already on `main`.
 7. Did not open anything under `critiques/` or `plans/`.
 
-## Status at a124e126
+## Status at 155a9653
 
-This section records which findings commit `a124e126` (branch `db-perf-pr-26`) has fixed.
+This section records which findings commit `155a9653` (branch `db-perf-pr-26`) has fixed.
 The findings below were written against `2794cd36` and are kept as written, with that
-tree's line numbers; the line numbers in this section are `a124e126`'s. Every status was
+tree's line numbers; the line numbers in this section are `155a9653`'s. Every status was
 checked by reading the pages, docstrings and code at `a124e126`, not taken from commit
-messages.
+messages, and re-checked at `155a9653` where a file changed between them.
 
 Four squash merges reached the branch after the critiqued tree, and the evidence names the
 one that made each fix: `acb22dd4` (`[DB · PR-26a]`), `c8fb9d0c` (`[DB · PR-26b]`),
@@ -81,50 +81,61 @@ the PR-26a branch from before its squash, so it is not an ancestor of `a124e126`
 base is `0eb24745`. Where a fix's commit is named, the old text is present at the commit
 before it and absent from it, checked with `git show <commit>:<path> | grep`.
 
+Then `7182147e` and `ceb1dd25` were committed to the branch directly, and `155a9653`
+merged `main` into it without changing a file. Between `a124e126` and `155a9653` only
+`docs/user_guide_deployment.rst`, `pyproject.toml`, `src/opus_deploy/server/README.txt`
+(one line longer after its line 117), `src/opus_import/import_all.py`,
+`src/opus_import/table_schemas/obs_ring_geometry.json` and goldens changed, so every
+other location and command result in this section holds at both. Where the evidence
+names `a124e126` as the commit that made a fix, the fix is in `155a9653` too.
+
+The **Issue** column names the issue each open or partly fixed finding is filed under;
+related findings share an issue. "Not filed" marks the ones left as they are on purpose.
+
 Status keys: **Fixed**, the passage now matches the code or is gone; **Partly fixed**, with
-what remains; **Open**, with where the passage is at `a124e126`.
+what remains; **Open**, with where the passage is at `155a9653`.
 
-| ID | Status | Evidence at `a124e126` |
-| --- | --- | --- |
-| D1 | **Fixed** | `acb22dd4`. `docs/dev_guide_import_running.rst:660-662` says a count above the ceiling is lowered to it and named in the `Parallelism` line; `docs/user_guide_installation.rst:826-829` says it is lowered to it. `grep -rn "stops the import before\|exiting non-zero with a fatal message if either" docs/*.rst` prints nothing. |
-| D2 | **Fixed** | `a124e126`. `src/opus_import/steps/do_finalize_mult.py:16-22`: an unpinned field's deleted id stays used, because `mult_field.last_id` never goes down; a pinned field's ids are its `mult_options` list's. |
-| D3 | **Fixed** | `a124e126`. `docs/user_guide_deployment.rst:1012-1021` uses `@<branch, tag or commit>` throughout; `grep -n "db-perf\|For this branch" docs/*.rst` prints nothing. |
-| D4 | **Fixed** | `a124e126`. The refusal now names the finishing steps, `opus_import --finalize`, `--import-dictionary` and `--validate`, then `--write-schema-version` (`src/opus_deploy/server/import_and_deploy/_check_schema_version.sh:36-41`), which is what `src/opus_deploy/server/README.txt:200-207` describes. |
-| D5 | **Fixed** | `a124e126`. `docs/dev_guide_import_fixture.rst:161-175` describes the re-import as checking the delete-then-reload; `grep -c -i upsert docs/dev_guide_import_fixture.rst` gives 0. |
-| D6 | **Partly fixed** | `c8fb9d0c`. The mult step is now in the `--finalize` help (`src/opus_import/cli.py:245`), `main`'s `Raises:` (`cli.py:1092-1107`), the `FINALIZATION_OPTIONS` comment (`src/opus_import/import_all.py:92-94`) and the running chapter's failure rule (`docs/dev_guide_import_running.rst:739-746`). Remaining: `docs/user_guide_deployment.rst:610-613` still names three failing steps, a failed `param_info` build, dictionary import or validation, and still says several steps report a failure through the log rather than the status, which `_run_finishing_step` (`cli.py:934-960`) no longer allows unless `--ignore-errors`. |
-| D7 | **Fixed** | `c8fb9d0c`, by changing the code to match the sentence. `_run_finishing_step` catches `CacheFlushError`, logs it and records the step failed (`src/opus_import/cli.py:957-959`), and the invocation runs its other steps before exiting with failure, so "If emptying the cache fails, the step fails" (`docs/dev_guide_import_running.rst:441-442`) is now accurate, and the failure rule names it (`:742-746`). |
-| D8 | **Fixed** | `a124e126`. `docs/dev_guide_import_db.rst:232-239` gives the command that lists the abstract members from the code, and each of the 52 names it prints appears in both the table and the diagram (checked by grepping each name in each). |
-| D9 | **Fixed** | `a124e126`. `docs/dev_guide_database_schema.rst:1021` describes importers and writers, and `:1043-1044` say what `progress_at` and `state` hold for a writer. |
-| D10 | **Fixed** | `c8fb9d0c`. The sentence is gone; `docs/dev_guide_import_steps.rst:1034-1036` describes the scans as they are. The defect it recorded is fixed in the same commit (combined critique X11). |
-| D11 | **Fixed** | `a124e126`. "About an hour" is replaced by one measured run, 3,032 seconds with six importers sharing 24 workers at `cpu_fraction` 0.8 on the Ring-Moon Systems Node's development workstation (`docs/dev_guide_import_running.rst:823-826`, `docs/user_guide_installation.rst:444-446`); `docs/user_guide_deployment.rst:602` links to the latter, and `README.txt` states no duration. The fixture, testing, steps and database-layer figures are gone. The measurement is stated in two places, without a command or result file. |
-| D12 | **Partly fixed** | `a124e126`. `docs/user_guide_installation.rst:469-475` names the running chapter's full-run section as the reference for every `opus_import_all` option, which documents each option `import_all.py` defines, and states the pass-through rule: the erase, the registration and the importers receive the options, the finishing and requeue invocations do not. Remaining: the `--help` epilog (`src/opus_import/import_all.py:436-437`) still says any other option is passed to every invocation that reads the holdings, which by the guide's own account includes the finishing and requeue invocations that do not receive them. |
-| D13 | **Fixed** | `a124e126`. `docs/dev_guide_layout.rst:53-74` lists every top-level module of `src/opus_import` (each `ls src/opus_import/*.py` basename but `__init__` appears), and the steps docstring (`src/opus_import/steps/__init__.py:1-36`) names every step module; the overview now defers to the steps chapter for the reasons (`docs/dev_guide_import_overview.rst:295-296`). |
-| D14 | **Fixed** | `a124e126`. `docs/dev_guide_import_steps.rst:179` says a full import runs several invocations, which may run at once. |
-| D15 | **Fixed** | `a124e126`. The scorched-earth list includes `import_process` and the `__prev` tables (`docs/dev_guide_import_steps.rst:1244-1256`), and the teardown summary points to that one order (`:1205-1207`). |
-| D16 | **Fixed** | `a124e126`. `docs/dev_guide_import_steps.rst:1167-1170` adds the pending-generation case. |
-| D17 | **Fixed** | `a124e126`. `src/opus_import/steps/do_validate.py:741-745` names the two checks that log below error level and says neither fails the step. |
-| D18 | **Fixed** | `a124e126`. `src/opus_import/steps/do_import.py:42-47` lists `do_import_pool` with the other internal modules, with no number. |
-| D19 | **Fixed** | `a124e126`. `docs/dev_guide_import_config.rst:37-40` calls it the order the import creates the tables and loads their remaining rows, and points to the order they are computed in. |
-| D20 | **Fixed** | `a124e126`. `docs/dev_guide_import_running.rst:36-38` names `OPUS_IMPORT_FAULT`, linked to the fault sites; step 7 (`:667-669`) adds the generation commands. |
-| D21 | **Fixed** | `a124e126`. `docs/user_guide_deployment.rst:715-719` says the update builds and installs first and `--begin-generation` refuses; `:734-738` adds the stopped rebuild to `promote_generation.sh`'s refusals; `src/opus_deploy/server/README.txt:167-168` says the lock is taken right after reading `deploy.env`. |
-| D22 | **Fixed** | `a124e126`. `grep -n "3\.2[0-9]\.[0-9]" src/opus_deploy/server/README.txt` prints nothing; the README uses `==<release>`. |
-| D23 | **Partly fixed** | `a124e126`. The fixture and table-schema instances are gone (`grep -n -i "today\|yet\b\|was excused" docs/dev_guide_import_fixture.rst docs/dev_guide_table_schemas.rst` prints nothing), and the `cli.py` comment no longer says "today" or "once it grows them". Remaining: the comment (`src/opus_import/cli.py:1059-1065`) still describes a commented-out line and the condition for enabling it, kept in `a124e126` on purpose, where the recommendation moves the planned change to an issue. |
-| D24 | **Fixed** | `a124e126`. None of the three counts is in `docs/dev_guide_import_fixture.rst` (`grep -n "62 and 83\|twelve thousand\|two dozen"` prints nothing). |
-| D25 | **Fixed** | `a124e126`. None of the five sentences remains (`grep` for each prints nothing); `docs/user_guide_installation.rst:496-498` says what the scripts import and what to run instead. |
-| D26 | **Open** | Left on purpose: the constants it names have no `:data:` target (combined critique X65). The finding's `grep -ohE` command still counts the literal `BUNDLE_INFO` 12 times in `docs/dev_guide_import*.rst`, and no import chapter writes it with a `:data:` role. |
-| D27 | **Fixed** | `a124e126`. `docs/dev_guide_database_schema.rst:1003` says `finished_at` is `NULL` while an import of the bundle runs, and `docs/dev_guide_import_overview.rst:282-284` says the search tables are re-created and the cache flushed. The `do_django.py:5` instance was not a defect at `2794cd36`: the sentence continues on line 6, which ends with its period. |
-| D28 | **Fixed** | `a124e126`. `grep -n "without this document" docs/dev_guide_database_schema.rst` prints nothing. |
-| D29 | **Fixed** | `a124e126`. Each passage is restated as a rule: `docs/dev_guide_import_overview.rst:234-236` (the warnings are emptied at each bundle's start), `:317-319` (a bundle's primary indexes live in one directory), `:630-633` (`ERRORS.log` is the record a run is checked by). |
-| D30 | **Fixed** | `a124e126`. `awk 'length > 100' $(git ls-files 'src/opus_import/*.py')` finds 8 lines, none in a docstring: SQL strings and comments in `importdb/mysql.py` and a message in `steps/do_schema_version.py:113`. |
-| D31 | **Fixed** | `a124e126`. The comment (`docs/conf.py:259-261`) names the one function and gives the command that lists every function declaring a type parameter `T`. |
-| D32 | **Fixed** | `a124e126`. `docs/dev_guide_import_overview.rst:159` and `docs/dev_guide_database_schema.rst:110` link `opus_import.generations` with a `:mod:` role. |
-| D33 | **Fixed** | `a124e126`. `src/opus_import/import_all.py:6` uses `<installation>/opus.toml`, and `src/opus_deploy/server/README.txt:116-117` gives the log directory. |
+| ID | Status | Evidence at `155a9653` | Issue |
+| --- | --- | --- | --- |
+| D1 | **Fixed** | `acb22dd4`. `docs/dev_guide_import_running.rst:660-662` says a count above the ceiling is lowered to it and named in the `Parallelism` line; `docs/user_guide_installation.rst:826-829` says it is lowered to it. `grep -rn "stops the import before\|exiting non-zero with a fatal message if either" docs/*.rst` prints nothing. | -- |
+| D2 | **Fixed** | `a124e126`. `src/opus_import/steps/do_finalize_mult.py:16-22`: an unpinned field's deleted id stays used, because `mult_field.last_id` never goes down; a pinned field's ids are its `mult_options` list's. | -- |
+| D3 | **Fixed** | `a124e126`. `docs/user_guide_deployment.rst:1012-1021` uses `@<branch, tag or commit>` throughout; `grep -n "db-perf\|For this branch" docs/*.rst` prints nothing. | -- |
+| D4 | **Fixed** | `a124e126`. The refusal now names the finishing steps, `opus_import --finalize`, `--import-dictionary` and `--validate`, then `--write-schema-version` (`src/opus_deploy/server/import_and_deploy/_check_schema_version.sh:36-41`), which is what `src/opus_deploy/server/README.txt:201-208` describes. | -- |
+| D5 | **Fixed** | `a124e126`. `docs/dev_guide_import_fixture.rst:161-175` describes the re-import as checking the delete-then-reload; `grep -c -i upsert docs/dev_guide_import_fixture.rst` gives 0. | -- |
+| D6 | **Fixed** | `c8fb9d0c` and `7182147e`. The mult step is in the `--finalize` help (`src/opus_import/cli.py:245`), `main`'s `Raises:` (`cli.py:1092-1107`), the `FINALIZATION_OPTIONS` comment (`src/opus_import/import_all.py:92-94`) and the running chapter's failure rule (`docs/dev_guide_import_running.rst:739-746`) (`c8fb9d0c`). `docs/user_guide_deployment.rst:611-615` says the import exits with failure, before the schema is marked ready, when a bundle fails or a finishing step reports a failure or logs an error, naming the finalization, the dictionary and the validation as examples rather than a list, which is what `_run_finishing_step` (`cli.py:934-960`) does (`7182147e`). | -- |
+| D7 | **Fixed** | `c8fb9d0c`, by changing the code to match the sentence. `_run_finishing_step` catches `CacheFlushError`, logs it and records the step failed (`src/opus_import/cli.py:957-959`), and the invocation runs its other steps before exiting with failure, so "If emptying the cache fails, the step fails" (`docs/dev_guide_import_running.rst:441-442`) is now accurate, and the failure rule names it (`:742-746`). | -- |
+| D8 | **Fixed** | `a124e126`. `docs/dev_guide_import_db.rst:232-239` gives the command that lists the abstract members from the code, and each of the 52 names it prints appears in both the table and the diagram (checked by grepping each name in each). | -- |
+| D9 | **Fixed** | `a124e126`. `docs/dev_guide_database_schema.rst:1021` describes importers and writers, and `:1043-1044` say what `progress_at` and `state` hold for a writer. | -- |
+| D10 | **Fixed** | `c8fb9d0c`. The sentence is gone; `docs/dev_guide_import_steps.rst:1034-1036` describes the scans as they are. The defect it recorded is fixed in the same commit (combined critique X11). | -- |
+| D11 | **Fixed** | `a124e126`. "About an hour" is replaced by one measured run, 3,032 seconds with six importers sharing 24 workers at `cpu_fraction` 0.8 on the Ring-Moon Systems Node's development workstation (`docs/dev_guide_import_running.rst:823-826`, `docs/user_guide_installation.rst:444-446`); `docs/user_guide_deployment.rst:602` links to the latter, and `README.txt` states no duration. The fixture, testing, steps and database-layer figures are gone. The measurement is stated in two places, without a command or result file. | -- |
+| D12 | **Fixed** | `a124e126` and `7182147e`. `docs/user_guide_installation.rst:469-475` names the running chapter's full-run section as the reference for every `opus_import_all` option, which documents each option `import_all.py` defines, and states the pass-through rule: the erase, the registration and the importers receive the options, the finishing and requeue invocations do not (`a124e126`). The `--help` epilog (`src/opus_import/import_all.py:436-437`) states the same rule (`7182147e`), which is what `prepare_steps` (`:239`, `:241`), `importer_step` (`:259`) and `finish_steps` (`:265-275`) do. | -- |
+| D13 | **Fixed** | `a124e126`. `docs/dev_guide_layout.rst:53-74` lists every top-level module of `src/opus_import` (each `ls src/opus_import/*.py` basename but `__init__` appears), and the steps docstring (`src/opus_import/steps/__init__.py:1-36`) names every step module; the overview now defers to the steps chapter for the reasons (`docs/dev_guide_import_overview.rst:295-296`). | -- |
+| D14 | **Fixed** | `a124e126`. `docs/dev_guide_import_steps.rst:179` says a full import runs several invocations, which may run at once. | -- |
+| D15 | **Fixed** | `a124e126`. The scorched-earth list includes `import_process` and the `__prev` tables (`docs/dev_guide_import_steps.rst:1244-1256`), and the teardown summary points to that one order (`:1205-1207`). | -- |
+| D16 | **Fixed** | `a124e126`. `docs/dev_guide_import_steps.rst:1167-1170` adds the pending-generation case. | -- |
+| D17 | **Fixed** | `a124e126`. `src/opus_import/steps/do_validate.py:741-745` names the two checks that log below error level and says neither fails the step. | -- |
+| D18 | **Fixed** | `a124e126`. `src/opus_import/steps/do_import.py:42-47` lists `do_import_pool` with the other internal modules, with no number. | -- |
+| D19 | **Fixed** | `a124e126`. `docs/dev_guide_import_config.rst:37-40` calls it the order the import creates the tables and loads their remaining rows, and points to the order they are computed in. | -- |
+| D20 | **Fixed** | `a124e126`. `docs/dev_guide_import_running.rst:36-38` names `OPUS_IMPORT_FAULT`, linked to the fault sites; step 7 (`:667-669`) adds the generation commands. | -- |
+| D21 | **Fixed** | `a124e126`. `docs/user_guide_deployment.rst:715-719` says the update builds and installs first and `--begin-generation` refuses; `:734-738` adds the stopped rebuild to `promote_generation.sh`'s refusals; `src/opus_deploy/server/README.txt:168-169` says the lock is taken right after reading `deploy.env`. | -- |
+| D22 | **Fixed** | `a124e126`. `grep -n "3\.2[0-9]\.[0-9]" src/opus_deploy/server/README.txt` prints nothing; the README uses `==<release>`. | -- |
+| D23 | **Partly fixed** | `a124e126`. The fixture and table-schema instances are gone (`grep -n -i "today\|yet\b\|was excused" docs/dev_guide_import_fixture.rst docs/dev_guide_table_schemas.rst` prints nothing), and the `cli.py` comment no longer says "today" or "once it grows them". Remaining: the comment (`src/opus_import/cli.py:1059-1065`) still describes a commented-out line and the condition for enabling it, kept in `a124e126` on purpose, where the recommendation moves the planned change to an issue. | Not filed |
+| D24 | **Fixed** | `a124e126`. None of the three counts is in `docs/dev_guide_import_fixture.rst` (`grep -n "62 and 83\|twelve thousand\|two dozen"` prints nothing). | -- |
+| D25 | **Fixed** | `a124e126`. None of the five sentences remains (`grep` for each prints nothing); `docs/user_guide_installation.rst:496-498` says what the scripts import and what to run instead. | -- |
+| D26 | **Open** | Left on purpose: the constants it names have no `:data:` target (combined critique X65). The finding's `grep -ohE` command still counts the literal `BUNDLE_INFO` 12 times in `docs/dev_guide_import*.rst`, and no import chapter writes it with a `:data:` role. | Not filed |
+| D27 | **Fixed** | `a124e126`. `docs/dev_guide_database_schema.rst:1003` says `finished_at` is `NULL` while an import of the bundle runs, and `docs/dev_guide_import_overview.rst:282-284` says the search tables are re-created and the cache flushed. The `do_django.py:5` instance was not a defect at `2794cd36`: the sentence continues on line 6, which ends with its period. | -- |
+| D28 | **Fixed** | `a124e126`. `grep -n "without this document" docs/dev_guide_database_schema.rst` prints nothing. | -- |
+| D29 | **Fixed** | `a124e126`. Each passage is restated as a rule: `docs/dev_guide_import_overview.rst:234-236` (the warnings are emptied at each bundle's start), `:317-319` (a bundle's primary indexes live in one directory), `:630-633` (`ERRORS.log` is the record a run is checked by). | -- |
+| D30 | **Fixed** | `a124e126`. `awk 'length > 100' $(git ls-files 'src/opus_import/*.py')` finds 8 lines, none in a docstring: SQL strings and comments in `importdb/mysql.py` and a message in `steps/do_schema_version.py:113`. | -- |
+| D31 | **Fixed** | `a124e126`. The comment (`docs/conf.py:259-261`) names the one function and gives the command that lists every function declaring a type parameter `T`. | -- |
+| D32 | **Fixed** | `a124e126`. `docs/dev_guide_import_overview.rst:159` and `docs/dev_guide_database_schema.rst:110` link `opus_import.generations` with a `:mod:` role. | -- |
+| D33 | **Fixed** | `a124e126`. `src/opus_import/import_all.py:6` uses `<installation>/opus.toml`, and `src/opus_deploy/server/README.txt:116-117` gives the log directory. | -- |
 
-**Totals:** 29 Fixed, 3 Partly fixed (D6, D12, D23), 1 Open (D26).
+**Totals:** 31 Fixed, 1 Partly fixed (D23), 1 Open (D26).
 
 ## Executive summary
 
-The section "Status at a124e126" above records which of these findings have since been fixed.
+The section "Status at 155a9653" above records which of these findings have since been fixed.
 
 **Overall.** For its size, the import documentation is unusually thorough and mostly
 accurate:

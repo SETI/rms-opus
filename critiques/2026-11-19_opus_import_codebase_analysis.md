@@ -36,12 +36,13 @@
 Line counts include docstrings unless a finding says otherwise. Paths are relative to the
 repository root.
 
-## Status at a124e126
+## Status at 155a9653
 
-This section records which findings commit `a124e126` (branch `db-perf-pr-26`) has fixed.
+This section records which findings commit `155a9653` (branch `db-perf-pr-26`) has fixed.
 The findings below were written against `2794cd36` and are kept as written, with that
-tree's line numbers; the line numbers in this section are `a124e126`'s. Every status was
-checked by reading the code at `a124e126`, not taken from commit messages.
+tree's line numbers; the line numbers in this section are `155a9653`'s. Every status was
+checked by reading the code at `a124e126`, not taken from commit messages, and
+re-checked at `155a9653` where a file changed between them.
 
 Four squash merges reached the branch after the analyzed tree, and the evidence names the
 one that made each fix: `acb22dd4` (`[DB · PR-26a]`), `c8fb9d0c` (`[DB · PR-26b]`),
@@ -49,40 +50,51 @@ one that made each fix: `acb22dd4` (`[DB · PR-26a]`), `c8fb9d0c` (`[DB · PR-26
 the PR-26a branch from before its squash, so it is not an ancestor of `a124e126`
 (`git merge-base --is-ancestor 2794cd36 a124e126` fails); the merge base is `0eb24745`.
 
-Status keys: **Fixed**, the defect is gone and any test the finding asked for exists;
-**Partly fixed**, with what remains; **Open**, with where the defect is at `a124e126`.
+Then `7182147e` and `ceb1dd25` were committed to the branch directly, and `155a9653`
+merged `main` into it without changing a file. Between `a124e126` and `155a9653` only
+`docs/user_guide_deployment.rst`, `pyproject.toml`, `src/opus_deploy/server/README.txt`
+(one line longer after its line 117), `src/opus_import/import_all.py`,
+`src/opus_import/table_schemas/obs_ring_geometry.json` and goldens changed, so every
+other location and command result in this section holds at both. Where the evidence
+names `a124e126` as the commit that made a fix, the fix is in `155a9653` too.
 
-| ID | Status | Evidence at `a124e126` |
-|---|---|---|
-| C1 | **Fixed** | `c8fb9d0c`. The recovery reads the version row itself (`src/opus_import/steps/do_recover.py:197`) and, on a schema that has one, registers as a writer before the delete and exits as one after it (`:199-204`, `:231-232`), so a pending generation's served rows are retired rather than deleted, in whichever context the recovery runs. `import_tests/test_generations.py:462` kills a `--join` importer holding a bundle of a pending generation, recovers it with `opus_import_all --status --recover`, and finds the served rows unchanged; `tests/opus_import/test_do_recover.py:178` and `:213` cover the unit paths. `Coordinator._context` (`src/opus_import/coordinator.py:443`) still builds a context without the generation state; that structural cause is C5. |
-| C2 | **Fixed** | `c8fb9d0c`. `_commit` and `_rollback` raise `ImportDBError` from the driver's error (`src/opus_import/importdb/mysql.py:2568-2593`), as do `_set_foreign_key_checks` (`:1759`) and the `lock_wait_timeout` set and restore (`:1112`, `:1137`). `ImportDBSuper._restoring` (`src/opus_import/importdb/super.py:1134`) keeps the body's failure and notes a failed restore on it; `foreign_keys_unchecked` (`:1130`) and `_execute_waiting_for_locks` use it. Tests: `tests/opus_import/test_importdb_mysql.py:1581` (a commit that meets a deadlock is run again by `retrying()`), `:1597`, `:1630`, `:1654`. The translation is made at each call site: `_execute` (`super.py:343`) still translates nothing itself, so C8's single helper is still open. |
-| C3 | **Open** | `find src/opus_import -name '*.py' \| xargs wc -l`: `importdb/mysql.py` 2909 lines, `importdb/super.py` 1756, `cli.py` 1566, `steps/do_import.py` 1022. |
-| C4 | **Open** | `grep -c 'raise NotImplementedError' src/opus_import/importdb/super.py` gives 52; `importdb/postgresql.py` and the commented branch at `importdb/__init__.py:117-121` remain; `grep -c MYSQLDB_AVAILABLE src/opus_import/importdb/mysql.py` gives 19. |
-| C5 | **Open** | `git diff 2794cd36 a124e126 -- src/opus_import/context.py` prints nothing; `grep -rnE '^\s*assert (ctx\.)?db is not None' src/opus_import \| wc -l` gives 104. |
-| C6 | **Open** | An `ast` scan of `src/opus_import` finds 17 functions over 100 lines. `cli.main` (`cli.py:1082`) is 485 lines, `_create_argument_parser` 423 and `import_observation_table` 382; `grep -c` finds the limits dictionary 9 times in `cli.py`. |
-| C7 | **Fixed** | `c8fb9d0c`. Every finishing step runs through `_run_finishing_step` (`src/opus_import/cli.py:934-960`), which records it failed when it returns `False`, raises `CacheFlushError`, or logs an error or fatal message while it runs; a failed step refuses `--write-schema-version` and fails the invocation unless `--ignore-errors` (`:1527-1534`). Tests: `tests/opus_import/test_cli.py:671` and `:692` (a cart step that logs "Unable to create cart" leaves the schema unmarked). |
-| C8 | **Open** | `grep -c "except MySQLdb.Error as e:" src/opus_import/importdb/mysql.py` gives 35; the inline `packet_size = 1000` is at `mysql.py:1859` and `:2282`; `grep -c "if self.logger:"` gives 23 in `mysql.py` and 5 in `super.py`. |
-| C9 | **Open** | Unchanged: `get_db` (`importdb/__init__.py:58`), both `__init__`s (`importdb/super.py:262`, `importdb/mysql.py:340`), `update_mult_table` (`steps/do_import_mult.py:456`). |
-| C10 | **Open** | `ImportDBMySQL.__init__` is unchanged: it connects at `importdb/mysql.py:426`, and its later failures raise without closing the connection. |
-| C11 | **Open** | `stream_select` commits unconditionally (`importdb/mysql.py:2476`), `carry_over_sessions` commits or rolls back unconditionally (`:1708`, `:1710`), and `increment_counter` raises after its `UPDATE` (`:2702-2705`). |
-| C12 | **Open** | `SELECT GET_LOCK(%s, -1)` at `importdb/mysql.py:2653`; the `RELEASE_LOCK` results are ignored at `:2667` and `:2874`. |
-| C13 | **Open** | `grep -rnE '^\s*assert ' src/opus_import --include=*.py \| wc -l` gives 276; the three fewer are the `assert obs_row is not None` lines C22's fix removed. The data asserts cited remain at `importdb/mysql.py:2017` and `steps/do_import_pool.py:300`. |
-| C14 | **Open** | Unchanged at `importdb/mysql.py:1007`, `:1022`, `:1041` and `:1202` (`condition.replace('%s', ...)`). |
-| C15 | **Open** | `src/opus_import/coordinator.py` and `import_all.py:115-116` are unchanged; the literals remain at the lines cited. |
-| C16 | **Open** | `bundle_registry.py` and `steps/do_register.py` are unchanged. |
-| C17 | **Open** | `sys.exit(-1)` at `import_util.py:319`; `open()` without `encoding=` at `import_util.py:401` and `steps/do_import_index.py:243`. |
-| C18 | **Open** | Every cited site remains: `importdb/postgresql.py:13-14`, `importdb/__init__.py:26` and `:117-121`, `importdb/mysql.py:732-734` and `:834`, and the always-true `fill_*` callbacks of `steps/do_partables.py` and `steps/do_table_names.py`. The commented `Pds4File.require_shelves(True)` stays at `cli.py:1065`; `a124e126` rewrote its comment to state the condition for enabling it. |
-| C19 | **Partly fixed** | The three untested behaviors now have tests: recovery with a pending generation (`import_tests/test_generations.py:462`), a commit failure inside `retrying()` (`tests/opus_import/test_importdb_mysql.py:1581`), and a cart step that logs an error before `--write-schema-version` (`tests/opus_import/test_cli.py:692`). Remaining: the PDS4 and HST obs classes have no fixture rows (`tests/fixtures/` is unchanged), and nothing tests `ImportDBMySQL.__init__`'s failure branches, of which the unit tier still misses 54 statements in lines 406-579 (the run below). The import suite was not re-run, so its per-module figures are not re-measured. |
-| C20 | **Open** | `mysqlclient`, `rms-pdslogger` and `rms-pdstable` still have no version floor (`pyproject.toml:15`, `:32`, `:33`). |
-| C21 | **Open** | `import_fault.py` is unchanged, and `grep -n OPUS_IMPORT_FAULT src/opus_import/cli.py` prints nothing, so nothing warns when the variable is set. |
-| C22 | **Fixed** | `c8fb9d0c`. A GROUP column whose field method failed, or returned plain values, takes its field's absent value, and the error it logs fails the bundle (`src/opus_import/steps/do_import_obs.py:346-364`); `import_observation_table` always returns a row, and the three `assert obs_row is not None` are gone from `steps/do_import_index.py`. Both indexings are guarded (`do_import_obs.py:140`, `:377`). Tests: `tests/opus_import/test_do_import_obs.py:138`, `:151`, `:166`. |
-| C23 | **Open** | `grep -rn 'cast(' src/opus_import --include=*.py \| wc -l` gives 282; `src/opus_import/obs/` is unchanged apart from `obs/field_types.py`. |
-| C24 | **Open** | `import_util.py` is unchanged; the inference is at `import_util.py:410-430`. |
-| C25 | **Open** | `obs/obs_base_pds3.py:69` and `:75` still test `if filespec is None`. |
-| C26 | **Open** | `src/opus_import/obs/` is unchanged apart from `obs/field_types.py`, which holds none of the duplicates cited. |
-| C27 | **Open** | The bundle lists are still an `if`/`elif` chain (`import_util.py:189-280`). By `wc -l`, `steps/do_import_index.py` is 982 lines, `import_util.py` 985 and `obs/obs_base.py` 963. |
-| C28 | **Open** | Unchanged: `obs/obs_base.py:843`, `:880`, `:921`; `obs/obs_cassini_common.py:680`; `obs/obs_general.py:106-107`; `import_util.py:479`; the field-function wrapper's handler is now `steps/do_import_obs.py:489`. |
-| C29 | **Open** | `log_unknown_target_name` (`import_util.py:941`), the preprocessing hook (`import_util.py:449-455`), the parameters `import_run_field_function` does not read (`steps/do_import_obs.py:467`) and `PlanetGroup.disp_order` (`config_targets/planet_group_mapping.py:18`) remain. |
+The **Issue** column names the issue each open or partly fixed finding is filed under;
+related findings share an issue. "Not filed" marks the ones left as they are on purpose.
+
+Status keys: **Fixed**, the defect is gone and any test the finding asked for exists;
+**Partly fixed**, with what remains; **Open**, with where the defect is at `155a9653`.
+
+| ID | Status | Evidence at `155a9653` | Issue |
+|---|---|---|---|
+| C1 | **Fixed** | `c8fb9d0c`. The recovery reads the version row itself (`src/opus_import/steps/do_recover.py:197`) and, on a schema that has one, registers as a writer before the delete and exits as one after it (`:199-204`, `:231-232`), so a pending generation's served rows are retired rather than deleted, in whichever context the recovery runs. `import_tests/test_generations.py:462` kills a `--join` importer holding a bundle of a pending generation, recovers it with `opus_import_all --status --recover`, and finds the served rows unchanged; `tests/opus_import/test_do_recover.py:178` and `:213` cover the unit paths. `Coordinator._context` (`src/opus_import/coordinator.py:443`) still builds a context without the generation state; that structural cause is C5. | -- |
+| C2 | **Fixed** | `c8fb9d0c`. `_commit` and `_rollback` raise `ImportDBError` from the driver's error (`src/opus_import/importdb/mysql.py:2568-2593`), as do `_set_foreign_key_checks` (`:1759`) and the `lock_wait_timeout` set and restore (`:1112`, `:1137`). `ImportDBSuper._restoring` (`src/opus_import/importdb/super.py:1134`) keeps the body's failure and notes a failed restore on it; `foreign_keys_unchecked` (`:1130`) and `_execute_waiting_for_locks` use it. Tests: `tests/opus_import/test_importdb_mysql.py:1581` (a commit that meets a deadlock is run again by `retrying()`), `:1597`, `:1630`, `:1654`. The translation is made at each call site: `_execute` (`super.py:343`) still translates nothing itself, so C8's single helper is still open. | -- |
+| C3 | **Open** | `find src/opus_import -name '*.py' \| xargs wc -l`: `importdb/mysql.py` 2909 lines, `importdb/super.py` 1756, `cli.py` 1566, `steps/do_import.py` 1022. | #1580 |
+| C4 | **Open** | `grep -c 'raise NotImplementedError' src/opus_import/importdb/super.py` gives 52; `importdb/postgresql.py` and the commented branch at `importdb/__init__.py:117-121` remain; `grep -c MYSQLDB_AVAILABLE src/opus_import/importdb/mysql.py` gives 19. | #1581, #1578 |
+| C5 | **Open** | `git diff 2794cd36 a124e126 -- src/opus_import/context.py` prints nothing; `grep -rnE '^\s*assert (ctx\.)?db is not None' src/opus_import \| wc -l` gives 104. | #1576 |
+| C6 | **Open** | An `ast` scan of `src/opus_import` finds 17 functions over 100 lines. `cli.main` (`cli.py:1082`) is 485 lines, `_create_argument_parser` 423 and `import_observation_table` 382; `grep -c` finds the limits dictionary 9 times in `cli.py`. | #1580 |
+| C7 | **Fixed** | `c8fb9d0c`. Every finishing step runs through `_run_finishing_step` (`src/opus_import/cli.py:934-960`), which records it failed when it returns `False`, raises `CacheFlushError`, or logs an error or fatal message while it runs; a failed step refuses `--write-schema-version` and fails the invocation unless `--ignore-errors` (`:1527-1534`). Tests: `tests/opus_import/test_cli.py:671` and `:692` (a cart step that logs "Unable to create cart" leaves the schema unmarked). | -- |
+| C8 | **Open** | `grep -c "except MySQLdb.Error as e:" src/opus_import/importdb/mysql.py` gives 35; the inline `packet_size = 1000` is at `mysql.py:1859` and `:2282`; `grep -c "if self.logger:"` gives 23 in `mysql.py` and 5 in `super.py`. | #1581 |
+| C9 | **Open** | Unchanged: `get_db` (`importdb/__init__.py:58`), both `__init__`s (`importdb/super.py:262`, `importdb/mysql.py:340`), `update_mult_table` (`steps/do_import_mult.py:456`). | #1581 |
+| C10 | **Open** | `ImportDBMySQL.__init__` is unchanged: it connects at `importdb/mysql.py:426`, and its later failures raise without closing the connection. | #1571 |
+| C11 | **Open** | `stream_select` commits unconditionally (`importdb/mysql.py:2476`), `carry_over_sessions` commits or rolls back unconditionally (`:1708`, `:1710`), and `increment_counter` raises after its `UPDATE` (`:2702-2705`). | #1571 |
+| C12 | **Open** | `SELECT GET_LOCK(%s, -1)` at `importdb/mysql.py:2653`; the `RELEASE_LOCK` results are ignored at `:2667` and `:2874`. | #1571 |
+| C13 | **Open** | `grep -rnE '^\s*assert ' src/opus_import --include=*.py \| wc -l` gives 276; the three fewer are the `assert obs_row is not None` lines C22's fix removed. The data asserts cited remain at `importdb/mysql.py:2017` and `steps/do_import_pool.py:300`. | #1582 |
+| C14 | **Open** | Unchanged at `importdb/mysql.py:1007`, `:1022`, `:1041` and `:1202` (`condition.replace('%s', ...)`). | #1571 |
+| C15 | **Open** | `src/opus_import/coordinator.py` and `import_all.py:115-116` are unchanged; the literals remain at the lines cited. | #1582 |
+| C16 | **Open** | `bundle_registry.py` and `steps/do_register.py` are unchanged. | #1573 |
+| C17 | **Open** | `sys.exit(-1)` at `import_util.py:319`; `open()` without `encoding=` at `import_util.py:401` and `steps/do_import_index.py:243`. | #1575, #1574 |
+| C18 | **Open** | Every cited site remains: `importdb/postgresql.py:13-14`, `importdb/__init__.py:26` and `:117-121`, `importdb/mysql.py:732-734` and `:834`, and the always-true `fill_*` callbacks of `steps/do_partables.py` and `steps/do_table_names.py`. The commented `Pds4File.require_shelves(True)` stays at `cli.py:1065`; `a124e126` rewrote its comment to state the condition for enabling it. | #1581, #1573 |
+| C19 | **Partly fixed** | The three untested behaviors now have tests: recovery with a pending generation (`import_tests/test_generations.py:462`), a commit failure inside `retrying()` (`tests/opus_import/test_importdb_mysql.py:1581`), and a cart step that logs an error before `--write-schema-version` (`tests/opus_import/test_cli.py:692`). Remaining: the PDS4 and HST obs classes have no fixture rows (`tests/fixtures/` is unchanged), and nothing tests `ImportDBMySQL.__init__`'s failure branches, of which the unit tier still misses 54 statements in lines 406-579 (the run below). The import suite was not re-run, so its per-module figures are not re-measured. | #1577 |
+| C20 | **Open** | `mysqlclient`, `rms-pdslogger` and `rms-pdstable` still have no version floor (`pyproject.toml:15`, `:32`, `:33`). | #1574 |
+| C21 | **Open** | `import_fault.py` is unchanged, and `grep -n OPUS_IMPORT_FAULT src/opus_import/cli.py` prints nothing, so nothing warns when the variable is set. | #1573 |
+| C22 | **Fixed** | `c8fb9d0c`. A GROUP column whose field method failed, or returned plain values, takes its field's absent value, and the error it logs fails the bundle (`src/opus_import/steps/do_import_obs.py:346-364`); `import_observation_table` always returns a row, and the three `assert obs_row is not None` are gone from `steps/do_import_index.py`. Both indexings are guarded (`do_import_obs.py:140`, `:377`). Tests: `tests/opus_import/test_do_import_obs.py:138`, `:151`, `:166`. | -- |
+| C23 | **Open** | `grep -rn 'cast(' src/opus_import --include=*.py \| wc -l` gives 282; `src/opus_import/obs/` is unchanged apart from `obs/field_types.py`. | #1582 |
+| C24 | **Open** | `import_util.py` is unchanged; the inference is at `import_util.py:410-430`. | #1572 |
+| C25 | **Open** | `obs/obs_base_pds3.py:69` and `:75` still test `if filespec is None`. | #1572 |
+| C26 | **Open** | `src/opus_import/obs/` is unchanged apart from `obs/field_types.py`, which holds none of the duplicates cited. | #1583 |
+| C27 | **Open** | The bundle lists are still an `if`/`elif` chain (`import_util.py:189-280`). By `wc -l`, `steps/do_import_index.py` is 982 lines, `import_util.py` 985 and `obs/obs_base.py` 963. | #1575, #1580 |
+| C28 | **Open** | Unchanged: `obs/obs_base.py:843`, `:880`, `:921`; `obs/obs_cassini_common.py:680`; `obs/obs_general.py:106-107`; `import_util.py:479`; the field-function wrapper's handler is now `steps/do_import_obs.py:489`. | #1583 |
+| C29 | **Open** | `log_unknown_target_name` (`import_util.py:941`), the preprocessing hook (`import_util.py:449-455`), the parameters `import_run_field_function` does not read (`steps/do_import_obs.py:467`) and `PlanetGroup.disp_order` (`config_targets/planet_group_mapping.py:18`) remain. | #1581 |
 
 **Totals:** 4 Fixed (C1, C2, C7, C22), 1 Partly fixed (C19), 24 Open.
 
@@ -102,7 +114,7 @@ statements (70.00%), 66.27% with branches, against 8,313 of 12,038 (69.06%) and 
 
 ## Summary
 
-The section "Status at a124e126" above records which of these findings have since been fixed.
+The section "Status at 155a9653" above records which of these findings have since been fixed.
 
 The import pipeline passes every mechanical gate.
 

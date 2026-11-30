@@ -30,13 +30,13 @@ database-performance work, measured with
 `git diff --name-status origin/main...HEAD -- tests/opus_import import_tests tests/import_tests`
 (37 Python files added, 22 modified). "Pre-existing" means `origin/main` already had it.
 
-## Status at a124e126
+## Status at 155a9653
 
-This section records which findings commit `a124e126` (branch `db-perf-pr-26`) has fixed.
+This section records which findings commit `155a9653` (branch `db-perf-pr-26`) has fixed.
 The findings below were written against `2794cd36` and are kept as written, with that
-tree's line numbers; the line numbers in this section are `a124e126`'s. Every status was
+tree's line numbers; the line numbers in this section are `155a9653`'s. Every status was
 checked by reading the tests, the CI workflow and the code at `a124e126`, not taken from
-commit messages.
+commit messages, and re-checked at `155a9653` where a file changed between them.
 
 Four squash merges reached the branch after the critiqued tree, and the evidence names the
 one that made each fix: `acb22dd4` (`[DB · PR-26a]`), `c8fb9d0c` (`[DB · PR-26b]`),
@@ -46,29 +46,40 @@ base is `0eb24745`. `git diff --stat 2794cd36 a124e126 -- import_tests tests/imp
 .github` lists only `import_tests/goldens/param_info.tsv`, `import_tests/test_generations.py`,
 `import_tests/test_schema_version.py` and `import_tests/test_unit_layers.py`.
 
-Status keys: **Fixed**, the gap is closed as the recommendation asked; **Partly fixed**,
-with what remains; **Open**, with where the gap is at `a124e126`.
+Then `7182147e` and `ceb1dd25` were committed to the branch directly, and `155a9653`
+merged `main` into it without changing a file. Between `a124e126` and `155a9653` only
+`docs/user_guide_deployment.rst`, `pyproject.toml`, `src/opus_deploy/server/README.txt`
+(one line longer after its line 117), `src/opus_import/import_all.py`,
+`src/opus_import/table_schemas/obs_ring_geometry.json` and goldens changed, so every
+other location and command result in this section holds at both. Where the evidence
+names `a124e126` as the commit that made a fix, the fix is in `155a9653` too.
 
-| ID | Status | Evidence at `a124e126` |
-| --- | --- | --- |
-| T1 | **Partly fixed** | `56b917e7`, with the comment refined in `a124e126`. `fail_under` is 79 (`pyproject.toml:336`), and its comment (`:321-335`) states the rule and names the command that regenerates the figure in place of the stale counts. Remaining: the `test` job still runs the unit tier without coverage (`.github/workflows/run-tests.yml:129`), only `pytest import_tests` is measured (`:195-199`), and nothing combines the two tiers or gates their union. |
-| T2 | **Partly fixed** | `56b917e7`. Parametrized tests on a one-column harness (`tests/opus_import/test_do_import_obs.py:177`) cover each FLAG spelling and an invalid one, a VARCHAR value of another type and one too long, an unparsable REAL and INT, a missed sentinel, values below and above the bounds with and without `val_set_invalid_to_null`, a NULL in a NOT NULL column, an ordinary value, and a field method reported failed (`:203-310`), asserting the stored value and the logged text and level. Remaining: every one of them replaces `import_run_field_function`, so its own missing-method and raising branches (`src/opus_import/steps/do_import_obs.py:478-497`) are still not executed by the unit tier (the run below). The import tier was not re-run. |
-| T3 | **Open** | `src/opus_import/import_util.py` is unchanged, and no test calls `yield_import_bundle_ids`: its three references in the unit tier replace it (`tests/opus_import/conftest.py:445`, `test_queue_importer.py:47`, `test_bundle_registry.py:294`). |
-| T4 | **Open** | `make_context(**kwargs: Any)` is at `tests/opus_import/conftest.py:123`; `RegistryDB`'s `read_rows(columns=...)`, `quote_identifier(name)`, `delete_rows` and static `named_lock_holder` (`:220`, `:238`, `:289`, `:348`) keep the four disagreements; `_RecordingDB` is still defined in four modules. |
-| T5 | **Fixed** | `56b917e7`. `import_tests/test_unit_layers.py` runs against MySQL `--requeue`'s hold, delete and move of a failed bundle (`:286`), `set_next_id` on a table holding rows (`:307`), the index-space budget's query (`:323`), the reads of `generation_problem`, which replaced `generation_command_problem`, for each `opus_import --check` action the deploy chain asks (`:346`), and a bounded-wait rename's lowered and restored `lock_wait_timeout` (`:375`). The `upsert_row` tests remain, as does the method, which still has no caller in `src/` (`grep -rnw upsert_row src/`); the recommendation drops them only with the method. Whether the finding's other listed functions are still reached only by fakes was not re-measured, since the import tier was not run. |
-| T6 | **Open** | `import_tests/test_goldens.py` is unchanged: `reimport` (`:267`) still re-imports into `main_run.schema`. |
-| T7 | **Open** | `import_tests/tools/obs_execution.py` is unchanged; `DEFAULT_REPORT` (`:29`) is still the checkout root's `coverage.json`, read with no freshness check. |
-| T8 | **Open** | The `.pth` name is still fixed (`import_tests/tools/build_run.py:60`), and `[tool.coverage.run]` still leaves the data file in the checkout root. |
-| T9 | **Open** | `subprocess.run` at `import_tests/tools/build_run.py:547` and `:582` and `communicate()` at `:982` still have no timeout; `import_tests/test_coordinator.py:351` still asserts the 5 s bound. |
-| T10 | **Open** | `import_tests/test_recorder_rules.py` and the database-free tests of `import_tests/test_unit_layers.py` (`:55-133`) are still in the database tier. |
-| T11 | **Open** | `pytest.importorskip('MySQLdb')` remains at `tests/opus_import/test_importdb_mysql.py:32`, `test_fresh_import.py:39`, `test_table_swap.py:19` and `test_generations.py:156`. |
-| T12 | **Open** | The finding's command now prints 19 lines, of 112 `pytest.raises` uses (`grep -rn 'pytest.raises(' tests/opus_import import_tests tests/import_tests \| wc -l`); one, `tests/opus_import/test_generations.py:696`, has `match=` on its next line, so 18 still assert only the type. |
-| T13 | **Open** | The finding's command now gives 104; `tests/opus_import/test_coordinator.py` is unchanged. |
-| T14 | **Open** | `tests/opus_import/test_fresh_import.py` and `test_import_pool.py` are unchanged. |
-| T15 | **Open** | The guards remain, among them `import_tests/test_generations.py:296-297`, `:596` and `:702` and `import_tests/test_negative_cases.py:108`. |
-| T16 | **Open** | `tests/opus_import/test_obs_field_annotations.py` is unchanged. |
-| T17 | **Open** | `ls tests/opus_import/test_*.py \| wc -l` gives 35 files, still in one directory. |
-| T18 | **Open** | The stated reason is unchanged at `.github/workflows/run-tests.yml:192-193` and `docs/dev_guide_testing.rst:108`; `import_tests/conftest.py` is unchanged. |
+The **Issue** column names the issue each open or partly fixed finding is filed under;
+related findings share an issue. "Not filed" marks the ones left as they are on purpose.
+
+Status keys: **Fixed**, the gap is closed as the recommendation asked; **Partly fixed**,
+with what remains; **Open**, with where the gap is at `155a9653`.
+
+| ID | Status | Evidence at `155a9653` | Issue |
+| --- | --- | --- | --- |
+| T1 | **Partly fixed** | `56b917e7`, with the comment refined in `a124e126` and `7182147e`. `fail_under` is 79 (`pyproject.toml:336`), and its comment (`:321-335`) states the rule and names the command that regenerates the figure in place of the stale counts. Remaining: the `test` job still runs the unit tier without coverage (`.github/workflows/run-tests.yml:129`), only `pytest import_tests` is measured (`:195-199`), and nothing combines the two tiers or gates their union. | #1577 |
+| T2 | **Partly fixed** | `56b917e7`. Parametrized tests on a one-column harness (`tests/opus_import/test_do_import_obs.py:177`) cover each FLAG spelling and an invalid one, a VARCHAR value of another type and one too long, an unparsable REAL and INT, a missed sentinel, values below and above the bounds with and without `val_set_invalid_to_null`, a NULL in a NOT NULL column, an ordinary value, and a field method reported failed (`:203-310`), asserting the stored value and the logged text and level. Remaining: every one of them replaces `import_run_field_function`, so its own missing-method and raising branches (`src/opus_import/steps/do_import_obs.py:478-497`) are still not executed by the unit tier (the run below). The import tier was not re-run. | #1577 |
+| T3 | **Open** | `src/opus_import/import_util.py` is unchanged, and no test calls `yield_import_bundle_ids`: its three references in the unit tier replace it (`tests/opus_import/conftest.py:445`, `test_queue_importer.py:47`, `test_bundle_registry.py:294`). | #1575 |
+| T4 | **Open** | `make_context(**kwargs: Any)` is at `tests/opus_import/conftest.py:123`; `RegistryDB`'s `read_rows(columns=...)`, `quote_identifier(name)`, `delete_rows` and static `named_lock_holder` (`:220`, `:238`, `:289`, `:348`) keep the four disagreements; `_RecordingDB` is still defined in four modules. | #1578 |
+| T5 | **Fixed** | `56b917e7`. `import_tests/test_unit_layers.py` runs against MySQL `--requeue`'s hold, delete and move of a failed bundle (`:286`), `set_next_id` on a table holding rows (`:307`), the index-space budget's query (`:323`), the reads of `generation_problem`, which replaced `generation_command_problem`, for each `opus_import --check` action the deploy chain asks (`:346`), and a bounded-wait rename's lowered and restored `lock_wait_timeout` (`:375`). The `upsert_row` tests remain, as does the method, which still has no caller in `src/` (`grep -rnw upsert_row src/`); the recommendation drops them only with the method. Whether the finding's other listed functions are still reached only by fakes was not re-measured, since the import tier was not run. | -- |
+| T6 | **Open** | `import_tests/test_goldens.py` is unchanged: `reimport` (`:267`) still re-imports into `main_run.schema`. | #1578 |
+| T7 | **Open** | `import_tests/tools/obs_execution.py` is unchanged; `DEFAULT_REPORT` (`:29`) is still the checkout root's `coverage.json`, read with no freshness check. | #1578 |
+| T8 | **Open** | The `.pth` name is still fixed (`import_tests/tools/build_run.py:60`), and `[tool.coverage.run]` still leaves the data file in the checkout root. | #1578 |
+| T9 | **Open** | `subprocess.run` at `import_tests/tools/build_run.py:547` and `:582` and `communicate()` at `:982` still have no timeout; `import_tests/test_coordinator.py:351` still asserts the 5 s bound. | #1579 |
+| T10 | **Open** | `import_tests/test_recorder_rules.py` and the database-free tests of `import_tests/test_unit_layers.py` (`:55-133`) are still in the database tier. | #1578 |
+| T11 | **Open** | `pytest.importorskip('MySQLdb')` remains at `tests/opus_import/test_importdb_mysql.py:32`, `test_fresh_import.py:39`, `test_table_swap.py:19` and `test_generations.py:156`. | #1578 |
+| T12 | **Open** | The finding's command now prints 19 lines, of 112 `pytest.raises` uses (`grep -rn 'pytest.raises(' tests/opus_import import_tests tests/import_tests \| wc -l`); one, `tests/opus_import/test_generations.py:696`, has `match=` on its next line, so 18 still assert only the type. | #1579 |
+| T13 | **Open** | The finding's command now gives 104; `tests/opus_import/test_coordinator.py` is unchanged. | #1579 |
+| T14 | **Open** | `tests/opus_import/test_fresh_import.py` and `test_import_pool.py` are unchanged. | #1579 |
+| T15 | **Open** | The guards remain, among them `import_tests/test_generations.py:296-297`, `:596` and `:702` and `import_tests/test_negative_cases.py:108`. | #1579 |
+| T16 | **Open** | `tests/opus_import/test_obs_field_annotations.py` is unchanged. | #1579 |
+| T17 | **Open** | `ls tests/opus_import/test_*.py \| wc -l` gives 35 files, still in one directory. | #1579 |
+| T18 | **Open** | The stated reason is unchanged at `.github/workflows/run-tests.yml:192-193` and `docs/dev_guide_testing.rst:108`; `import_tests/conftest.py` is unchanged. | #1578 |
 
 **Totals:** 1 Fixed (T5), 2 Partly fixed (T1, T2), 15 Open.
 
@@ -114,7 +125,7 @@ statements (85.32%; 81.80% with branches) and a gated total of 79.35% against
 
 ## Executive summary
 
-The section "Status at a124e126" above records which of these findings have since been fixed.
+The section "Status at 155a9653" above records which of these findings have since been fixed.
 
 **Strengths.** This is a carefully engineered pair of suites. The unit tier (1,135 tests in
 `tests/opus_import`, plus 29 in `tests/import_tests`) runs in 10.4 s under coverage,

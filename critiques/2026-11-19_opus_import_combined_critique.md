@@ -21,112 +21,125 @@
   coverage report at HEAD, with its data file outside the checkout, and from the test
   critique's clean unit-tier run.
 
-## Status at a124e126
+## Status at 155a9653
 
-This section records which items commit `a124e126` (branch `db-perf-pr-26`) has fixed. The
+This section records which items commit `155a9653` (branch `db-perf-pr-26`) has fixed. The
 items below were written against `2794cd36` and are kept as written, with that tree's line
-numbers; the line numbers in this section are `a124e126`'s. Every status was checked by
-reading the code, tests and documentation at `a124e126`, not taken from commit messages.
-Each source report carries its own status section with the per-finding evidence; this
-table rolls those up, and where an item merges source findings whose statuses differ, it
-says which part remains.
+numbers; the line numbers in this section are `155a9653`'s. Every status was checked by
+reading the code, tests and documentation at `a124e126`, not taken from commit messages,
+and re-checked at `155a9653` where a file changed between them. Each source report carries
+its own status section with the per-finding evidence; this table rolls those up, and where
+an item merges source findings whose statuses differ, it says which part remains.
 
 Four squash merges reached the branch after the critiqued tree: `acb22dd4`
 (`[DB · PR-26a]`), `c8fb9d0c` (`[DB · PR-26b]`), `56b917e7` (`[DB · PR-26c]`) and
 `a124e126` (`[DB · PR-26d]`). `2794cd36` is a commit of the PR-26a branch from before its
 squash, so it is not an ancestor of `a124e126`; the merge base is `0eb24745`.
 
-| Id | Status | Sources | Evidence at `a124e126`, and what remains |
-| --- | --- | --- | --- |
-| X1 | **Partly fixed** | C1 Fixed, C19 (test) Fixed, C5 Open | `c8fb9d0c` fixed the defect: the recovery reads the version row itself and, on a schema with one, deletes as a registered writer (`src/opus_import/steps/do_recover.py:197-204`, `:231-232`), so a pending generation's served rows are retired, not deleted, whichever context recovers. `import_tests/test_generations.py:462` kills a `--join` importer in a pending generation, recovers it with `opus_import_all --status --recover` and finds the served rows intact. Remaining, C5's structural cause: `src/opus_import/context.py` is unchanged (untyped `args`, optional `db` with 104 `assert db is not None`, and `generation_state` meaning both "none" and "not loaded"), and `Coordinator._context` (`coordinator.py:443`) still builds a context without the generation state. |
-| X2 | **Fixed** | C2 Fixed, C19 (test) Fixed | `c8fb9d0c`. `_commit`, `_rollback`, `_set_foreign_key_checks` and the `lock_wait_timeout` set and restore raise `ImportDBError` (`src/opus_import/importdb/mysql.py:2568-2593`, `:1759`, `:1112`, `:1137`), and `ImportDBSuper._restoring` (`importdb/super.py:1134`) keeps the body's failure. A commit that meets a deadlock is run again by `retrying()` (`tests/opus_import/test_importdb_mysql.py:1581`). |
-| X3 | **Partly fixed** | C7 Fixed, D7 Fixed, C19 (test) Fixed, D6 Partly, C18 (`fill_*`) Open | `c8fb9d0c`. Every finishing step runs through `_run_finishing_step` (`src/opus_import/cli.py:934-960`), which fails it on a `False` result, a `CacheFlushError` or an error logged while it runs, and a failed step keeps `--write-schema-version` from marking the schema (`:1527-1534`; `tests/opus_import/test_cli.py:692`). The mult step is in the `--finalize` help, `main`'s docstring, the `FINALIZATION_OPTIONS` comment and the running chapter's rule (`docs/dev_guide_import_running.rst:739-746`). Remaining: `docs/user_guide_deployment.rst:610-613` still lists three failing steps and says several report failure only through the log; `steps/do_partables.py` and `steps/do_table_names.py` still discard `rebuild_tables_by_swap`'s result, whose `fill_*` callbacks always return `True`; and the finishing sequence is not a table of steps (X19). |
-| X4 | **Partly fixed** | T1 Partly, C19 (gaps) Partly | `56b917e7`. `fail_under` is 79 (`pyproject.toml:336`), and the comment (`:321-335`) names the regenerating command instead of the stale counts. Remaining: the unit tier is still unmeasured in CI (`.github/workflows/run-tests.yml:129`), nothing combines the tiers or gates the union, the PDS4 and HST obs classes have no fixture rows, and `ImportDBMySQL.__init__`'s failure paths have no test. |
-| X5 | **Partly fixed** | C22 Fixed, T2 Partly | `c8fb9d0c` fixed the code: a failed GROUP field takes its absent value and fails the bundle rather than the index (`src/opus_import/steps/do_import_obs.py:346-364`), the indexings are guarded (`:140`, `:377`), and the three asserts are gone from `steps/do_import_index.py`. `56b917e7` added a test per validation branch (`tests/opus_import/test_do_import_obs.py:203-310`). Remaining, T2's part: those tests replace `import_run_field_function`, so its missing-method and raising branches (`do_import_obs.py:478-497`) are still not executed by the unit tier. |
-| X6 | **Open** | T3, C17, C27 Open | `src/opus_import/import_util.py` is unchanged and no test calls `yield_import_bundle_ids`. |
-| X7 | **Fixed** | D1 Fixed | `acb22dd4`. `docs/dev_guide_import_running.rst:660-662`; `docs/user_guide_installation.rst:826-829`. |
-| X8 | **Fixed** | D2 Fixed | `a124e126`. `src/opus_import/steps/do_finalize_mult.py:16-22`. |
-| X9 | **Fixed** | D3 Fixed | `a124e126`. `docs/user_guide_deployment.rst:1012-1021`. |
-| X10 | **Open** | C3, C27 Open | By `wc -l`: `importdb/mysql.py` 2909, `importdb/super.py` 1756, `cli.py` 1566, `steps/do_import.py` 1022; `steps/do_import_index.py` 982, `import_util.py` 985, `obs/obs_base.py` 963. |
-| X11 | **Fixed** | D10 Fixed | `c8fb9d0c`. Neither scan has an offset (`src/opus_import/steps/do_validate.py:224-252`); the two pairs the corrected scan found are renumbered (`src/opus_import/table_schemas/obs_ring_geometry.json:2387`, `:2412`); `import_tests/test_schema_version.py:427` plants a slug two rows share and finds both named; the guide sentence is gone (`docs/dev_guide_import_steps.rst:1034-1036`). |
-| X12 | **Open** | C24 Open | `import_util.py:410-430`, unchanged. |
-| X13 | **Partly fixed** | D8 Fixed, C4 Open | `a124e126` fixed the guide: `docs/dev_guide_import_db.rst:232-239` gives the command that lists the contract, and each of the 52 members it prints is in the table and the diagram. Remaining, C4's part: 52 stubs, `importdb/postgresql.py` and the commented branch (`importdb/__init__.py:117-121`) are unchanged. |
-| X14 | **Open** | T4 Open | `tests/opus_import/conftest.py:123`, `:220`, `:238`, `:289`, `:348`; four `_RecordingDB` copies. |
-| X15 | **Fixed** | T5 Fixed | `56b917e7`. `import_tests/test_unit_layers.py:286` (`--requeue`), `:307` (`set_next_id`), `:323` (index-space budget), `:346` (`generation_problem`, which replaced `generation_command_problem`), `:375` (bounded-wait rename). |
-| X16 | **Open** | T6 Open | `import_tests/test_goldens.py:267`, unchanged. |
-| X17 | **Open** | T7 Open | `import_tests/tools/obs_execution.py:29`, unchanged. |
-| X18 | **Open** | T9 Open | `import_tests/tools/build_run.py:547`, `:582`, `:982`; `import_tests/test_coordinator.py:351`. |
-| X19 | **Open** | C6 Open | 17 functions over 100 lines by an `ast` scan; `cli.main` (`cli.py:1082`) is 485 lines. |
-| X20 | **Open** | C8 Open | `grep -c "except MySQLdb.Error as e:" src/opus_import/importdb/mysql.py` gives 35; `packet_size = 1000` at `mysql.py:1859`, `:2282`. |
-| X21 | **Open** | C9 Open | `importdb/__init__.py:58`, `importdb/super.py:262`, `importdb/mysql.py:340`, `steps/do_import_mult.py:456`, unchanged. |
-| X22 | **Open** | C26 Open | `src/opus_import/obs/` is unchanged apart from `obs/field_types.py`. |
-| X23 | **Fixed** | D4 Fixed | `a124e126`. The refusal names the finishing invocations (`src/opus_deploy/server/import_and_deploy/_check_schema_version.sh:36-41`), as `src/opus_deploy/server/README.txt:200-207` describes. |
-| X24 | **Fixed** | D5 Fixed | `a124e126`. `docs/dev_guide_import_fixture.rst:161-175`; the chapter no longer says "upsert". |
-| X25 | **Fixed** | D9 Fixed | `a124e126`. `docs/dev_guide_database_schema.rst:1021`, `:1043-1044`. |
-| X26 | **Fixed** | D11 Fixed | `a124e126`. One measured run, 3,032 seconds with six importers sharing 24 workers (`docs/dev_guide_import_running.rst:823-826`, `docs/user_guide_installation.rst:444-446`); the other figures are gone. It names no command or result file. |
-| X27 | **Partly fixed** | D12 Partly | `a124e126`. `docs/user_guide_installation.rst:469-475` names the reference and states the pass-through rule. Remaining: the `--help` epilog (`src/opus_import/import_all.py:436-437`) still says other options reach every invocation that reads the holdings. |
-| X28 | **Fixed** | D13 Fixed | `a124e126`. `docs/dev_guide_layout.rst:53-74`; `src/opus_import/steps/__init__.py:1-36`. |
-| X29 | **Open** | C10 Open | `importdb/mysql.py:426`, unchanged constructor. |
-| X30 | **Open** | C11 Open | `importdb/mysql.py:2476`, `:1708`, `:1710`, `:2702-2705`. |
-| X31 | **Open** | C12 Open | `importdb/mysql.py:2653`, `:2667`, `:2874`. |
-| X32 | **Open** | C13 Open | 276 asserts (`grep -rnE '^\s*assert ' src/opus_import --include=*.py \| wc -l`); `importdb/mysql.py:2017`, `steps/do_import_pool.py:300`. |
-| X33 | **Open** | C14 Open | `importdb/mysql.py:1007`, `:1022`, `:1041`, `:1202`. |
-| X34 | **Open** | C15 Open | `coordinator.py` and `import_all.py:115-116`, unchanged. |
-| X35 | **Open** | C16 Open | `bundle_registry.py`, `steps/do_register.py`, unchanged. |
-| X36 | **Open** | C17 Open | `import_util.py:401`; `steps/do_import_index.py:243`. |
-| X37 | **Open** | C18, C29, T5 (`upsert_row`) Open | Every cited site remains; `upsert_row` still has no caller in `src/`, and its unit tests remain. |
-| X38 | **Open** | C20 Open | `pyproject.toml:15`, `:32`, `:33`. |
-| X39 | **Partly fixed** | D20 (environment) Fixed, C21 Open | `a124e126` fixed the guide: `docs/dev_guide_import_running.rst:36-38` names `OPUS_IMPORT_FAULT`. Remaining, C21's part: nothing warns at start-up when the variable is set (`grep -n OPUS_IMPORT_FAULT src/opus_import/cli.py` prints nothing), and no second variable arms it. |
-| X40 | **Open** | C23 Open | 282 `cast(` calls. |
-| X41 | **Open** | C25 Open | `obs/obs_base_pds3.py:69`, `:75`. |
-| X42 | **Open** | C27 Open | `src/opus_import/obs/` is unchanged apart from `obs/field_types.py`. |
-| X43 | **Open** | C28 Open | `obs/obs_base.py:843`, `:880`, `:921`; `obs/obs_cassini_common.py:680`; `obs/obs_general.py:106-107`. |
-| X44 | **Open** | T8 Open | `import_tests/tools/build_run.py:60`, unchanged. |
-| X45 | **Open** | T10 Open | `import_tests/test_recorder_rules.py`; `import_tests/test_unit_layers.py:55-133`. |
-| X46 | **Open** | T11, C4 (simulation) Open | `importorskip` at `tests/opus_import/test_importdb_mysql.py:32` and three more; 19 `MYSQLDB_AVAILABLE` in `importdb/mysql.py`. |
-| X47 | **Open** | T12 Open | 18 of 112 `pytest.raises` assert only the type. |
-| X48 | **Open** | T13 Open | The finding's command gives 104. |
-| X49 | **Open** | T14 Open | `tests/opus_import/test_fresh_import.py`, `test_import_pool.py`, unchanged. |
-| X50 | **Open** | T15 Open | `import_tests/test_generations.py:296-297`, `:596`, `:702`; `import_tests/test_negative_cases.py:108`. |
-| X51 | **Open** | T16 Open | `tests/opus_import/test_obs_field_annotations.py`, unchanged. |
-| X52 | **Open** | T17 Open | 35 `test_*.py` files flat in `tests/opus_import/`. |
-| X53 | **Open** | T18 Open | `.github/workflows/run-tests.yml:192-193`; `docs/dev_guide_testing.rst:108`. |
-| X54 | **Fixed** | D14 Fixed | `a124e126`. `docs/dev_guide_import_steps.rst:179`. |
-| X55 | **Fixed** | D15 Fixed | `a124e126`. `docs/dev_guide_import_steps.rst:1205-1207`, `:1244-1256`. |
-| X56 | **Fixed** | D16 Fixed | `a124e126`. `docs/dev_guide_import_steps.rst:1167-1170`. |
-| X57 | **Fixed** | D17 Fixed | `a124e126`. `src/opus_import/steps/do_validate.py:741-745`. |
-| X58 | **Fixed** | D18 Fixed | `a124e126`. `src/opus_import/steps/do_import.py:42-47`. |
-| X59 | **Fixed** | D19 Fixed | `a124e126`. `docs/dev_guide_import_config.rst:37-40`. |
-| X60 | **Fixed** | D21 Fixed, D20 (step 7) Fixed | `a124e126`. `docs/user_guide_deployment.rst:715-719`, `:734-738`; `src/opus_deploy/server/README.txt:167-168`; `docs/dev_guide_import_running.rst:667-669`. |
-| X61 | **Fixed** | D22 Fixed | `a124e126`. `grep -n "3\.2[0-9]\.[0-9]" src/opus_deploy/server/README.txt` prints nothing. |
-| X62 | **Partly fixed** | D23 Partly | `a124e126`. The fixture and table-schema instances are gone, and the `cli.py` comment no longer says "today". Remaining: it still describes a commented-out line and the condition for enabling it (`src/opus_import/cli.py:1059-1065`), kept on purpose, rather than an issue. |
-| X63 | **Fixed** | D24 Fixed | `a124e126`. None of the three counts remains in `docs/dev_guide_import_fixture.rst`. |
-| X64 | **Fixed** | D25 Fixed | `a124e126`. None of the five sentences remains; `docs/user_guide_installation.rst:496-498`. |
-| X65 | **Open** | D26 Open | Left on purpose: the constants still have no attribute docstring, so no `:data:` target. |
-| X66 | **Fixed** | D27 Fixed | `a124e126`. `docs/dev_guide_database_schema.rst:1003`; `docs/dev_guide_import_overview.rst:282-284`. The `do_django.py:5` instance was not a defect at `2794cd36`: its sentence ends on line 6. |
-| X67 | **Fixed** | D28 Fixed | `a124e126`. The disclaimer is gone from `docs/dev_guide_database_schema.rst`. |
-| X68 | **Fixed** | D29 Fixed | `a124e126`. `docs/dev_guide_import_overview.rst:234-236`, `:317-319`, `:630-633`. |
-| X69 | **Fixed** | D30 Fixed | `a124e126`. `awk 'length > 100' $(git ls-files 'src/opus_import/*.py')` finds 8 lines, none in a docstring. |
-| X70 | **Fixed** | D31 Fixed | `a124e126`. `docs/conf.py:259-261`. |
-| X71 | **Fixed** | D32 Fixed | `a124e126`. `docs/dev_guide_import_overview.rst:159`; `docs/dev_guide_database_schema.rst:110`. |
-| X72 | **Fixed** | D33 Fixed | `a124e126`. `src/opus_import/import_all.py:6`; `src/opus_deploy/server/README.txt:116-117`. |
+Then `7182147e` and `ceb1dd25` were committed to the branch directly, and `155a9653`
+merged `main` into it without changing a file. Between `a124e126` and `155a9653` only
+`docs/user_guide_deployment.rst`, `pyproject.toml`, `src/opus_deploy/server/README.txt`
+(one line longer after its line 117), `src/opus_import/import_all.py`,
+`src/opus_import/table_schemas/obs_ring_geometry.json` and goldens changed, so every
+other location and command result in this section holds at both. Where the evidence
+names `a124e126` as the commit that made a fix, the fix is in `155a9653` too.
 
-**Totals:** 28 Fixed, 8 Partly fixed (X1, X3, X4, X5, X13, X27, X39, X62), 36 Open. Of
+The **Issue** column names the issue each open or partly fixed item is filed under;
+related items share an issue. "Not filed" marks the ones left as they are on purpose.
+
+| Id | Status | Sources | Evidence at `155a9653`, and what remains | Issue |
+| --- | --- | --- | --- | --- |
+| X1 | **Partly fixed** | C1 Fixed, C19 (test) Fixed, C5 Open | `c8fb9d0c` fixed the defect: the recovery reads the version row itself and, on a schema with one, deletes as a registered writer (`src/opus_import/steps/do_recover.py:197-204`, `:231-232`), so a pending generation's served rows are retired, not deleted, whichever context recovers. `import_tests/test_generations.py:462` kills a `--join` importer in a pending generation, recovers it with `opus_import_all --status --recover` and finds the served rows intact. Remaining, C5's structural cause: `src/opus_import/context.py` is unchanged (untyped `args`, optional `db` with 104 `assert db is not None`, and `generation_state` meaning both "none" and "not loaded"), and `Coordinator._context` (`coordinator.py:443`) still builds a context without the generation state. | #1576 |
+| X2 | **Fixed** | C2 Fixed, C19 (test) Fixed | `c8fb9d0c`. `_commit`, `_rollback`, `_set_foreign_key_checks` and the `lock_wait_timeout` set and restore raise `ImportDBError` (`src/opus_import/importdb/mysql.py:2568-2593`, `:1759`, `:1112`, `:1137`), and `ImportDBSuper._restoring` (`importdb/super.py:1134`) keeps the body's failure. A commit that meets a deadlock is run again by `retrying()` (`tests/opus_import/test_importdb_mysql.py:1581`). | -- |
+| X3 | **Partly fixed** | C7 Fixed, D7 Fixed, C19 (test) Fixed, D6 Fixed, C18 (`fill_*`) Open | `c8fb9d0c`. Every finishing step runs through `_run_finishing_step` (`src/opus_import/cli.py:934-960`), which fails it on a `False` result, a `CacheFlushError` or an error logged while it runs, and a failed step keeps `--write-schema-version` from marking the schema (`:1527-1534`; `tests/opus_import/test_cli.py:692`). The mult step is in the `--finalize` help, `main`'s docstring, the `FINALIZATION_OPTIONS` comment and the running chapter's rule (`docs/dev_guide_import_running.rst:739-746`). `7182147e` fixed the user guide: `docs/user_guide_deployment.rst:611-615` says a failed bundle or finishing step fails the import, with the steps as examples. Remaining: `steps/do_partables.py` and `steps/do_table_names.py` still discard `rebuild_tables_by_swap`'s result, whose `fill_*` callbacks always return `True`; and the finishing sequence is not a table of steps (X19). | #1573 |
+| X4 | **Partly fixed** | T1 Partly, C19 (gaps) Partly | `56b917e7`. `fail_under` is 79 (`pyproject.toml:336`), and the comment (`:321-335`) names the regenerating command instead of the stale counts. Remaining: the unit tier is still unmeasured in CI (`.github/workflows/run-tests.yml:129`), nothing combines the tiers or gates the union, the PDS4 and HST obs classes have no fixture rows, and `ImportDBMySQL.__init__`'s failure paths have no test. | #1577 |
+| X5 | **Partly fixed** | C22 Fixed, T2 Partly | `c8fb9d0c` fixed the code: a failed GROUP field takes its absent value and fails the bundle rather than the index (`src/opus_import/steps/do_import_obs.py:346-364`), the indexings are guarded (`:140`, `:377`), and the three asserts are gone from `steps/do_import_index.py`. `56b917e7` added a test per validation branch (`tests/opus_import/test_do_import_obs.py:203-310`). Remaining, T2's part: those tests replace `import_run_field_function`, so its missing-method and raising branches (`do_import_obs.py:478-497`) are still not executed by the unit tier. | #1577 |
+| X6 | **Open** | T3, C17, C27 Open | `src/opus_import/import_util.py` is unchanged and no test calls `yield_import_bundle_ids`. | #1575 |
+| X7 | **Fixed** | D1 Fixed | `acb22dd4`. `docs/dev_guide_import_running.rst:660-662`; `docs/user_guide_installation.rst:826-829`. | -- |
+| X8 | **Fixed** | D2 Fixed | `a124e126`. `src/opus_import/steps/do_finalize_mult.py:16-22`. | -- |
+| X9 | **Fixed** | D3 Fixed | `a124e126`. `docs/user_guide_deployment.rst:1012-1021`. | -- |
+| X10 | **Open** | C3, C27 Open | By `wc -l`: `importdb/mysql.py` 2909, `importdb/super.py` 1756, `cli.py` 1566, `steps/do_import.py` 1022; `steps/do_import_index.py` 982, `import_util.py` 985, `obs/obs_base.py` 963. | #1580 |
+| X11 | **Fixed** | D10 Fixed | `c8fb9d0c`. Neither scan has an offset (`src/opus_import/steps/do_validate.py:224-252`); the two pairs the corrected scan found are renumbered, and `ceb1dd25` renumbered the five ring-geometry fields again so the Image Geometry fields come before the Pole fields (`src/opus_import/table_schemas/obs_ring_geometry.json:2338`, `:2363`, `:2387`, `:2412`, `:2437`); `import_tests/test_schema_version.py:427` plants a slug two rows share and finds both named; the guide sentence is gone (`docs/dev_guide_import_steps.rst:1034-1036`). | -- |
+| X12 | **Open** | C24 Open | `import_util.py:410-430`, unchanged. | #1572 |
+| X13 | **Partly fixed** | D8 Fixed, C4 Open | `a124e126` fixed the guide: `docs/dev_guide_import_db.rst:232-239` gives the command that lists the contract, and each of the 52 members it prints is in the table and the diagram. Remaining, C4's part: 52 stubs, `importdb/postgresql.py` and the commented branch (`importdb/__init__.py:117-121`) are unchanged. | #1581 |
+| X14 | **Open** | T4 Open | `tests/opus_import/conftest.py:123`, `:220`, `:238`, `:289`, `:348`; four `_RecordingDB` copies. | #1578 |
+| X15 | **Fixed** | T5 Fixed | `56b917e7`. `import_tests/test_unit_layers.py:286` (`--requeue`), `:307` (`set_next_id`), `:323` (index-space budget), `:346` (`generation_problem`, which replaced `generation_command_problem`), `:375` (bounded-wait rename). | -- |
+| X16 | **Open** | T6 Open | `import_tests/test_goldens.py:267`, unchanged. | #1578 |
+| X17 | **Open** | T7 Open | `import_tests/tools/obs_execution.py:29`, unchanged. | #1578 |
+| X18 | **Open** | T9 Open | `import_tests/tools/build_run.py:547`, `:582`, `:982`; `import_tests/test_coordinator.py:351`. | #1579 |
+| X19 | **Open** | C6 Open | 17 functions over 100 lines by an `ast` scan; `cli.main` (`cli.py:1082`) is 485 lines. | #1580 |
+| X20 | **Open** | C8 Open | `grep -c "except MySQLdb.Error as e:" src/opus_import/importdb/mysql.py` gives 35; `packet_size = 1000` at `mysql.py:1859`, `:2282`. | #1581 |
+| X21 | **Open** | C9 Open | `importdb/__init__.py:58`, `importdb/super.py:262`, `importdb/mysql.py:340`, `steps/do_import_mult.py:456`, unchanged. | #1581 |
+| X22 | **Open** | C26 Open | `src/opus_import/obs/` is unchanged apart from `obs/field_types.py`. | #1583 |
+| X23 | **Fixed** | D4 Fixed | `a124e126`. The refusal names the finishing invocations (`src/opus_deploy/server/import_and_deploy/_check_schema_version.sh:36-41`), as `src/opus_deploy/server/README.txt:201-208` describes. | -- |
+| X24 | **Fixed** | D5 Fixed | `a124e126`. `docs/dev_guide_import_fixture.rst:161-175`; the chapter no longer says "upsert". | -- |
+| X25 | **Fixed** | D9 Fixed | `a124e126`. `docs/dev_guide_database_schema.rst:1021`, `:1043-1044`. | -- |
+| X26 | **Fixed** | D11 Fixed | `a124e126`. One measured run, 3,032 seconds with six importers sharing 24 workers (`docs/dev_guide_import_running.rst:823-826`, `docs/user_guide_installation.rst:444-446`); the other figures are gone. It names no command or result file. | -- |
+| X27 | **Fixed** | D12 Fixed | `a124e126` and `7182147e`. `docs/user_guide_installation.rst:469-475` names the reference and states the pass-through rule (`a124e126`); the `--help` epilog (`src/opus_import/import_all.py:436-437`) states the same rule (`7182147e`). | -- |
+| X28 | **Fixed** | D13 Fixed | `a124e126`. `docs/dev_guide_layout.rst:53-74`; `src/opus_import/steps/__init__.py:1-36`. | -- |
+| X29 | **Open** | C10 Open | `importdb/mysql.py:426`, unchanged constructor. | #1571 |
+| X30 | **Open** | C11 Open | `importdb/mysql.py:2476`, `:1708`, `:1710`, `:2702-2705`. | #1571 |
+| X31 | **Open** | C12 Open | `importdb/mysql.py:2653`, `:2667`, `:2874`. | #1571 |
+| X32 | **Open** | C13 Open | 276 asserts (`grep -rnE '^\s*assert ' src/opus_import --include=*.py \| wc -l`); `importdb/mysql.py:2017`, `steps/do_import_pool.py:300`. | #1582 |
+| X33 | **Open** | C14 Open | `importdb/mysql.py:1007`, `:1022`, `:1041`, `:1202`. | #1571 |
+| X34 | **Open** | C15 Open | `coordinator.py` and `import_all.py:115-116`, unchanged. | #1582 |
+| X35 | **Open** | C16 Open | `bundle_registry.py`, `steps/do_register.py`, unchanged. | #1573 |
+| X36 | **Open** | C17 Open | `import_util.py:401`; `steps/do_import_index.py:243`. | #1574 |
+| X37 | **Open** | C18, C29, T5 (`upsert_row`) Open | Every cited site remains; `upsert_row` still has no caller in `src/`, and its unit tests remain. | #1581 |
+| X38 | **Open** | C20 Open | `pyproject.toml:15`, `:32`, `:33`. | #1574 |
+| X39 | **Partly fixed** | D20 (environment) Fixed, C21 Open | `a124e126` fixed the guide: `docs/dev_guide_import_running.rst:36-38` names `OPUS_IMPORT_FAULT`. Remaining, C21's part: nothing warns at start-up when the variable is set (`grep -n OPUS_IMPORT_FAULT src/opus_import/cli.py` prints nothing), and no second variable arms it. | #1573 |
+| X40 | **Open** | C23 Open | 282 `cast(` calls. | #1582 |
+| X41 | **Open** | C25 Open | `obs/obs_base_pds3.py:69`, `:75`. | #1572 |
+| X42 | **Open** | C27 Open | `src/opus_import/obs/` is unchanged apart from `obs/field_types.py`. | #1583 |
+| X43 | **Open** | C28 Open | `obs/obs_base.py:843`, `:880`, `:921`; `obs/obs_cassini_common.py:680`; `obs/obs_general.py:106-107`. | #1583 |
+| X44 | **Open** | T8 Open | `import_tests/tools/build_run.py:60`, unchanged. | #1578 |
+| X45 | **Open** | T10 Open | `import_tests/test_recorder_rules.py`; `import_tests/test_unit_layers.py:55-133`. | #1578 |
+| X46 | **Open** | T11, C4 (simulation) Open | `importorskip` at `tests/opus_import/test_importdb_mysql.py:32` and three more; 19 `MYSQLDB_AVAILABLE` in `importdb/mysql.py`. | #1578 |
+| X47 | **Open** | T12 Open | 18 of 112 `pytest.raises` assert only the type. | #1579 |
+| X48 | **Open** | T13 Open | The finding's command gives 104. | #1579 |
+| X49 | **Open** | T14 Open | `tests/opus_import/test_fresh_import.py`, `test_import_pool.py`, unchanged. | #1579 |
+| X50 | **Open** | T15 Open | `import_tests/test_generations.py:296-297`, `:596`, `:702`; `import_tests/test_negative_cases.py:108`. | #1579 |
+| X51 | **Open** | T16 Open | `tests/opus_import/test_obs_field_annotations.py`, unchanged. | #1579 |
+| X52 | **Open** | T17 Open | 35 `test_*.py` files flat in `tests/opus_import/`. | #1579 |
+| X53 | **Open** | T18 Open | `.github/workflows/run-tests.yml:192-193`; `docs/dev_guide_testing.rst:108`. | #1578 |
+| X54 | **Fixed** | D14 Fixed | `a124e126`. `docs/dev_guide_import_steps.rst:179`. | -- |
+| X55 | **Fixed** | D15 Fixed | `a124e126`. `docs/dev_guide_import_steps.rst:1205-1207`, `:1244-1256`. | -- |
+| X56 | **Fixed** | D16 Fixed | `a124e126`. `docs/dev_guide_import_steps.rst:1167-1170`. | -- |
+| X57 | **Fixed** | D17 Fixed | `a124e126`. `src/opus_import/steps/do_validate.py:741-745`. | -- |
+| X58 | **Fixed** | D18 Fixed | `a124e126`. `src/opus_import/steps/do_import.py:42-47`. | -- |
+| X59 | **Fixed** | D19 Fixed | `a124e126`. `docs/dev_guide_import_config.rst:37-40`. | -- |
+| X60 | **Fixed** | D21 Fixed, D20 (step 7) Fixed | `a124e126`. `docs/user_guide_deployment.rst:715-719`, `:734-738`; `src/opus_deploy/server/README.txt:168-169`; `docs/dev_guide_import_running.rst:667-669`. | -- |
+| X61 | **Fixed** | D22 Fixed | `a124e126`. `grep -n "3\.2[0-9]\.[0-9]" src/opus_deploy/server/README.txt` prints nothing. | -- |
+| X62 | **Partly fixed** | D23 Partly | `a124e126`. The fixture and table-schema instances are gone, and the `cli.py` comment no longer says "today". Remaining: it still describes a commented-out line and the condition for enabling it (`src/opus_import/cli.py:1059-1065`), kept on purpose, rather than an issue. | Not filed |
+| X63 | **Fixed** | D24 Fixed | `a124e126`. None of the three counts remains in `docs/dev_guide_import_fixture.rst`. | -- |
+| X64 | **Fixed** | D25 Fixed | `a124e126`. None of the five sentences remains; `docs/user_guide_installation.rst:496-498`. | -- |
+| X65 | **Open** | D26 Open | Left on purpose: the constants still have no attribute docstring, so no `:data:` target. | Not filed |
+| X66 | **Fixed** | D27 Fixed | `a124e126`. `docs/dev_guide_database_schema.rst:1003`; `docs/dev_guide_import_overview.rst:282-284`. The `do_django.py:5` instance was not a defect at `2794cd36`: its sentence ends on line 6. | -- |
+| X67 | **Fixed** | D28 Fixed | `a124e126`. The disclaimer is gone from `docs/dev_guide_database_schema.rst`. | -- |
+| X68 | **Fixed** | D29 Fixed | `a124e126`. `docs/dev_guide_import_overview.rst:234-236`, `:317-319`, `:630-633`. | -- |
+| X69 | **Fixed** | D30 Fixed | `a124e126`. `awk 'length > 100' $(git ls-files 'src/opus_import/*.py')` finds 8 lines, none in a docstring. | -- |
+| X70 | **Fixed** | D31 Fixed | `a124e126`. `docs/conf.py:259-261`. | -- |
+| X71 | **Fixed** | D32 Fixed | `a124e126`. `docs/dev_guide_import_overview.rst:159`; `docs/dev_guide_database_schema.rst:110`. | -- |
+| X72 | **Fixed** | D33 Fixed | `a124e126`. `src/opus_import/import_all.py:6`; `src/opus_deploy/server/README.txt:116-117`. | -- |
+
+**Totals:** 29 Fixed, 7 Partly fixed (X1, X3, X4, X5, X13, X39, X62), 36 Open. Of
 the critical and high items, X2, X7, X8 and X9 are fixed; X1 (critical) and X5 have their
 defect fixed and keep the part stated; X4 is partly fixed; X6 and X10 are open.
 
 By source report (each report's own section): code 4 Fixed, 1 Partly fixed, 24 Open; tests
-1 Fixed, 2 Partly fixed, 15 Open; documentation 29 Fixed, 3 Partly fixed, 1 Open.
+1 Fixed, 2 Partly fixed, 15 Open; documentation 31 Fixed, 1 Partly fixed, 1 Open.
 
 **Measurements the fixes changed.** The gated floor is `fail_under = 79`, from 74. The unit
 tier, run with the test critique's command and restricted to `src/opus_import/`, executes
 8,490 of 12,128 statements (70.00%; 66.27% with branches), against 8,313 of 12,038 (69.06%;
-65.08%) at `2794cd36`. The import suite was not re-run, so its figures, the gated total and
-the union in the table below are not re-measured.
+65.08%) at `2794cd36`, measured at `a124e126`; after it no Python statement under
+`src/opus_import/` changed, only one string in `import_all.py`. The import suite was not
+re-run, so its figures, the gated total and the union in the table below are not
+re-measured.
 
 ## Executive summary
 
-The section "Status at a124e126" above records which of these items have since been fixed.
+The section "Status at 155a9653" above records which of these items have since been fixed.
 
 **Overall.** The import pipeline is careful, heavily documented code with strong
 end-to-end tests, and it passes every mechanical gate. Its defects concentrate in the
