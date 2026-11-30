@@ -17,6 +17,12 @@
 #     ./import_and_deploy/update_deploy_scripts.sh @<branch, tag or commit>
 #     ./import_and_deploy/deploy_new_code_only.sh  @<branch, tag or commit>
 #
+# A chain whose usage message offers only a PEP 440 specifier appends its argument to
+# the distribution name, so it takes a revision only as pip's direct reference, which
+# every chain also accepts:
+#
+#     ./import_and_deploy/update_deploy_scripts.sh "@ git+https://github.com/SETI/rms-opus.git@<branch>"
+#
 # It upgrades rms-opus in the environment named by OPUS_DEPLOY_VENV -- the one these
 # commands come from, not any installation that serves anything -- and then rewrites
 # this directory from it, ${SECRETS_DIR} excepted: secrets/ is not part of what ships,
@@ -43,7 +49,7 @@ main() {
         echo
         echo "  <version_spec>  a PEP 440 specifier appended to the distribution name,"
         echo "                  for example '==3.24.1', or '@' and a git branch, tag or"
-        echo "                  commit, for example '@main'. Omit it for the newest release."
+        echo "                  commit, for example '@my-branch'. Omit it for the newest release."
         exit 1
     fi
 

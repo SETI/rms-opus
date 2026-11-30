@@ -73,14 +73,14 @@ everything else the chain needs underneath it, it creates.
    A revision with no release -- a branch, a tag or a commit -- is installed
    from the repository instead. pip builds it from a clone, so the server needs
    git and access to GitHub. Run by hand, pip takes its full direct reference
-   to the repository; for the branch main:
+   to the repository; for a branch named my-branch:
 
     python -m pip install \
-        "rms-opus @ git+https://github.com/SETI/rms-opus.git@main"
+        "rms-opus @ git+https://github.com/SETI/rms-opus.git@my-branch"
 
-   Every script below takes the short form instead, "@" and the same name --
-   "@main" -- wherever it shows "==<release>", and builds that reference from
-   it.
+   Every script below takes the short form, "@" and the same name --
+   "@my-branch" -- wherever it shows "==<release>", and builds that reference
+   from it.
 
 2. This directory, and its configuration.
 
@@ -166,13 +166,22 @@ deploy against another release's application.
 
 Wherever a release is named, "@" and a git branch, tag or commit names a
 revision with no release instead, which pip builds from a clone of the
-repository (the server needs git). For the branch main:
+repository (the server needs git). For a branch named my-branch:
 
-    ./import_and_deploy/update_deploy_scripts.sh @main
-    ./import_and_deploy/deploy_new_code_only.sh @main
+    ./import_and_deploy/update_deploy_scripts.sh @my-branch
+    ./import_and_deploy/deploy_new_code_only.sh @my-branch
 
-A script takes only that short form, and installs
-"rms-opus @ git+https://github.com/SETI/rms-opus.git@main" from it.
+From that a script installs
+
+    rms-opus @ git+https://github.com/SETI/rms-opus.git@my-branch
+
+and it takes the long form too. Use the long form to move a chain from a
+release to a revision: a chain whose usage message offers only a release
+appends its argument to the distribution name, so the long form is the one it
+hands pip intact.
+
+    ./import_and_deploy/update_deploy_scripts.sh \
+        "@ git+https://github.com/SETI/rms-opus.git@my-branch"
 
 Then the deploy itself, and which one it is depends on the release. One deploy
 runs at a time: each takes a lock on deploy.lock in OPUS_DIR right after

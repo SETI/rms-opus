@@ -76,19 +76,25 @@ argument:
 
 * ``==<release>`` for a release from PyPI.
 * ``@`` and a branch, tag or commit of the GitHub repository for a revision with no
-  release. For the branch ``main`` that is ``@main``.
+  release. For a branch named ``my-branch`` that is ``@my-branch``.
+* The same revision as pip's direct reference to the repository, with the distribution
+  name left off: ``"@ git+https://github.com/SETI/rms-opus.git@my-branch"``.
 
 ::
 
     ./import_and_deploy/update_deploy_scripts.sh ==<release>
-    ./import_and_deploy/update_deploy_scripts.sh @main
+    ./import_and_deploy/update_deploy_scripts.sh @my-branch
+    ./import_and_deploy/update_deploy_scripts.sh "@ git+https://github.com/SETI/rms-opus.git@my-branch"
 
-A script takes only that short form, and builds pip's reference to the repository from it:
-``@main`` installs ``rms-opus @ git+https://github.com/SETI/rms-opus.git@main``. That long
-form is written out only where pip is run by hand, to create the deploy environment the
-first time (:ref:`user_guide_installation`). The commands below show ``==<release>``;
-``@<branch>`` goes in the same place, and :ref:`user_guide_deployment_revision` says what
-else a revision with no release needs.
+A script turns the short form into the long one: ``@my-branch`` installs
+``rms-opus @ git+https://github.com/SETI/rms-opus.git@my-branch``. **Use the long form to
+move a chain from a release to a revision.** A chain whose usage message offers only a
+release appends its argument to the distribution name, so the long form is the one it
+hands pip intact; after that update, every script takes either form. Where pip is run by
+hand, to create the deploy environment the first time, it takes the reference with the
+name in front (:ref:`user_guide_installation`). The commands below show ``==<release>``; a
+revision goes in the same place, and :ref:`user_guide_deployment_revision` says what else
+a revision with no release needs.
 
 .. _user_guide_deployment_refresh:
 
@@ -1029,9 +1035,12 @@ Deploying a revision with no release
 
 A branch under review, or any commit, is deployed with the same commands as a release,
 giving ``@`` and the branch, tag or commit where a release's ``==<release>`` would go:
-``@main`` for the branch ``main``. That short form is the whole argument; each script
-turns it into pip's direct reference to the repository,
-``rms-opus @ git+https://github.com/SETI/rms-opus.git@<branch, tag or commit>``. pip builds
+``@my-branch`` for a branch named ``my-branch``. Each script turns that short form into
+pip's direct reference to the repository,
+``rms-opus @ git+https://github.com/SETI/rms-opus.git@<branch, tag or commit>``, and takes
+the reference itself as well, written ``"@ git+https://github.com/SETI/rms-opus.git@<branch>"``;
+the first ``update_deploy_scripts.sh`` from a chain that offers only a release needs that
+long form (:ref:`user_guide_deployment_order`). pip builds
 the distribution from a clone of the repository, so the server needs ``git`` and access to
 GitHub, and the installation reports a development version. On a test server, an import
 of a revision and a deploy of its database, and then an incremental update::

@@ -30,7 +30,7 @@ if [[ $# < 1 || $# > 2 ]]; then
     echo "  <version_spec>  a PEP 440 specifier appended to the distribution name,"
     echo "                  for example '==3.23.0', or '@' and a git branch, tag or"
     echo "                  commit to install an unreleased revision, for example"
-    echo "                  '@main'. Omit it to install the newest release."
+    echo "                  '@my-branch'. Omit it to install the newest release."
     exit 1
 fi
 

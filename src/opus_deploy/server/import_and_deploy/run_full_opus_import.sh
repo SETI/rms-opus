@@ -4,7 +4,7 @@
 #
 #   <version_spec>  a PEP 440 specifier appended to the distribution name, for
 #                   example '==3.23.0', or '@' and a git branch, tag or commit to
-#                   install an unreleased revision, for example '@main'
+#                   install an unreleased revision, for example '@my-branch'
 #                   (_version_spec.sh). Omit it to install the newest release.
 #
 export IMPORT_SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )

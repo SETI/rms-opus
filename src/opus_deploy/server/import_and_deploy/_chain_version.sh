@@ -51,7 +51,9 @@ fi
 # A git revision's version is not known until pip has built it, so it cannot be compared
 # either; the reminder names the command that makes the two the same.
 if [[ ${OPUS_VERSION_SPEC:-} == @* ]]; then
-    echo "Deploying the git revision ${OPUS_VERSION_SPEC#@}. If these scripts did not come from"
+    GIT_REVISION=${OPUS_VERSION_SPEC#@}
+    GIT_REVISION=${GIT_REVISION# }
+    echo "Deploying the git revision ${GIT_REVISION#git+}. If these scripts did not come from"
     echo "it, refresh them first:"
     echo "  ${IMPORT_SCRIPT_DIR}/update_deploy_scripts.sh \"${OPUS_VERSION_SPEC}\""
 fi

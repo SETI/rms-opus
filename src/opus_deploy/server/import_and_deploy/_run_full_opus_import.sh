@@ -2,7 +2,7 @@
 set -e
 
 # A version spec (_version_spec.sh): a PEP 440 specifier appended to the
-# distribution name ("==3.23.0"), "@" and a git ref ("@main"), or empty for the
+# distribution name ("==3.23.0"), "@" and a git ref ("@my-branch"), or empty for the
 # newest release.
 export OPUS_VERSION_SPEC=${1:-}
 

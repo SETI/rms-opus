@@ -36,10 +36,32 @@ _ACCEPTED = [
     ('@v3.25.0', f'rms-opus @ git+{_REPOSITORY}@v3.25.0'),
     ('@feature/x_1', f'rms-opus @ git+{_REPOSITORY}@feature/x_1'),
     ('@208b19c0', f'rms-opus @ git+{_REPOSITORY}@208b19c0'),
+    (f'@ git+{_REPOSITORY}@my-branch', f'rms-opus @ git+{_REPOSITORY}@my-branch'),
+    (f'@git+{_REPOSITORY}@my-branch', f'rms-opus @ git+{_REPOSITORY}@my-branch'),
+    (
+        '@ git+https://github.com/someone/rms-opus@v3.25.0',
+        'rms-opus @ git+https://github.com/someone/rms-opus@v3.25.0',
+    ),
 ]
 
 #: Arguments the helper refuses.
-_REFUSED = ['3.25.0', 'review-branch', '@', '@-x', '@a..b', '@a b', '@a;rm', 'main@x']
+_REFUSED = [
+    '3.25.0',
+    'review-branch',
+    '@',
+    '@-x',
+    '@a..b',
+    '@a b',
+    '@a;rm',
+    'main@x',
+    f'@ git+{_REPOSITORY}',
+    f'@ git+{_REPOSITORY}@',
+    f'@  git+{_REPOSITORY}@my-branch',
+    '@ git+http://github.com/SETI/rms-opus.git@my-branch',
+    f'@ git+{_REPOSITORY}@a..b',
+    f'@ git+{_REPOSITORY}@a;rm',
+    f'rms-opus @ git+{_REPOSITORY}@my-branch',
+]
 
 
 def _source(tmp_path: Path, call: str) -> tuple[int, str]:
@@ -70,7 +92,7 @@ def _source(tmp_path: Path, call: str) -> tuple[int, str]:
 def test_a_spec_is_accepted_and_turned_into_what_pip_installs(
     tmp_path: Path, spec: str, needed: str
 ) -> None:
-    """A PEP 440 specifier is appended to the name; a git ref names the repository."""
+    """A PEP 440 specifier is appended to the name; a git ref or reference names a repository."""
     status, output = _source(
         tmp_path,
         f'is_version_spec {shlex.quote(spec)} && opus_requirement {shlex.quote(spec)}',
@@ -88,7 +110,7 @@ def test_anything_else_is_refused(tmp_path: Path, spec: str) -> None:
     )
     assert status == 3
     assert f"deploy_x.sh: '{spec}' is not a version spec" in output
-    assert "'@main'" in output
+    assert "'@my-branch'" in output
 
 
 @pytest.mark.skipif(BASH is None, reason='needs bash')
@@ -129,3 +151,40 @@ def test_a_deploy_takes_a_git_ref(tmp_path: Path) -> None:
     assert status == 0, output
     assert ran[-1].startswith('promote ')
     assert 'Version spec: @review-branch' in output
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+def test_a_deploy_takes_a_direct_reference(tmp_path: Path) -> None:
+    """The long form deploys like the short one."""
+    spec = f'@ git+{_REPOSITORY}@review-branch'
+    status, output, ran = run_deploy(tmp_path, 'import_and_deploy/deploy_new_code_only.sh', spec)
+    assert status == 0, output
+    assert ran[-1].startswith('promote ')
+    assert f'Version spec: {spec}' in output
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize(
+    ('spec', 'revision'),
+    [('@review-branch', 'review-branch'), (f'@ git+{_REPOSITORY}@x', f'{_REPOSITORY}@x')],
+)
+def test_the_chain_check_names_the_revision(tmp_path: Path, spec: str, revision: str) -> None:
+    """``_chain_version.sh`` names the revision either form gives, and the refresh."""
+    chain = tmp_path / 'chain'
+    scripts.write_scripts(chain)
+    assert BASH is not None
+    finished = subprocess.run(  # nosec B603 - bash and the packaged file
+        [BASH, '-c', 'source "$IMPORT_SCRIPT_DIR/_chain_version.sh"'],
+        env={
+            'PATH': '/usr/bin:/bin',
+            'SCRIPT_DIR': str(chain),
+            'IMPORT_SCRIPT_DIR': str(chain / 'import_and_deploy'),
+            'OPUS_VERSION_SPEC': spec,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert finished.returncode == 0, finished.stderr
+    assert f'Deploying the git revision {revision}. ' in finished.stdout
+    assert f'update_deploy_scripts.sh "{spec}"' in finished.stdout

@@ -5,7 +5,7 @@
 #
 #   <version_spec>  a PEP 440 specifier appended to the distribution name, for
 #                   example '==3.23.0', or '@' and a git branch, tag or commit, for
-#                   example '@main' (_version_spec.sh). Omit it to install what is
+#                   example '@my-branch' (_version_spec.sh). Omit it to install what is
 #                   being served: its release, or the commit it was built from.
 #   --continue      write into the pending generation an earlier update began, rather
 #                   than beginning one: to break an update into several commands, each

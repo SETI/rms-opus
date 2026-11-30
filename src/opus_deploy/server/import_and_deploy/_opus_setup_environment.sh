@@ -18,7 +18,7 @@
 #
 # Inputs (exported by the caller): OPUS_SRC_DIR, OPUS_DIR_NAME, OPUS_DB_NAME,
 # OPUS_LOG_DIR and everything _read_deploy_env.sh exports. OPUS_VERSION_SPEC is
-# optional: a PEP 440 specifier ("==3.23.0") or "@" and a git ref ("@main"), which
+# optional: a PEP 440 specifier ("==3.23.0") or "@" and a git ref ("@my-branch"), which
 # opus_requirement (_version_spec.sh) turns into what pip installs.
 #
 # Exports: OPUS_CONFIG, pointing at the opus.toml written here. This file is
