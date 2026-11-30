@@ -71,6 +71,25 @@ Deploying a release onto a running site
 Bringing a server up from nothing is :ref:`user_guide_installation`, in six steps ending
 with the first deploy. This is every deploy after that one.
 
+**Every script names what it installs the same way**, with a version spec as its last
+argument:
+
+* ``==<release>`` for a release from PyPI.
+* ``@`` and a branch, tag or commit of the GitHub repository for a revision with no
+  release. For the branch ``main`` that is ``@main``.
+
+::
+
+    ./import_and_deploy/update_deploy_scripts.sh ==<release>
+    ./import_and_deploy/update_deploy_scripts.sh @main
+
+A script takes only that short form, and builds pip's reference to the repository from it:
+``@main`` installs ``rms-opus @ git+https://github.com/SETI/rms-opus.git@main``. That long
+form is written out only where pip is run by hand, to create the deploy environment the
+first time (:ref:`user_guide_installation`). The commands below show ``==<release>``;
+``@<branch>`` goes in the same place, and :ref:`user_guide_deployment_revision` says what
+else a revision with no release needs.
+
 .. _user_guide_deployment_refresh:
 
 **It starts with the scripts themselves.** They ship inside the distribution, so a copy on
@@ -1009,7 +1028,10 @@ Deploying a revision with no release
 ------------------------------------
 
 A branch under review, or any commit, is deployed with the same commands as a release,
-giving ``@<branch, tag or commit>`` where a release's ``==<release>`` would go. pip builds
+giving ``@`` and the branch, tag or commit where a release's ``==<release>`` would go:
+``@main`` for the branch ``main``. That short form is the whole argument; each script
+turns it into pip's direct reference to the repository,
+``rms-opus @ git+https://github.com/SETI/rms-opus.git@<branch, tag or commit>``. pip builds
 the distribution from a clone of the repository, so the server needs ``git`` and access to
 GitHub, and the installation reports a development version. On a test server, an import
 of a revision and a deploy of its database, and then an incremental update::

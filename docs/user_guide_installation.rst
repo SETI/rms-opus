@@ -218,13 +218,17 @@ distribution once, by hand, into an environment of its own::
 are deploying.
 
 **To install a revision with no release** -- a branch under review, a tag or a commit --
-name it in place of the release, as pip's direct reference to the repository::
+name it in place of the release. Here pip is run by hand, so it takes pip's full direct
+reference to the repository; for the branch ``main``::
 
-    python -m pip install "rms-opus @ git+https://github.com/SETI/rms-opus.git@<branch>"
+    python -m pip install "rms-opus @ git+https://github.com/SETI/rms-opus.git@main"
 
-pip builds it from a clone, so the server needs ``git`` and access to GitHub. Every step
-below then takes ``@<branch>`` wherever it shows ``==<release>``, and each script installs
-that revision the same way (:ref:`user_guide_deployment_revision`).
+pip builds it from a clone, so the server needs ``git`` and access to GitHub. Every script
+below takes the short form instead, ``@`` and the same name -- ``@main`` -- wherever it
+shows ``==<release>``, and builds that direct reference from it
+(:ref:`user_guide_deployment_revision`)::
+
+    ./import_and_deploy/run_full_opus_import.sh @main
 
 **This environment does not serve anything.** It exists so that the scripts have commands
 to run; the installations that serve and import are built by the scripts under
