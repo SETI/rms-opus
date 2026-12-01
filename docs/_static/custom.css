@@ -2,3 +2,15 @@
 .wy-nav-content {
     max-width: 1100px;
 }
+
+/* sphinx_rtd_theme keeps every table cell on one line, which overrides a table's :widths:
+   and stretches a table of prose far past the page. Let cells wrap at their column widths,
+   and start each at the top of its row so a short cell reads beside the start of a long one. */
+.wy-table-responsive table td,
+.wy-table-responsive table th {
+    white-space: normal;
+}
+
+.rst-content table.docutils td {
+    vertical-align: top;
+}
