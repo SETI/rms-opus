@@ -62,32 +62,57 @@ query again after a full import, not only when the server is first set up.
 The settings, and what each does for OPUS
 -----------------------------------------
 
+"Set it to" is the value to start from; the column after it says what the setting does
+and when to choose otherwise. "Import" and "serve" name the server the value is for; a
+server that does both takes the import value except where a row says so.
+
 .. list-table::
    :header-rows: 1
-   :widths: 25 15 60
+   :widths: 22 8 22 48
 
    * - Setting
      - For
+     - Set it to
      - What it does for OPUS
    * - ``innodb_buffer_pool_size``
      - both
+     - The total from the query above, if the machine has the memory; otherwise no less
+       than the total less ``obs_files`` and ``obs_preview``, if it has that
      - The memory InnoDB caches table and index pages in. Sized from the database, as
-       above.
+       above. A machine that cannot hold even the lesser figure beside the operating
+       system, the connections and its other processes gets what is left after them, and
+       its searches then read part of the observation tables from disk.
+   * - ``innodb_buffer_pool_instances``
+     - both
+     - The default
+     - **Startup only.** How many parts the buffer pool is divided into. Each part has its
+       own lock and its own list of pages to evict, so threads reading pages at once,
+       such as the web workers' searches, wait less for one another. A pool under 1 GiB
+       is always one part. Above that, MySQL 8.0's default is 8 parts, and 8.4's is the
+       lesser of the pool size divided by twice ``innodb_buffer_pool_chunk_size`` and a
+       quarter of the machine's logical CPUs, from 1 to 64. Either suits an OPUS server:
+       a machine with few CPUs runs few threads to contend. MySQL rounds the pool size up to a multiple of ``innodb_buffer_pool_chunk_size``
+       (128 MiB by default) times the parts, so a pool can come out a little larger than
+       asked. The benchmark harness uses one part, so that each of its cold starts is the
+       same state (:ref:`dev_guide_benchmarks`); a server has no such need.
    * - ``innodb_redo_log_capacity`` (MySQL 8.0.30 and later)
      - import
+     - Import: 4 GiB or more. Serve only: the default, 100 MiB
      - The size of the redo log. The default, 100 MiB, is small beside the gigabytes an
        import writes, and when the log fills, the server holds writes back while it
        flushes pages to make room; a larger log lets it absorb more of an import before
-       it must. A few gigabytes suit an import server. Before 8.0.30 the same is
+       it must. Before 8.0.30 the same is
        ``innodb_log_file_size`` times ``innodb_log_files_in_group``, startup only.
    * - ``innodb_flush_method``
      - both
+     - ``O_DIRECT``
      - **Startup only.** ``O_DIRECT`` reads and writes data files without passing them
        through the operating system's page cache, so the buffer pool is the one copy of
        each page in memory rather than one of two. Use it on a server whose pool is sized
        as above.
    * - ``innodb_flush_log_at_trx_commit``
      - import
+     - Import only: ``2``. A server that also serves: the default, ``1``
      - ``2`` writes the redo log at each commit but flushes it to disk once a second,
        rather than at every commit. A crash of the machine can then lose the last second
        of commits, which costs an import server nothing that running the import again
@@ -95,6 +120,7 @@ The settings, and what each does for OPUS
        keeps the default, ``1``.
    * - ``local_infile``
      - import
+     - ``ON``, unless the server is shared with clients you do not trust
      - ``ON`` lets the import write its observation rows with ``LOAD DATA LOCAL INFILE``
        from a scratch file, much faster than ``INSERT`` statements. An import whose
        account may change it turns it on itself; otherwise it writes ``INSERT``
@@ -108,14 +134,19 @@ The settings, and what each does for OPUS
        that may turn it on does so; the import then writes ``INSERT`` statements.
    * - ``log_bin``
      - import
+     - Off (``skip-log-bin``), unless the server is a replication source or keeps the log
+       for point-in-time recovery
      - **Startup only.** ``skip-log-bin`` in the option file turns the binary log off. An
        import's rows would otherwise be written twice, once to the tables and once to
        the binary log, which a server that is not a replication source has no use for.
-       Where the log is kept, an account granted ``SESSION_VARIABLES_ADMIN`` lets the
-       import leave its own writes out of it. (``log_bin = OFF`` does not turn it off: it
+       A server that also holds a live site's sessions and carts, and restores them to a
+       point in time from its binary log, keeps the log on. Where the log is kept, an
+       account granted ``SESSION_VARIABLES_ADMIN`` lets the import leave its own writes
+       out of it, since running the import again restores them. (``log_bin = OFF`` does not turn it off: it
        names a log file ``OFF``.)
    * - ``innodb_ddl_threads`` (MySQL 8.0.27 and later)
      - import
+     - The default, 4
      - The threads the server sorts one index build with. Finalization builds the
        indexes after the rows are loaded, several tables at once when ``[import]
        index_workers`` asks for more than one (:ref:`user_guide_installation_configuring`),
@@ -123,11 +154,14 @@ The settings, and what each does for OPUS
        the default, 4, suits a server that builds on several tables at once.
    * - ``innodb_ddl_buffer_size`` (MySQL 8.0.27 and later)
      - import
+     - The default, 1 MiB
      - The sort memory of one index build. The import sets it for each of its own builds
        from the build's estimated size and the buffer pool (above), so the server's value
        matters only as the least each build gets.
    * - ``innodb_io_capacity``, ``innodb_io_capacity_max``
      - import
+     - What a disk benchmark measures the device sustaining, and twice that; 1000 and
+       2000 on an SSD until it is measured
      - How many pages a second InnoDB's background flushing writes, normally and at
        most. The defaults, 200 and 2000, suit a spinning disk; an import writes faster
        than a server flushing at 200 pages a second keeps up with, and then waits for
@@ -135,6 +169,7 @@ The settings, and what each does for OPUS
        with a disk benchmark, not from the device's rating.
    * - ``innodb_parallel_read_threads``
      - import
+     - The default, 4
      - The threads the server reads one clustered index with in parallel. For a query it
        speeds only a ``COUNT(*)`` of a whole table with no ``WHERE`` clause, and ``CHECK
        TABLE``; no search OPUS makes is either. From MySQL 8.0.27 it is also how many
@@ -144,6 +179,8 @@ The settings, and what each does for OPUS
        those of ``innodb_ddl_threads`` do.
    * - ``max_connections``
      - serve
+     - Every web host's workers times threads, plus the import's connections and the
+       administrators', when that is more than the default, 151
      - Each web worker thread keeps its database connection open between requests
        (``[django] conn_max_age``), so a web host holds as many connections as it has
        request slots, workers times threads (:ref:`user_guide_web_server`). Allow for
@@ -153,6 +190,7 @@ The settings, and what each does for OPUS
        request that would have opened one more.
    * - ``performance_schema_max_digest_length`` and ``max_digest_length``
      - serve
+     - 4096 for both
      - **Startup only.** How much of each statement the server keeps when it counts
        statements by shape (:ref:`user_guide_database_server_statistics`). At the default,
        1024 bytes, OPUS's wide search statements are cut off before the parts that tell
@@ -160,12 +198,14 @@ The settings, and what each does for OPUS
        by the second, so raise both.
    * - ``performance_schema_digests_size``
      - serve
+     - The default, raised while the overflow row counts many statements
      - **Startup only.** How many statement shapes the server counts. Once the table is
        full, every further shape is counted in one overflow row, so the counts describe
        the traffic only while that row holds few statements
        (:ref:`user_guide_database_server_statistics`).
    * - ``innodb_ft_enable_stopword``, ``ngram_token_size``
      - neither
+     - The defaults
      - These shape full-text indexes, and OPUS creates none: its autocomplete matches
        with ``LIKE``. Leave them at their defaults; ``ngram_token_size`` is startup
        only.
