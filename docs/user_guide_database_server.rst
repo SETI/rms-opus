@@ -76,18 +76,22 @@ server that does both takes the import value except where a row says so.
      - What it does for OPUS
    * - ``innodb_buffer_pool_size``
      - both
-     - The total from the query above, if the machine has the memory; never less than
-       the total less ``obs_files`` and ``obs_preview``
+     - The total from the query above, if the machine has the memory; otherwise no less
+       than the total less ``obs_files`` and ``obs_preview``, if it has that
      - The memory InnoDB caches table and index pages in. Sized from the database, as
-       above.
+       above. A machine that cannot hold even the lesser figure beside the operating
+       system, the connections and its other processes gets what is left after them, and
+       its searches then read part of the observation tables from disk.
    * - ``innodb_buffer_pool_instances``
      - both
      - The default
      - **Startup only.** How many parts the buffer pool is divided into. Each part has its
        own lock and its own list of pages to evict, so threads reading pages at once,
-       such as the web workers' searches, wait less for one another. MySQL's default is
-       one part for a pool under 1 GiB and several above it, which suits an OPUS server.
-       MySQL rounds the pool size up to a multiple of ``innodb_buffer_pool_chunk_size``
+       such as the web workers' searches, wait less for one another. A pool under 1 GiB
+       is always one part. Above that, MySQL 8.0's default is 8 parts, and 8.4's is the
+       lesser of the pool size divided by twice ``innodb_buffer_pool_chunk_size`` and a
+       quarter of the machine's logical CPUs, from 1 to 64. Either suits an OPUS server:
+       a machine with few CPUs runs few threads to contend. MySQL rounds the pool size up to a multiple of ``innodb_buffer_pool_chunk_size``
        (128 MiB by default) times the parts, so a pool can come out a little larger than
        asked. The benchmark harness uses one part, so that each of its cold starts is the
        same state (:ref:`dev_guide_benchmarks`); a server has no such need.
@@ -130,12 +134,15 @@ server that does both takes the import value except where a row says so.
        that may turn it on does so; the import then writes ``INSERT`` statements.
    * - ``log_bin``
      - import
-     - Off (``skip-log-bin``), unless the server is a replication source
+     - Off (``skip-log-bin``), unless the server is a replication source or keeps the log
+       for point-in-time recovery
      - **Startup only.** ``skip-log-bin`` in the option file turns the binary log off. An
        import's rows would otherwise be written twice, once to the tables and once to
        the binary log, which a server that is not a replication source has no use for.
-       Where the log is kept, an account granted ``SESSION_VARIABLES_ADMIN`` lets the
-       import leave its own writes out of it. (``log_bin = OFF`` does not turn it off: it
+       A server that also holds a live site's sessions and carts, and restores them to a
+       point in time from its binary log, keeps the log on. Where the log is kept, an
+       account granted ``SESSION_VARIABLES_ADMIN`` lets the import leave its own writes
+       out of it, since running the import again restores them. (``log_bin = OFF`` does not turn it off: it
        names a log file ``OFF``.)
    * - ``innodb_ddl_threads`` (MySQL 8.0.27 and later)
      - import
