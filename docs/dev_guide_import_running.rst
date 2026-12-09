@@ -1048,10 +1048,11 @@ A plain ``opus_import`` takes no lock and records no row; its bundles keep
 ``scripts/import/`` holds the wrappers the Ring-Moon Systems Node uses around that:
 
 ``import_all.sh``
-    A full production import on one of the Ring-Moon Systems Node's own servers. It
-    refuses to run on any
-    other host, prints the database currently being served, asks for confirmation, and
-    then puts ``opus_import_all --scorched-earth --yes`` under ``nohup``. Everything it
+    A full production import on one of the Ring-Moon Systems Node's own servers. With
+    ``OPUS_IMPORT_HOSTS`` set, it refuses to run on a host that list does not name; it
+    prints the database currently being served, read from the configuration file
+    ``OPUS_SERVED_CONFIG`` names, asks for confirmation, and then puts
+    ``opus_import_all --scorched-earth --yes`` under ``nohup``. Everything it
     adds is specific to the Ring-Moon Systems Node; the import itself is the installed
     command.
 

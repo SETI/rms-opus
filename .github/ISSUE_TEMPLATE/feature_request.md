@@ -14,7 +14,7 @@ labels: enhancement
 
 ```python
 # Example usage
-result = MODULENAME.new_function(arg)
+result = opus_support.new_function(arg)
 ```
 
 ## Alternatives Considered

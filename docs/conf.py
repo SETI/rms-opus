@@ -115,11 +115,12 @@ nitpicky = True
 # it next.
 highlight_language = 'text'
 
-# The README and CONTRIBUTING are included from partway down, after the badge block,
-# so the fragment MyST sees starts at the first section rather than at the title --
-# which MyST reports as headings starting at H2. The title is there, in the file,
-# above the point the include starts from; and the sections have to be H2 for the
-# Markdown linter, which objects to a file with several H1s. This is the one warning
+# The README is included from after its badge block, and the second half of
+# CONTRIBUTING from after its code-of-conduct sentence, so the fragment MyST sees
+# starts at a section rather than at the title -- which MyST reports as headings
+# starting at H2. The title is there, in the file, above the point the include
+# starts from; and the sections have to be H2 for the Markdown linter, which objects
+# to a file with several H1s. This is the one warning
 # class that is silenced, and this is the whole reason.
 suppress_warnings = ['myst.header']
 
