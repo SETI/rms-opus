@@ -41,9 +41,11 @@ do not undertake the move as a side effect of an unrelated fix.
   to a global namespace object, and importing what it needs by relative path.
   Modules run in the browser as written, so this keeps the no-build property.
 - **TypeScript checking through JSDoc, in `.js` files.** Types are written as
-  JSDoc annotations (`@param`, `@returns`, `@typedef`, `@type`) that the
-  TypeScript compiler checks in `checkJs` mode. The source stays `.js`; do not
-  introduce `.ts` files, which would need a compile step to ship.
+  JSDoc annotations (`@param`, `@returns`, `@typedef`, `@type`) for the
+  TypeScript compiler's `checkJs` mode. No JavaScript check runs in
+  `scripts/run-all-checks.sh` or CI yet, so the annotations document intent until
+  that check is added. The source stays `.js`; do not introduce `.ts` files, which
+  would need a compile step to ship.
 - **Shared state is explicit.** A value several scripts use is exported by one
   module and imported by the others, rather than read off a global.
 

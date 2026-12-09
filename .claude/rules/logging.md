@@ -76,24 +76,41 @@ with logger.open('EXPENSIVE STEP', level=log_level):
 
 In new logging calls, prefer `%`-style arguments to an f-string, so that the
 interpolation is deferred until the message is emitted at an enabled level.
-`ImportLog`'s methods and `PdsLogger.log()` both take the arguments after the
-message:
+`ImportLog`'s `debug()`, `info()`, `warning()` and `error()`, and
+`PdsLogger.log()`, take the arguments after the message. `nonrepeating_error()`
+and `nonrepeating_warning()` take only the message, because the finished text is
+what they compare to decide whether it has been logged before, so format it
+first:
 
 ```python
 # GOOD - arguments interpolated only if the level is enabled
 ctx.log.warning('Unknown target name %r', target_name)
 logger.log('info', 'Writing metadata to %s', metadata_file)
 
+# nonrepeating_*() take one finished message
+ctx.log.nonrepeating_warning(f'Unknown instrument host {host!r}')
+
 # AVOID in a debug-level call on a hot path - the f-string is always evaluated
 ctx.log.debug(f'Row values: {row}')
 ```
 
-- Available levels: `debug`, `info`, `warning`, `error`, `exception`, `fatal`.
-- Use `exception` (not `error`) inside an `except` block that ends the handling
-  there, so the traceback is captured.
-- A stage that catches an exception only to add context and re-raise it logs
-  with `error()` and then `raise`s; the orchestrator's `exception()` records the
-  traceback once, instead of twice.
+- `ImportLog` has the levels `debug`, `info`, `warning` and `error`, plus the
+  `nonrepeating_*` pair. It has no `exception()` or `fatal()`.
+- An `except` block that ends the handling there records the traceback in the
+  error message itself, unless the run was started with
+  `--log-suppress-traceback`, and logs it through `import_util.log_error()`:
+
+  ```python
+  except Exception:
+      msg = f'Exception during reading of "{filename}"'
+      if not ctx.args.log_suppress_traceback:
+          msg += ':\n' + traceback.format_exc()
+      log_error(ctx, msg)
+  ```
+
+- A stage that catches an exception only to add context and re-raise it logs the
+  context with `ctx.log.error()`, without the traceback, and then `raise`s; the
+  handler that finally ends the handling records the traceback once.
 
 ## 5. Quick Reference
 
@@ -104,6 +121,6 @@ ctx.log.debug(f'Row values: {row}')
 | Deferred formatting | `ctx.log.info('value=%s', value)` |
 | Named section | `with logger.open('SECTION HEADER'):` |
 | Named section + level | `with logger.open('HEADER', level='DEBUG'):` |
-| Exception in except block | `logger.exception('msg: %s', detail)` |
-| Stage handler that re-raises to the orchestrator | `logger.error('msg: %s', exc)` then `raise`; the orchestrator's `exception()` records the traceback once |
+| Exception in except block | message plus `traceback.format_exc()` (unless `ctx.args.log_suppress_traceback`), then `import_util.log_error(ctx, msg)` |
+| Stage handler that re-raises | `ctx.log.error('msg: %s', exc)` then `raise`; the handler that ends the handling records the traceback once |
 | Standard-library logging | Only level constants and handler type annotations |

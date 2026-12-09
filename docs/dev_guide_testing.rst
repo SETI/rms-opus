@@ -359,8 +359,8 @@ What it runs, and what each one is configured by:
      - ``[tool.vulture]`` plus ``vulture_whitelist.py``
    * - Dependency vulnerabilities
      - ``pip-audit --skip-editable``
-     - the installed environment; off by default (``ENABLE_PIP_AUDIT``), and the
-       script's defaults block says why
+     - the installed environment; ``OPUS_PIP_AUDIT_IGNORES`` in the script lists the
+       accepted advisories, each with its reason
    * - Documentation
      - ``make clean && make html SPHINXOPTS="-W -n"``, from ``docs/``
      - ``docs/conf.py``

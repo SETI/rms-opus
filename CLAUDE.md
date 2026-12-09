@@ -61,9 +61,7 @@ itself, and writes result files to a directory outside the repository, named by
 `docs/dev_guide_benchmarks.rst` is its guide.
 
 `scripts/run-all-checks.sh` runs the gates rather than a suite — ruff, mypy,
-pytest, pyroma, bandit, vulture, Sphinx, codespell and PyMarkdown, plus pip-audit
-when its `ENABLE_PIP_AUDIT` default is on; the script's defaults block says which
-checks are on and why. Run it before proposing a change; `--import-tests` adds the
+pytest, pyroma, bandit, vulture, pip-audit, Sphinx, codespell and PyMarkdown. Run it before proposing a change; `--import-tests` adds the
 import suite, which it otherwise leaves out because that one needs a database.
 
 ## Standards

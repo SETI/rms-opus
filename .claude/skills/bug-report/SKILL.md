@@ -37,7 +37,7 @@ Every bug report MUST include:
 ## Environment
 - **Python version**: [e.g., 3.12.4]
 - **OS**: [e.g., Ubuntu 24.04, macOS 14.5, Windows 11]
-- **Package version**: [e.g., rms-opus 3.1.0]
+- **Package version**: [e.g., rms-opus 3.24.0]
 - **Key dependency versions**: [e.g., django 5.2.4, rms-pdsfile 1.0.2]
 - **Installation method**: [e.g., pip install rms-opus, editable install]
 
@@ -45,7 +45,7 @@ Every bug report MUST include:
 [Level] — [Brief justification]
 
 ## Steps to Reproduce
-1. Install: `pip install rms-opus==3.1.0`
+1. Install: `pip install rms-opus==<version>`
 2. Run:
    (Example)
 3. Observe the error.

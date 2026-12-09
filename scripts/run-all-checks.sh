@@ -65,7 +65,7 @@
 #     ENABLE_PYROMA       (default: true)
 #     ENABLE_BANDIT       (default: true)
 #     ENABLE_VULTURE      (default: true)
-#     ENABLE_PIP_AUDIT    (default: false; see the defaults block for why)
+#     ENABLE_PIP_AUDIT    (default: true)
 #     ENABLE_SPHINX       (default: true)
 #     ENABLE_CODESPELL    codespell spelling gate (default: true)
 #     ENABLE_PYMARKDOWN   PyMarkdown scan (default: true)
@@ -115,18 +115,10 @@ SCOPE_SPECIFIED=false
 # Per-check defaults (override by exporting before invoking this script, or
 # permanently change here).
 #
-# Every check but pip-audit is on. `ruff format` owns layout everywhere
-# OPUS_RUFF_PATHS reaches, and mypy runs strict over the whole repository:
-# [tool.mypy] silences no module wholesale, and its exclude and
-# ignore_missing_imports carry the non-source paths and the untyped third-party
-# packages.
-#
-# pip-audit is off because it fails on a runtime dependency that has no fixed
-# release: pdfkit, which apps/help renders the help pages' PDFs with, is reported under
-# CVE-2025-26240, and its latest release is the affected one. Run it with
-# `ENABLE_PIP_AUDIT=true ./scripts/run-all-checks.sh --pip-audit` to see the current
-# report. It goes on, here and in the CI lint job together, once that report is
-# clean.
+# Every check is on. `ruff format` owns layout everywhere OPUS_RUFF_PATHS
+# reaches, and mypy runs strict over the whole repository: [tool.mypy] silences
+# no module wholesale, and its exclude and ignore_missing_imports carry the
+# non-source paths and the untyped third-party packages.
 : "${ENABLE_RUFF_CHECK:=true}"
 : "${ENABLE_RUFF_FORMAT:=true}"
 : "${ENABLE_MYPY:=true}"
@@ -134,7 +126,7 @@ SCOPE_SPECIFIED=false
 : "${ENABLE_PYROMA:=true}"
 : "${ENABLE_BANDIT:=true}"
 : "${ENABLE_VULTURE:=true}"
-: "${ENABLE_PIP_AUDIT:=false}"
+: "${ENABLE_PIP_AUDIT:=true}"
 : "${ENABLE_SPHINX:=true}"
 : "${ENABLE_CODESPELL:=true}"
 : "${ENABLE_PYMARKDOWN:=true}"
@@ -159,6 +151,11 @@ SCOPE_SPECIFIED=false
 # [tool.codespell] skip holds the data paths inside them that are not prose written
 # here (archive fixtures, goldens, captured queries, table schemas, vendored assets).
 : "${OPUS_CODESPELL_PATHS:=src integration_tests import_tests tests benchmarks docs scripts .claude .github manage.py README.md CONTRIBUTING.md CLAUDE.md}"
+# pip-audit's accepted advisories, each with its reason. PYSEC-2026-2860
+# (CVE-2025-26240) is pdfkit's, with no fixed release: pdfkit renders the help
+# pages' PDFs, and the only HTML it is given is OPUS's own help pages, so the
+# vulnerable path takes no outside input. The CI lint job passes the same list.
+: "${OPUS_PIP_AUDIT_IGNORES:=PYSEC-2026-2860}"
 
 # Get script directory and project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -566,7 +563,12 @@ run_code_checks() {
     # every other package in the environment is checked.
     if [ "$RUN_PIP_AUDIT" = true ] && [ "$ENABLE_PIP_AUDIT" = true ]; then
         print_info "Running pip-audit (known vulnerabilities in dependencies)..."
-        if python -m pip_audit --skip-editable; then
+        local pip_audit_ignores=()
+        local vuln
+        for vuln in $OPUS_PIP_AUDIT_IGNORES; do
+            pip_audit_ignores+=(--ignore-vuln "$vuln")
+        done
+        if python -m pip_audit --skip-editable "${pip_audit_ignores[@]}"; then
             print_success "pip-audit passed"
         else
             print_error "pip-audit failed"

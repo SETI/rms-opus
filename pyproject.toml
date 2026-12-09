@@ -498,6 +498,10 @@ dictionary = ".codespell-dictionary.txt,-"
 # `optical-centre` is one unknown token, and -- because this project quotes
 # strings with single quotes -- so is every string literal, `'colour'` included.
 regex = "[a-zA-Z]+"
+# codespell drops a hidden path even when it is named on the command line, so
+# without this the .claude and .github trees the callers pass are never read.
+# `skip` below still excludes .git.
+check-hidden = true
 # Beyond build output, environments and binaries, three kinds of path are skipped,
 # none of them prose written here:
 #   * Data copied from the PDS archive or recorded from a run: the mini-holdings

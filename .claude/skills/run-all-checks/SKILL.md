@@ -71,7 +71,7 @@ there rather than from this skill. Each tool's settings are in `pyproject.toml`.
 | pyroma | `pyroma .` | `[project]` metadata |
 | bandit | `bandit -c pyproject.toml -r $OPUS_BANDIT_PATHS` | `[tool.bandit]` |
 | vulture | `vulture $OPUS_VULTURE_PATHS` | `[tool.vulture]`, `vulture_whitelist.py` |
-| pip-audit | `pip-audit --skip-editable` | the installed environment |
+| pip-audit | `pip-audit --skip-editable`, with `--ignore-vuln` for each ID in `$OPUS_PIP_AUDIT_IGNORES` | the installed environment; the accepted advisories and their reasons are beside `OPUS_PIP_AUDIT_IGNORES` in the script |
 | Sphinx | `make html SPHINXOPTS="-W -n"` in `docs/` | `docs/conf.py` |
 | codespell | `codespell $OPUS_CODESPELL_PATHS` | `[tool.codespell]`, `.codespell-dictionary.txt` |
 | PyMarkdown | `pymarkdown scan` over the Markdown files, and `pymarkdown scan -r .claude` | `[tool.pymarkdown]` |
@@ -121,7 +121,7 @@ Common error types:
 | pymarkdown | Rule ID + message       | Fix Markdown style/structure   |
 | codespell | `word ==> correction`   | Fix the spelling. If the word is correct here, mark that line `codespell:ignore <word>`, or, for a term used across the tree, add it to `ignore-words-list` in `pyproject.toml` with a comment saying why |
 | sphinx  | `reference target not found` | Fix the reference, or add the package to `intersphinx_mapping` |
-| pip-audit | Package, version, and vulnerability ID | Raise the minimum version in `pyproject.toml` |
+| pip-audit | Package, version, and vulnerability ID | Raise the minimum version in `pyproject.toml`. If no fixed release exists and the vulnerable path cannot be reached with outside input, the maintainer may accept it: add the ID to `OPUS_PIP_AUDIT_IGNORES` in the script and `PIP_AUDIT_IGNORES` in the CI lint job, with the reason |
 | pip-audit | Vulnerability in `pip` or `setuptools` | Upgrade them in the virtual environment (`pip install --upgrade pip setuptools`) |
 
 ### Step 3: Fix Issues

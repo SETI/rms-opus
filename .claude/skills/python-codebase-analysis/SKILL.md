@@ -176,7 +176,7 @@ Use "Consider…", "Prefer…", "Avoid…" for suggestions. For critical/high, s
 
 ## Project-specific rules
 
-If the repo contains a `.claude/` directory, treat its rule files (`.claude/rules/*.md`, always loaded) and standards skills (`.claude/skills/<name>/SKILL.md`, loaded on demand) as the authoritative standard for the matching dimension. When a finding reinforces or contradicts a rule, cite the rule or skill by name; prefer referencing the rule file over repeating its text.
+If the repo contains a `.claude/` directory, treat its rule files (`.claude/rules/*.md`) and standards skills (`.claude/skills/<name>/SKILL.md`, loaded on demand) as the authoritative standard for the matching dimension. A rule whose frontmatter has `paths:` loads only when a matching file is opened, so an analysis that surveys the tree with searches rather than opening files can miss it: read every file in `.claude/rules/` explicitly before analyzing. When a finding reinforces or contradicts a rule, cite the rule or skill by name; prefer referencing the rule file over repeating its text.
 
 | Dimension(s) | Rule file(s) / skill(s) |
 |--------------|--------------|

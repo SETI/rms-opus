@@ -285,7 +285,7 @@ Releasing
 
 The version comes from the git tag, through setuptools-scm, and is written to
 ``src/opus_config/_version.py`` at build time; nothing carries a hard-coded version
-string. Tags continue the zero-padded ``v3.x`` scheme
+string. Tags have the form ``vMAJOR.MINOR.PATCH``, such as ``v3.24.0``
 (``scripts/releases/add_release_tag.sh`` creates one, and
 ``scripts/releases/show_version_tags.sh`` lists them). Publishing a tagged release on
 GitHub triggers ``publish_to_pypi.yml``, which builds the distributions, validates them

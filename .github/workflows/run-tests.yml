@@ -33,6 +33,9 @@ jobs:
       BANDIT_PATHS: "src integration_tests benchmarks manage.py"
       VULTURE_PATHS: "src integration_tests import_tests tests benchmarks docs manage.py vulture_whitelist.py"
       CODESPELL_PATHS: "src integration_tests import_tests tests benchmarks docs scripts .claude .github manage.py README.md CONTRIBUTING.md CLAUDE.md"
+      # pip-audit's accepted advisories; scripts/run-all-checks.sh gives the reason
+      # for each beside its OPUS_PIP_AUDIT_IGNORES.
+      PIP_AUDIT_IGNORES: "PYSEC-2026-2860"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -85,6 +88,14 @@ jobs:
         run: |
           # shellcheck disable=SC2086  # MYPY_PATHS is a path list; splitting is intended
           mypy $MYPY_PATHS
+
+      - name: pip-audit
+        run: |
+          ignores=()
+          for vuln in $PIP_AUDIT_IGNORES; do
+            ignores+=(--ignore-vuln "$vuln")
+          done
+          pip-audit --skip-editable "${ignores[@]}"
 
       - name: Codespell
         # The skipped data paths and the word list come from [tool.codespell].
