@@ -529,7 +529,7 @@ var o_widgets = {
                 // Init autocomplete
                 let widgetInputs = $(`#widget__${slug} input`);
                 // Since inputs are renumber, we have to update the corresponding autocomplete.
-                // We will destory all old autocomplete and re-init for each input.
+                // We will destroy all old autocomplete and re-init for each input.
                 o_widgets.destroyAutocomplete(slug);
                 // loop through each input set and re-init autocomplete for each of them
                 for (const singleInput of widgetInputs) {
@@ -629,7 +629,7 @@ var o_widgets = {
             let widgetInputs = $(`#widget__${slug} input`);
             if (widgetInputs.hasClass("STRING")) {
                 // Since inputs are renumber, we have to update the corresponding autocomplete.
-                // We will destory all old autocomplete and re-init for each input.
+                // We will destroy all old autocomplete and re-init for each input.
                 o_widgets.destroyAutocomplete(slug);
                 // loop through each input set and re-init autocomplete for each of them
                 for (const singleInput of widgetInputs) {
@@ -791,7 +791,7 @@ var o_widgets = {
 
     restoreRangesInfoDropdownStatus: function(targetInput) {
         /**
-         * Remove all highlighted text and make sure all category are collpased
+         * Remove all highlighted text and make sure all category are collapsed
          */
         let preprogrammedRangesDropdown = targetInput.next(".op-preprogrammed-ranges");
         let preprogrammedRangesInfo = preprogrammedRangesDropdown.find("li");
@@ -1026,7 +1026,7 @@ var o_widgets = {
 
 
     minimizeWidget: function(slug, widget) {
-        // the minimized text version of the contstrained param = like "planet=Saturn"
+        // the minimized text version of the constrained param = like "planet=Saturn"
         $('.minimize_widget', '#' + widget).toggleClass('opened_triangle');
         $('.minimize_widget', '#' + widget).toggleClass('closed_triangle');
 

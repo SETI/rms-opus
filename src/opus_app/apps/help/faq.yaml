@@ -361,7 +361,7 @@ Using Search:
             where it makes sense, OPUS provides wavelength information under
             the <b>Wavelength Constraints</b> menu. The <b>Wavelength</b>
             search field allows you to restrict your search based on the
-            wavelengths avaible in the respective instrument, instrument mode,
+            wavelengths available in the respective instrument, instrument mode,
             and filter combinations. For example, for an imaging instrument
             the wavelength range is based on the filter bandpass. For a
             spectroscopic instrument, the wavelength range is based on the

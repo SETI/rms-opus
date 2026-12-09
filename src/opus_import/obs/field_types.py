@@ -75,7 +75,7 @@ def as_int(value: Any) -> IntField:
         The value as an `int`, or None if there was none.
 
     Raises:
-        ValueError: If the value is not an integer at all -- either unparseable, or a
+        ValueError: If the value is not an integer at all -- either unparsable, or a
             number with a fractional part. The column's schema says it is an integer,
             so both are a fault in the data rather than something to paper over;
             `opus_import.steps.do_import_obs.import_run_field_function` reports it and

@@ -962,7 +962,7 @@ def get_fields_info(
                 elif form_type_format[-1] == 'f':
                     f_type = 'range_float'
                 else:  # pragma: no cover - error catchall
-                    log.warning('Unparseable form type %r', f.form_type)
+                    log.warning('Unparsable form type %r', f.form_type)
             elif form_type_unit_id == 'datetime':
                 f_type = 'range_time'
             elif form_type_unit_id is not None:
@@ -974,7 +974,7 @@ def get_fields_info(
         elif form_type == 'STRING':
             f_type = 'string'
         else:  # pragma: no cover - error catchall
-            log.warning('Unparseable form type %r', f.form_type)
+            log.warning('Unparsable form type %r', f.form_type)
         entry['type'] = f_type
         entry['label'] = f.label_results
         entry['search_label'] = f.label

@@ -172,7 +172,7 @@ def test_each_mult_count_of_a_search_is_found_by_its_request() -> None:
     assert counts['mults_imagetype'] == _count('obs_type_image', 'image_type_id', 3)
 
 
-def test_a_capture_without_a_searchs_counts_is_refused() -> None:
+def test_a_capture_without_the_search_counts_is_refused() -> None:
     """A capture from a scenario file without the mults scenarios gives nothing to pair."""
     with pytest.raises(ProbeError, match='no mult count of the broad search'):
         option_probe.mult_counts(_blocks(mults=False), 'broad')

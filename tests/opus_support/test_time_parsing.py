@@ -100,7 +100,7 @@ def test_parse_time_epochs(iso: str, unit: str | None, expected: float) -> None:
     ],
 )
 def test_parse_time_rejects_bad_syntax(iso: str, message: str) -> None:
-    """Unparseable strings and unsupported time systems raise ValueError."""
+    """Unparsable strings and unsupported time systems raise ValueError."""
     with pytest.raises(ValueError, match=re.escape(message)):
         parse_time(iso)
 

@@ -110,7 +110,7 @@ var o_browse = {
                     // of manual scrolling), .scrollTop will return 0. So we add another
                     // condition check that if there is a page ahead of startobs loaded,
                     // we won't preload another page ahead. This will make sure we don't
-                    // have an extra page loaded unecessarily and move the scrollbar to
+                    // have an extra page loaded unnecessarily and move the scrollbar to
                     // unwanted places when switching between the gallery/table views.
                     let obsNumDiff = galleryBoundingRect.x * galleryBoundingRect.yCeil;
                     if (firstObs !== undefined && firstObs !== 1 &&
@@ -172,7 +172,7 @@ var o_browse = {
 
         // 1 - click on thumbnail opens modal window
         // 2-  Shift+click or menu/"Start Add[Remove] Range Here" starts a range
-        //          Shfit+click on menu/"End Add[Remove] Range Here" ends a range
+        //          Shift+click on menu/"End Add[Remove] Range Here" ends a range
         //          Clicking on a cart/trash can anywhere aborts the range selection
         // 3 - ctrl click - alternate way to add to cart
         // NOTE: range can go forward or backwards
@@ -729,7 +729,7 @@ var o_browse = {
         /**
          * Display a modal before add all action. If the result count is more
          * than MAX_SELECTIONS_ALLOWED, display a warning modal to ask user
-         * to reduce the number of obs before add all aciton. If the result
+         * to reduce the number of obs before add all action. If the result
          * count is less than MAX_SELECTIONS_ALLOWED, display a confirmation
          * modal.
          */
@@ -991,7 +991,7 @@ var o_browse = {
             if (o_browse.isGalleryView()) {
                 numToDelete = o_browse.deleteObsToCorrectRowBoundary(tab, firstCachedObs);
                 // update firstCachedObs after first couple observations are deleted so that slider
-                // will be upddated to the correct value when browser is resized
+                // will be updated to the correct value when browser is resized
                 firstCachedObs = $(selector).first().data("obs");
             }
         }
@@ -1279,7 +1279,7 @@ var o_browse = {
         // of manual scrolling), .scrollTop will return 0. So we add another
         // condition check that if there is a page ahead of startobs loaded,
         // we won't preload another page ahead. This will make sure we don't
-        // have an extra page loaded unecessarily and move the scrollbar to
+        // have an extra page loaded unnecessarily and move the scrollbar to
         // unwanted places.
         if (firstObs !== undefined && firstObs !== 1 &&
             $(`${tab} ${contentsView}`).scrollTop() < infiniteScrollUpThreshold &&
@@ -1993,7 +1993,7 @@ var o_browse = {
             contentAsHTML: true,
             debug: false,
             functionPosition: function(instance, helper, position){
-                // Set the tooltip postion next to the "Detail" icon, 10 is the offset to move
+                // Set the tooltip position next to the "Detail" icon, 10 is the offset to move
                 // the tooltip to the upper middle of the "Detail" icon.
                 position.coord.left += 10;
                 position.target += $(`${tab} .op-thumbnail-container`).width();
@@ -2009,7 +2009,7 @@ var o_browse = {
             contentAsHTML: true,
             debug: false,
             functionPosition: function(instance, helper, position){
-                // Set the tooltip postion next to the bincoulars icon, 10 is the offest
+                // Set the tooltip position next to the binoculars icon, 10 is the offset
                 // to move the tooltip to the top of the binoculars icon. Without the offset,
                 // tooltip will be on the top left corner of the binoculars icon.
                 position.target -= ($(`${tab} .op-thumbnail-container`).width()/2 - 10);
@@ -2484,7 +2484,7 @@ var o_browse = {
             let firstObs = $(`${tab} [data-obs]`).first().data("obs");
 
             // if the startObs is not already rendered and is obviously not contiguous, clear the cache and start over
-            // ... but only if this is not an ampty results queue..
+            // ... but only if this is not an empty results queue..
             if (viewNamespace.totalObsCount !== 0) {
                 if (lastObs === undefined || firstObs === undefined || elem.length === 0 ||
                     (startObs > lastObs + 1) || (startObs < firstObs - 1)) {
@@ -2675,7 +2675,7 @@ var o_browse = {
     },
 
 
-    // calculate the height of the gallery by removing all the non-gallery contaniner elements
+    // calculate the height of the gallery by removing all the non-gallery container elements
     calculateGalleryHeight: function(view) {
         let tab = opus.getViewTab(view);
         let footerHeight = $(".footer").outerHeight();
@@ -2713,7 +2713,7 @@ var o_browse = {
          */
         if ($(window).width() <= opus.browserThresholdWidth ||
             $(window).height() <= opus.browserThresholdHeight) {
-            // udpated thumbnail size: 90x90
+            // updated thumbnail size: 90x90
             o_browse.imageSize = 90;
         } else {
             // default thumbnail size: 100x100
@@ -2771,7 +2771,7 @@ var o_browse = {
         if (o_browse.isSortingHappening) {
             return;
         }
-        // if we are in verical column mode, calculate the container height differently
+        // if we are in vertical column mode, calculate the container height differently
         let containerHeight = ($("#op-metadata-detail-view-content .row").hasClass("flex-column") ? $(".op-metadata-detail-view-body .right").height() : $(".op-metadata-detail-view-body").height());
         let modalEditHeight = $(".op-metadata-detail-edit").outerHeight(true);
         let bottomRowHeight = $(".op-metadata-detail-view-body .bottom").outerHeight(true);
@@ -2932,7 +2932,7 @@ var o_browse = {
 
     adjustTopOfMetadataList: function(elem) {
         let top = $(elem).offset().top;
-        // if this is coming from the slideshow view, calulate the top differently
+        // if this is coming from the slideshow view, calculate the top differently
         if ($(elem).hasClass("op-metadata-details-tools")) {
             let menuHeight = $("#op-add-metadata-fields .op-select-list").height();
             let adjustedTop = top - (menuHeight + $(elem).height());

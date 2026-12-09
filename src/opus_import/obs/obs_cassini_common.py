@@ -34,7 +34,7 @@ _CASSINI_TARGET_CODE_MAPPING = {
     'EN': 'EN (Enceladus)',
     'EP': 'EP (Epimetheus)',
     'EU': 'EU (Europa)',
-    'FO': 'FO (Fomalhaut)',
+    'FO': 'FO (Fomalhaut)',  # codespell:ignore fo
     'FT': 'FT (Flux tube)',
     'GA': 'GA (Ganymede)',
     'HE': 'HE (Helene)',
@@ -48,7 +48,7 @@ _CASSINI_TARGET_CODE_MAPPING = {
     'ME': 'ME (Methone)',
     'MI': 'MI (Mimas)',
     'NA': 'Not Applicable',
-    'OT': 'OT (Other)',
+    'OT': 'OT (Other)',  # codespell:ignore ot
     'PA': 'PA (Pandora)',
     'PH': 'PH (Phoebe)',
     'PL': 'PL (Pallene)',
@@ -72,7 +72,7 @@ _CASSINI_TARGET_CODE_MAPPING = {
     'ST': 'ST (Star)',
     'SU': 'SU (Sun)',
     'SW': 'SW (Solar wind)',
-    'TE': 'TE (Tethys)',
+    'TE': 'TE (Tethys)',  # codespell:ignore te
     'TI': 'TI (Titan)',
     'TL': 'TL (Telesto)',
     'TO': 'TO (Io torus)',
@@ -87,7 +87,7 @@ _COISS_TARGET_DESC_MAPPING = {
     'TETHYS, RHEA, RINGS': 'ICY SATELLITES',
     'ENCELADUS, RINGS': 'ENCELADUS',
     'IAPETUS FP1': 'IAPETUS',
-    'METHON': 'METHONE',
+    'METHON': 'METHONE',  # codespell:ignore methon
     'ROCK': 'ROCKS',
     'STAR -- CW LEO': 'STAR',
     'STAR -- ETA CAR': 'STAR',
@@ -417,7 +417,7 @@ class ObsCassiniCommon(ObsBase):
         """Parse a Cassini SCLK, reporting a bad one instead of raising.
 
         log_func defaults to `_log_nonrepeating_error`. COCIRS_56xxx passes
-        `_log_nonrepeating_warning` instead: an unparseable SCLK there has always
+        `_log_nonrepeating_warning` instead: an unparsable SCLK there has always
         been a warning rather than an error.
 
         Returns the converted SCLK, or None if it could not be parsed.

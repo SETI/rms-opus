@@ -322,7 +322,7 @@ dummy configuration itself, so a full run needs nothing but a checkout::
 
     ./scripts/run-all-checks.sh                 # everything
     ./scripts/run-all-checks.sh -c              # only the code checks
-    ./scripts/run-all-checks.sh -d              # only Sphinx and PyMarkdown
+    ./scripts/run-all-checks.sh -d              # only Sphinx, codespell and PyMarkdown
     ./scripts/run-all-checks.sh --mypy          # one check
     ./scripts/run-all-checks.sh -s              # sequentially, for readable output
     ./scripts/run-all-checks.sh --import-tests  # everything, plus the import suite
@@ -357,15 +357,29 @@ What it runs, and what each one is configured by:
    * - Dead code
      - ``vulture``
      - ``[tool.vulture]`` plus ``vulture_whitelist.py``
+   * - Dependency vulnerabilities
+     - ``pip-audit --skip-editable``
+     - the installed environment; off by default (``ENABLE_PIP_AUDIT``), and the
+       script's defaults block says why
    * - Documentation
      - ``make clean && make html SPHINXOPTS="-W -n"``, from ``docs/``
      - ``docs/conf.py``
+   * - Spelling
+     - ``codespell``, over the code trees, ``scripts/``, ``.claude/``, ``.github/``
+       and the top-level Markdown files
+     - ``[tool.codespell]`` plus ``.codespell-dictionary.txt``: typos and British
+       spellings, with archive data, goldens and vendored assets skipped
    * - Markdown
-     - ``pymarkdown scan``
+     - ``pymarkdown scan``, and ``pymarkdown scan -r .claude/``
      - ``[tool.pymarkdown.*]``
 
 The tests it runs are the holdings-free suite alone; every other check reads files. The
 other two suites need a server or a database, so neither is in a default run.
+
+A word codespell flags that is correct where it stands -- an identifier, a PDS code, a
+key of the public API -- is marked on its line with ``codespell:ignore <word>``. A term
+used across the tree goes in ``ignore-words-list`` instead, with a comment saying what
+it is.
 
 ``--import-tests`` adds the import suite to whatever else is running -- on its own, to the
 full run; alongside another ``--*`` flag, to that selection. It is opt-in because it is the

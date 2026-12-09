@@ -32,6 +32,7 @@ jobs:
       MYPY_PATHS: "src integration_tests import_tests tests benchmarks docs manage.py"
       BANDIT_PATHS: "src integration_tests benchmarks manage.py"
       VULTURE_PATHS: "src integration_tests import_tests tests benchmarks docs manage.py vulture_whitelist.py"
+      CODESPELL_PATHS: "src integration_tests import_tests tests benchmarks docs scripts .claude .github manage.py README.md CONTRIBUTING.md CLAUDE.md"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -85,9 +86,18 @@ jobs:
           # shellcheck disable=SC2086  # MYPY_PATHS is a path list; splitting is intended
           mypy $MYPY_PATHS
 
-      - name: PyMarkdown
+      - name: Codespell
+        # The skipped data paths and the word list come from [tool.codespell].
         run: |
-          pymarkdown scan README.md CONTRIBUTING.md benchmarks/README.md .cursor/ docs/
+          # shellcheck disable=SC2086  # CODESPELL_PATHS is a path list; splitting is intended
+          codespell $CODESPELL_PATHS
+
+      - name: PyMarkdown
+        # A directory is scanned without its subdirectories unless -r is given, so
+        # .claude/, whose rules and skills sit one level down, gets its own pass.
+        run: |
+          pymarkdown scan README.md CONTRIBUTING.md CLAUDE.md benchmarks/README.md docs/
+          pymarkdown scan -r .claude/
 
   test:
     name: Unit Tests (${{ matrix.python-version }})

@@ -333,7 +333,7 @@ class Http400Error(Exception):
     OPUS error page, explained by the message the exception was constructed with
     (or by the class name, when it was constructed without one).
 
-    Raise it for anything the caller supplied that is missing, unparseable, or
+    Raise it for anything the caller supplied that is missing, unparsable, or
     unknown - a bad slug, a non-numeric limit, an unknown unit - as opposed to
     `django.http.Http404`, which means a resource named in the URL path does not
     exist.

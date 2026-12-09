@@ -604,7 +604,7 @@ The configuration file OPUS reads
 OPUS itself reads one TOML file, named by the ``OPUS_CONFIG`` environment variable, and
 there is **no default location** for it: a machine hosting several installations gives
 each one its own file, and a process that guessed would quietly serve or overwrite a
-neighbour's database.
+neighbor's database.
 
 **On a server the deploy writes that file**, one per installation, from the ``deploy.env``
 values above, at mode 0600 inside the installation it belongs to. So this section is here

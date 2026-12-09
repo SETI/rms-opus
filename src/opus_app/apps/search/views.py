@@ -557,7 +557,7 @@ def url_to_search_params(
         is_unit = None
         # The sourceunit is used by normalizeurl to allow the conversion of
         # values from one unit to another. The original unit is available in
-        # "sourceunit" and the desination unit is available in "unit".
+        # "sourceunit" and the destination unit is available in "unit".
         # sourceunit should not be used anywhere else.
         if slug.startswith('qtype-'):  # like qtype-time=all
             slug = slug[6:]

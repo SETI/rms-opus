@@ -124,7 +124,7 @@ class ObsVolumeHSTNxxxxx(ObsVolumeHubbleCommon):
                 return self._create_mult('M')
 
         if filter1 == 'BLANK':  # Opaque
-            return self._create_mult('OT')
+            return self._create_mult('OT')  # codespell:ignore ot
 
         self._log_nonrepeating_error(f'Unknown filter "{filter1}"')
         return self._create_mult(None)

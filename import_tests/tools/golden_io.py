@@ -88,7 +88,7 @@ _UNORDERED_JSON_SORT_KEY = 'url'
 #:
 #: **Empty, and the empty state is the point.** This is not the same kind of exclusion as
 #: the tables ``manage.py migrate`` creates, which the run measures for itself; these are
-#: judgement calls, and none currently survives scrutiny. The table that most invites one
+#: judgment calls, and none currently survives scrutiny. The table that most invites one
 #: is ``definitions``, and it does not qualify: its rows are computed from the table
 #: schemas rather than restating a checked-in file, and the UI reads it for every
 #: tooltip, so a schema edit can change it silently.

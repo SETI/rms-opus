@@ -330,7 +330,7 @@ class HiddenGenerationTests(TestCase):
                     self.assertEqual(cursor.fetchone()[0], 1)
                 self._unplant()
 
-    def test_the_empty_searchs_counts_and_endpoints_are_unchanged(self) -> None:
+    def test_the_empty_search_counts_and_endpoints_are_unchanged(self) -> None:
         """Mult counts of a list column and a child's column, and a child's range."""
         before = self._answers(_COUNT_PATHS)
         for kind in (_PENDING, _RETIRED):

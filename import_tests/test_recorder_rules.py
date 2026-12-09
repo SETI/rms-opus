@@ -72,7 +72,7 @@ def test_a_row_is_classified_by_code_path_rather_than_by_value() -> None:
     """The classes one row contributes, written out rather than recomputed.
 
     Every other assertion here asks the sampler to agree with itself -- `select_rows`
-    optimises over `row_classes` and `uncovered_classes` recomputes it, so a wrong class
+    optimizes over `row_classes` and `uncovered_classes` recomputes it, so a wrong class
     is invisible to both. This is the one that says what a class actually is: an
     enumerated cell contributes its own value, a sentinel contributes "missing" whatever
     its spelling, a non-enumerated cell contributes only "present", and a minimum/maximum

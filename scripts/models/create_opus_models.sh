@@ -45,6 +45,6 @@ sed -e "s/'Django/'ZZDjango/g" < /tmp/_models.py | sed -e "s/'Auth/'ZZAuth/g" | 
 # every regeneration diff is unreviewable. The generator is the only durable
 # place to fix that: a hand-edit to the output is destroyed by the next run.
 # The file is excluded from `ruff check` (see [tool.ruff] exclude in
-# pyproject.toml), but ruff honours an explicitly named path regardless of the
+# pyproject.toml), but ruff honors an explicitly named path regardless of the
 # exclusion, so this formats it.
 ruff format src/opus_app/apps/search/models.py

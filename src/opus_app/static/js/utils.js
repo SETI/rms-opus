@@ -128,7 +128,7 @@ var o_utils = {
         return slugName;
     },
 
-    // Get the x & y coordinate of the current cursor when moving mouse in the traget el.
+    // Get the x & y coordinate of the current cursor when moving mouse in the target el.
     // Reposition the tooltip based on the cursor location (set in functionPosition callback).
     onMouseMoveHandler: function(e, targetTooltipster) {
         clearTimeout(opus.timer);

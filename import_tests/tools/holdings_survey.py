@@ -267,7 +267,7 @@ def preference_order(eligible: Sequence[str]) -> list[str]:
     """Return the bundles of one type in the order the recorder should try them.
 
     The middle of the sorted list comes first; the rest follow in order, wrapping to
-    the start. A candidate that fails the fixture's own gates is skipped in favour of
+    the start. A candidate that fails the fixture's own gates is skipped in favor of
     the next one, which is what makes this an order rather than a single choice.
 
     Parameters:

@@ -15,7 +15,7 @@ const tableSortDownArrow = "fas fa-sort-down";
 let o_sortMetadata = {
     /**
     *
-    *  all the things that happen when editting the sort on metadata
+    *  all the things that happen when editing the sort on metadata
     *
     **/
     addBehaviours: function() {
@@ -133,7 +133,7 @@ let o_sortMetadata = {
                 $("#op-reset-sort-order").modal("show");
             }
         });
-    }, // end edit sort metadata behaviours
+    }, // end edit sort metadata behaviors
 
     onClickSortOrder: function(orderBy, addToSort=true) {
         o_browse.showPageLoaderSpinner();
@@ -260,12 +260,12 @@ let o_sortMetadata = {
             let isDescending = order_entry.descending;
             let orderTooltip = (isDescending ? "Change to ascending sort" : "Change to descending sort") + (slug === "opusid" ? "" : dragTooltip);
 
-            let removeable = order_entry.removeable;
+            let removable = order_entry.removeable;
             let itemClasses = (slug === "opusid" ? "op-sort-last" : "list-inline-item op-sort-only");
 
             let listHtml = `<div class='${itemClasses}'>`;
             listHtml += `<span class='badge rounded-pill bg-light' data-slug="${slug}" data-descending="${isDescending}">`;
-            if (removeable) {
+            if (removable) {
                 listHtml += "<span class='op-remove-sort op-sort-tooltip' title='Remove metadata field from sort'><i class='fas fa-times-circle'></i></span> ";
             }
             listHtml += `<span class='op-flip-sort op-sort-tooltip' title='${orderTooltip}'>`;

@@ -112,7 +112,7 @@ Five flags change what it does:
    * - Flag
      - Effect
    * - ``allow_errors``
-     - An unparseable value becomes None and parsing continues, instead of failing the
+     - An unparsable value becomes None and parsing continues, instead of failing the
        whole request. This is what makes per-field validation possible.
    * - ``allow_regex_errors``
      - A regular expression that the database will not accept is passed over rather than

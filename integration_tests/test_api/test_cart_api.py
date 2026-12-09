@@ -504,7 +504,7 @@ class ApiCartTests(ApiTestHelper, TestCase):
         self._run_json_equal(url, expected)
 
     def test__api_cart_add_download_ver(self) -> None:
-        "[test_cart_api.py] /__cart/add: download=1, types set to version 2 calib, total size & count only count on verion 2 calib"
+        "[test_cart_api.py] /__cart/add: download=1, types set to version 2 calib, total size & count only count on version 2 calib"
         url = '/__cart/reset.json?reqno=42'
         expected = {'recycled_count': 0, 'count': 0, 'reqno': 42}
         self._run_json_equal(url, expected)
@@ -2365,7 +2365,7 @@ class ApiCartTests(ApiTestHelper, TestCase):
                         },
                         {
                             'slug_name': 'covims_thumb',
-                            'tooltip': 'Thumbnail-size (131x69) JPEGs (*.jpeg_small) supplied by the Cassini VIMS team, showing the recorded spectra of both the VIS and IR channels in grey scale. This representation is different from that provided by the PDS Ring-Moon System Node preview images, which attempt to color-code the observations in a way that emphasizes certain important spectral ranges, including wavelengths seen by the human eye.',
+                            'tooltip': 'Thumbnail-size (131x69) JPEGs (*.jpeg_small) supplied by the Cassini VIMS team, showing the recorded spectra of both the VIS and IR channels in grey scale. This representation is different from that provided by the PDS Ring-Moon System Node preview images, which attempt to color-code the observations in a way that emphasizes certain important spectral ranges, including wavelengths seen by the human eye.',  # codespell:ignore grey
                             'product_type': 'Extra Preview (thumbnail)',
                             'product_count': 3490,
                             'download_count': 1765,
@@ -2376,7 +2376,7 @@ class ApiCartTests(ApiTestHelper, TestCase):
                         },
                         {
                             'slug_name': 'covims_medium',
-                            'tooltip': 'Medium-size (786x414) JPEGs (*.jpeg) supplied by the Cassini VIMS team, showing the recorded spectra of both the VIS and IR channels in grey scale. This representation is different from that provided by the PDS Ring-Moon System Node preview images, which attempt to color-code the observations in a way that emphasizes certain important spectral ranges, including wavelengths seen by the human eye.',
+                            'tooltip': 'Medium-size (786x414) JPEGs (*.jpeg) supplied by the Cassini VIMS team, showing the recorded spectra of both the VIS and IR channels in grey scale. This representation is different from that provided by the PDS Ring-Moon System Node preview images, which attempt to color-code the observations in a way that emphasizes certain important spectral ranges, including wavelengths seen by the human eye.',  # codespell:ignore grey
                             'product_type': 'Extra Preview (medium)',
                             'product_count': 3490,
                             'download_count': 1765,
@@ -2387,7 +2387,7 @@ class ApiCartTests(ApiTestHelper, TestCase):
                         },
                         {
                             'slug_name': 'covims_full',
-                            'tooltip': 'Full-size (131x69) TIFFs (*.tiff) supplied by the Cassini VIMS team, showing the recorded spectra of both the VIS and IR channels in grey scale. This representation is different from that provided by the PDS Ring-Moon System Node preview images, which attempt to color-code the observations in a way that emphasizes certain important spectral ranges, including wavelengths seen by the human eye.',
+                            'tooltip': 'Full-size (131x69) TIFFs (*.tiff) supplied by the Cassini VIMS team, showing the recorded spectra of both the VIS and IR channels in grey scale. This representation is different from that provided by the PDS Ring-Moon System Node preview images, which attempt to color-code the observations in a way that emphasizes certain important spectral ranges, including wavelengths seen by the human eye.',  # codespell:ignore grey
                             'product_type': 'Extra Preview (full)',
                             'product_count': 3490,
                             'download_count': 1765,

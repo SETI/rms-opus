@@ -259,7 +259,7 @@ Three status codes, and which one a failure gets is decided in one place: the
    * - Code
      - Raised for
    * - **400**
-     - A request that is wrong: an unknown field, an unparseable value, an unsupported
+     - A request that is wrong: an unknown field, an unparsable value, an unsupported
        unit or query type, a missing ``reqno``. Raised as
        :exc:`~opus_app.apps.tools.app_utils.Http400Error` from wherever the fault is
        found, and rendered by the wrapper into the OPUS error page.

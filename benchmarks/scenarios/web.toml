@@ -37,7 +37,7 @@ broad = "time1=1980-01-01T00:00:00&time2=2018-01-01T00:00:00"
 # A predicate matching under one percent of the test scale's observations, in the
 # default sort.
 selective = "planet=Uranus"
-# A range on a child table, obs_ring_geometry, in kilometres.
+# A range on a child table, obs_ring_geometry, in kilometers.
 ring_radius = "RINGGEOringradius1=60000&RINGGEOringradius2=140000"
 # A target, which is a membership test on a list column.
 target = "target=Saturn"

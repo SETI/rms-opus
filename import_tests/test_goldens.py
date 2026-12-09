@@ -160,7 +160,7 @@ def test_no_excused_table_is_also_goldened() -> None:
 
 
 def test_every_excused_table_gives_a_reason() -> None:
-    """Each exclusion is a judgement call, so each one is written down and justified."""
+    """Each exclusion is a judgment call, so each one is written down and justified."""
     unexplained = sorted(
         table for table, reason in golden_io.EXCLUDED_TABLES.items() if len(reason.strip()) == 0
     )

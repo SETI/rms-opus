@@ -484,7 +484,7 @@ SLUGS_NOT_IN_DB = (
 # The columns selected when OPUS is first initialized
 DEFAULT_COLUMNS = 'opusid,instrument,planet,target,time1,observationduration'
 
-# The search widgets selected when OPUS is first intialized
+# The search widgets selected when OPUS is first initialized
 DEFAULT_WIDGETS = 'instrument,observationtype,target'
 
 # The sort order to be used if there is no order specified in the URL, or

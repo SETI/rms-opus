@@ -225,7 +225,7 @@ Tables can be joined together to retrieve all of the metadata for one or more ob
     |         4 | ISS_C44SA_APPRMOVU002_PRIME |
     +-----------+-----------------------------+
 
-Generally speaking, you can think of the OPUS schema as having only one ``obs`` table and one row per OPUS ID with a huge number of columns encoding all of the possible metadata that could be needed. However, this would be inefficient to store (e.g. why store New Horizons metadata for a Cassini mission? You would just have to fill the columns wth NULLs), so instead we break the information across multiple tables and only populate the rows in the tables as necessary, allowing MySQL's efficient JOIN functionality to combine everything together when needed.
+Generally speaking, you can think of the OPUS schema as having only one ``obs`` table and one row per OPUS ID with a huge number of columns encoding all of the possible metadata that could be needed. However, this would be inefficient to store (e.g. why store New Horizons metadata for a Cassini mission? You would just have to fill the columns with NULLs), so instead we break the information across multiple tables and only populate the rows in the tables as necessary, allowing MySQL's efficient JOIN functionality to combine everything together when needed.
 
 .. _dev_guide_database_schema_mult:
 
@@ -694,7 +694,7 @@ The fields are:
 * ``dict_context_results`` and ``dict_name_results``: The "context" and "name" used to look up the tooltip for this field in the dictionary when used to display metadata. For example, for ``right_asc1`` we have ``dict_context_results="OPUS_GENERAL"`` and ``dict_name_results="RIGHT_ASCENSION_MIN"`` while for ``right_asc2`` we have ``dict_context_results="OPUS_GENERAL"`` and ``dict_name_results="RIGHT_ASCENSION_MAX"``.
 * ``sub_heading``: The sub-category to use when the category is further divided. For example, in the ``Ring Geometry Constraints`` category each field is under a sub-heading such as ``Radius & Longitude`` or ``Edge-On Viewing Geometry``.
 * ``ranges``: A JSON field giving details of pre-programmed ranges that can be selected during searching, if any. For example, the ``Wavelength`` field has a number of pre-programmed options such as "Red" or "Violet".
-* ``field_hints1`` and ``field_hints2``: When ``ranges`` is specified, the grey text to display in the search widget to give a hint as to what can be typed. For example, for the ``Wavelength`` field this is "Wavelength or Color".
+* ``field_hints1`` and ``field_hints2``: When ``ranges`` is specified, the gray text to display in the search widget to give a hint as to what can be typed. For example, for the ``Wavelength`` field this is "Wavelength or Color".
 * ``id``: A unique ID.
 
 The ``table_names`` Table
