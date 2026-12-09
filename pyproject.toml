@@ -515,8 +515,10 @@ check-hidden = true
 #   * The third-party trees vendored into the Django app's static assets, which
 #     .gitattributes marks linguist-vendored, and the egg-info an editable install
 #     writes under src/.
+# .claude/worktrees is skipped too: it holds other checkouts of this repository,
+# which Claude Code creates there and which .gitignore leaves out.
 skip = """\
-  */.git/*,*/_build/*,*/venv/*,*/.venv/*,*.lock,*.png,*.jpg,*.svg,*.egg-info,\
+  */.git/*,*.claude/worktrees,*/_build/*,*/venv/*,*/.venv/*,*.lock,*.png,*.jpg,*.svg,*.egg-info,\
   *tests/fixtures/mini_holdings,*import_tests/fixtures,*import_tests/goldens,\
   *integration_tests/test_api/responses,*integration_tests/test_api/data,\
   *benchmarks/scenarios/queries.sql,\

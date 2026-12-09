@@ -1053,8 +1053,10 @@ A plain ``opus_import`` takes no lock and records no row; its bundles keep
     list is space-separated, and each entry is a regular expression matched anywhere in
     the host name, so ``prod`` also admits ``prod-backup``; ``^prod$`` admits only
     ``prod``. When ``OPUS_SERVED_CONFIG`` names a readable configuration file, it prints
-    the database that file serves; otherwise it prints nothing about the served
-    database, and the schema being served needs checking separately before confirming.
+    the lines of that file that begin with ``schema``, which in a file written from
+    ``opus.toml.template`` is the database it serves. Otherwise it prints nothing about
+    the served database, and the schema being served needs checking separately before
+    confirming.
     It then asks for confirmation, and puts
     ``opus_import_all --scorched-earth --yes`` under ``nohup``. Everything it
     adds is specific to the Ring-Moon Systems Node; the import itself is the installed

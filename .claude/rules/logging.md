@@ -105,7 +105,7 @@ ctx.log.debug(f'Row values: {row}')
       msg = f'Exception during reading of "{filename}"'
       if not ctx.args.log_suppress_traceback:
           msg += ':\n' + traceback.format_exc()
-      log_error(ctx, msg)
+      import_util.log_error(ctx, msg)
   ```
 
 - A stage that catches an exception only to add context and re-raise it logs the
