@@ -1,6 +1,6 @@
 ---
-description: PR structure, purpose, implementation details, testing evidence, and review checklist.
-alwaysApply: false
+name: pull-request
+description: PR structure, purpose, implementation details, testing evidence, and review checklist. Use when writing a pull request title or description, or when reviewing a pull request.
 ---
 
 # Pull Request Standards

@@ -1,6 +1,6 @@
 ---
-description: Standards for writing clear, reproducible bug reports with severity, evidence, and environment details.
-alwaysApply: false
+name: bug-report
+description: Standards for writing clear, reproducible bug reports with severity, evidence, and environment details. Use when writing, filing, or reviewing a bug report or GitHub issue.
 ---
 
 # Bug Report Standards
@@ -37,15 +37,15 @@ Every bug report MUST include:
 ## Environment
 - **Python version**: [e.g., 3.12.4]
 - **OS**: [e.g., Ubuntu 24.04, macOS 14.5, Windows 11]
-- **Package version**: [e.g., REPONAME 0.3.1]
-- **Key dependency versions**: [e.g., numpy 2.2.1, scipy 1.14.0]
-- **Installation method**: [e.g., pip install REPONAME, editable install]
+- **Package version**: [e.g., rms-opus 3.1.0]
+- **Key dependency versions**: [e.g., django 5.2.4, rms-pdsfile 1.0.2]
+- **Installation method**: [e.g., pip install rms-opus, editable install]
 
 ## Severity
 [Level] — [Brief justification]
 
 ## Steps to Reproduce
-1. Install: `pip install REPONAME==0.3.1`
+1. Install: `pip install rms-opus==3.1.0`
 2. Run:
    (Example)
 3. Observe the error.

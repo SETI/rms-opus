@@ -189,7 +189,7 @@ docs = [
 # root-level sibling of this one precisely so this selection works; asking for it by
 # name (`pytest integration_tests`) is the only way to run it. Nothing is filtered out
 # of the default run with -m. That is a deliberate departure from the "exclude the
-# heavy tier with -m" advice in .cursor/rules/python_testing.mdc: here the heavy tier
+# heavy tier with -m" advice in .claude/rules/python_testing.md: here the heavy tier
 # is a whole directory rather than tests scattered through one, so selecting by path
 # says the same thing and cannot be defeated by a test that forgets its marker.
 testpaths = ["tests"]

@@ -10,7 +10,7 @@ Produce a structured analysis and recommendations report. Do not implement chang
 ## Workflow
 
 1. **Scope**: Confirm or infer scope (whole repo, a package, or a path). Default to the project root.
-2. **Explore**: Scan layout (directories, key config files), entry points, tests, and docs. Use list_dir, grep, and semantic search; avoid reading every file.
+2. **Explore**: Scan layout (directories, key config files), entry points, tests, and docs. Use Glob and Grep (or an Explore subagent for broad sweeps); avoid reading every file.
 3. **Assess**: Evaluate each dimension below. Note evidence (file paths, patterns) and severity (critical / high / medium / low).
 4. **Synthesize**: Write the report using the output template. Prioritize by impact and effort; group related items.
 
@@ -28,7 +28,7 @@ Produce a structured analysis and recommendations report. Do not implement chang
 
 ### 2. Best practices alignment
 
-Compare against project rules when present (e.g. `.cursor/rules/python.mdc`). Check:
+Compare against project rules when present (e.g. `.claude/rules/python.md`). Check:
 
 - Naming (builtin shadowing, private `_` prefix, ALL_CAPS for module-level constants).
 - Explicit checks vs exception-based control flow; falsy checks (`is None`, `len(x) == 0`).
@@ -41,7 +41,7 @@ Compare against project rules when present (e.g. `.cursor/rules/python.mdc`). Ch
 - Error message quality: exceptions include enough context to diagnose (`ValueError("x must be positive, got -3")` not `ValueError("bad value")`). Custom base exception class (e.g. `class ReponameError(Exception)`) so callers can catch library errors specifically. Appropriate use of `warnings.warn()` with `DeprecationWarning`/`FutureWarning` for planned changes.
 - Encoding and I/O: explicit `encoding='utf-8'` on `open()` calls (platform default varies). Consistent use of `pathlib.Path` over `os.path` string manipulation. Accept `str | Path` in public API. Context managers for all files and connections.
 
-**Evidence**: Rule name or quote, example file:line or pattern. Grep for `print(`, `sys.exit`, `sys.stdout`, `open(` without `encoding=`, in non-CLI code.
+**Evidence**: Rule name or quote, example file:line or pattern. Grep for `print(`, `sys.exit`, `sys.stdout`, `open(` without `encoding=`, `logging.basicConfig` in non-CLI code.
 
 ### 3. Types and static checks
 
@@ -84,7 +84,7 @@ Compare against project rules when present (e.g. `.cursor/rules/python.mdc`). Ch
 
 - Input validation: external input (CLI, files, env) validated at boundaries; no trust of caller data in libraries.
 - Secrets: no credentials in code or logs; use of env or secret managers.
-- Dependency hygiene: known vulnerable deps (`pip audit` / Dependabot); pinned or minimum versions.
+- Dependency hygiene: known vulnerable deps (`pip-audit` / Dependabot); pinned or minimum versions.
 - Paths and execution: path traversal risks; subprocess/shell usage and injection.
 
 **Evidence**: Grep for patterns (e.g. `password`, `secret`, `eval`, `subprocess` with `shell=True`).
@@ -176,18 +176,18 @@ Use "Consider…", "Prefer…", "Avoid…" for suggestions. For critical/high, s
 
 ## Project-specific rules
 
-If the repo contains a `.cursor/rules/` directory, treat those rule files as the authoritative standard for the matching dimension. When a finding reinforces or contradicts a rule, cite the rule by filename; prefer referencing the rule file over repeating its text.
+If the repo contains a `.claude/` directory, treat its rule files (`.claude/rules/*.md`, always loaded) and standards skills (`.claude/skills/<name>/SKILL.md`, loaded on demand) as the authoritative standard for the matching dimension. When a finding reinforces or contradicts a rule, cite the rule or skill by name; prefer referencing the rule file over repeating its text.
 
-| Dimension(s) | Rule file(s) |
+| Dimension(s) | Rule file(s) / skill(s) |
 |--------------|--------------|
-| 1 Structure and layout, 2 Best practices alignment, 3 Types and static checks, 9 Technical debt | `python.mdc` |
-| 4 Testing | `python_testing.mdc` |
-| 6 Maintainability (documentation quality) | `doc_python.mdc`, `doc_readme.mdc`, `doc_user_guide.mdc`, `doc_dev_guide.mdc`, `doc_how_to.mdc` — or run the `critique-documentation` skill for a deep documentation audit |
-| 7 Security and robustness | `security.mdc` |
-| 8 Dependencies and tooling, 10 Packaging and distribution | `dependency_management.mdc`, `environment.mdc` |
-| Process (commits, pull requests, bug reports) | `git_workflow.mdc`, `pull_request.mdc`, `bug_report.mdc` |
-| 2 Best practices (logging in library code) | `logging.mdc` |
-| 2 Best practices, 5 Performance (transparent local/remote file I/O) | `filecache.mdc` |
+| 1 Structure and layout, 2 Best practices alignment, 3 Types and static checks, 9 Technical debt | `python.md` |
+| 4 Testing | `python_testing.md` |
+| 6 Maintainability (documentation quality) | `doc_python.md`; skills `doc-readme`, `doc-user-guide`, `doc-dev-guide`, `doc-how-to` — or run the `critique-documentation` skill for a deep documentation audit |
+| 7 Security and robustness | `security.md` |
+| 8 Dependencies and tooling, 10 Packaging and distribution | `dependency_management.md`, `environment.md` |
+| Process (commits, pull requests, bug reports) | skills `git-workflow`, `pull-request`, `bug-report` |
+| 2 Best practices (logging in library code) | `logging.md` |
+| 2 Best practices, 5 Performance (transparent local/remote file I/O) | `filecache.md` |
 
 Not every project ships every rule. **If a referenced rule file does not exist, skip the corresponding part of the analysis** rather than inventing a standard or reporting the rule's absence as a finding. In particular, the `filecache` and `logging` rules are project-specific and are frequently absent; when they are missing, ignore the file-access and logging-convention checks that depend on them.
 

@@ -1,6 +1,6 @@
 ---
-description: Conventional commits, branching, and PR workflow for source control and code review.
-alwaysApply: false
+name: git-workflow
+description: Conventional commits, branching, and PR workflow for source control and code review. Use when writing a commit message, creating or naming a branch, merging, or tagging a release.
 ---
 
 # Git Workflow
@@ -9,7 +9,7 @@ alwaysApply: false
 
 Use the **Conventional Commits** format:
 
-```
+```text
 <type>[(<scope>)]: <imperative summary>   (50 chars max for subject)
 
 [Optional body — wrap at 72 chars. Explain *what* and *why*, not *how*.]

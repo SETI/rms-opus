@@ -1,11 +1,10 @@
 ---
-alwaysApply: true
 description: Python coding standards for writing correct, readable, maintainable, and well-tested library code.
 ---
 
 # Python Best Practices
 
-Apply these rules to ALL new and modified Python code. This project is a Python library published on PyPI and documented on ReadTheDocs. **Minimum Python version: 3.11.**
+Apply these rules to ALL new and modified Python code. This project is published on PyPI and documented on ReadTheDocs. **Minimum Python version: 3.12.**
 
 ## 1. Naming and Style
 
@@ -23,7 +22,7 @@ Apply these rules to ALL new and modified Python code. This project is a Python 
 
 ## 2. General Coding
 
-- NEVER include backwards-compatibility code unless explicitly requested.
+- NEVER include backwards-compatibility code unless explicitly requested. The one standing exception in this repository is the public web API, whose behavior is preserved because external callers depend on it; `docs/dev_guide_conventions.rst` states the waiver and its scope. Internal code carries no compatibility shims.
 - ALWAYS keep modules under 1000 lines. Split larger modules into a package with multiple files.
 - ALWAYS write simple, clear code; avoid unnecessary complexity.
 - NEVER hardcode magic constants. Define them as module-level constants, in a config module, or via environment variables.
@@ -36,10 +35,7 @@ Apply these rules to ALL new and modified Python code. This project is a Python 
 - ALWAYS make the minimal changes necessary. NEVER modify code outside the scope of the current task.
 - ALWAYS apply DRY. NEVER duplicate code. Place reusable logic in a utility module. Search existing utilities before writing new functions. Parameterize utility functions to increase generality.
 - ALWAYS place imports at the top of the file in three alphabetically-sorted groups separated by a blank line: (1) standard library, (2) third-party, (3) local project. When adding new code or tests, add new imports to the appropriate group at the top; do not place them adjacent to the new code. Inline imports are permitted only to avoid heavy optional dependencies (e.g., GUI libraries).
-- Positional parameters are the values a caller naturally supplies together: one logical group, in an obvious order. Usually that is at most three, but four or fi
-ve positional parameters are correct when they form a single logical unit (e.g. `self, pos_x, pos_y, pos_z`) -- NEVER split such a group with `*` just to satisfy
-a count. Optional and configuration parameters MUST be keyword-only (after `*`). If the leading logical group is larger than about five parameters, make all param
-eters (after `self`) keyword-only instead.
+- Positional parameters are the values a caller naturally supplies together: one logical group, in an obvious order. Usually that is at most three, but four or five positional parameters are correct when they form a single logical unit (e.g. `self, pos_x, pos_y, pos_z`) -- NEVER split such a group with `*` just to satisfy a count. Optional and configuration parameters MUST be keyword-only (after `*`). If the leading logical group is larger than about five parameters, make all parameters (after `self`) keyword-only instead.
 - Use the Receive-an-Object, Return-an-Object (RORO) pattern when a function takes or returns more than a few related values: accept a dataclass or TypedDict and return one, rather than long positional tuples.
 - NEVER use `getattr` just as a defensive measure if it is guaranteed that the object has the attribute. ALWAYS reference the attribute directly unless there is a specific reason to know the attribute may not be present. NEVER use getattr to reference the result of an `argparse` namespace when the argument name is a constant string.
 
@@ -63,7 +59,7 @@ eters (after `self`) keyword-only instead.
 ### Types
 
 - ALWAYS annotate all function/method parameters and return values, including `-> None` for functions (and `__init__`) that return nothing.
-- Use modern generic syntax (`list[str]`, `dict[str, int]`, `X | None`) for Python 3.11+.
+- Use modern generic syntax (`list[str]`, `dict[str, int]`, `X | None`) for Python 3.12+.
 
 ### Mypy
 
@@ -107,7 +103,7 @@ The template enables these Ruff lint categories in `pyproject.toml`. Use them as
 | **E**, **W** | pycodestyle | Style and formatting (indent, whitespace, line length). |
 | **F** | Pyflakes | Unused imports, undefined names, syntax issues. |
 | **I** | isort | Import sorting and grouping. |
-| **UP** | pyupgrade | Prefer modern Python (e.g. 3.11+ syntax). |
+| **UP** | pyupgrade | Prefer modern Python (e.g. 3.12+ syntax). |
 | **B** | flake8-bugbear | Common bugs (mutable defaults, assert, loop vars). |
 | **SIM** | flake8-simplify | Simpler alternatives (e.g. `in` instead of `not x == y`). |
 | **C4** | flake8-comprehensions | Prefer comprehensions over loops where clear. |
