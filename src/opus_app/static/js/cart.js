@@ -563,7 +563,6 @@ var o_cart = {
         o_selectMetadata.render();   // just do this in background so there's no delay when we want it...
 
         if (o_cart.reloadObservationData) {
-            let zippedFiles_html = $(".op-zipped-files", "#cart").html();
             $("#cart .op-results-message").hide();
             $("#cart .gallery").empty();
             $("#cart .op-data-table tbody").empty();
@@ -619,10 +618,6 @@ var o_cart = {
                 let startObs = Math.max(opus.prefs[startObsLabel], 1);
                 startObs = (startObs > o_cart.totalObsCount  ? 1 : startObs);
                 o_browse.loadData(view, true, startObs);
-
-                if (zippedFiles_html) {
-                    $(".op-zipped-files", "#cart").html(zippedFiles_html);
-                }
 
                 // Initialize all tooltips using tooltipster in cart.html
                 $(".op-cart-tooltip").tooltipster({
