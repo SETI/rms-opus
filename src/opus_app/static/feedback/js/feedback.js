@@ -30,10 +30,11 @@ const FEEDBACK_HTML_URL = new URL("../feedback.html", document.currentScript.src
         pendingLoad: null,
 
         open:function(){
-            // A second click while the form is loading would otherwise append
-            // a second form.
+            // The dialog may be open with its form already replaced by the
+            // thank-you text, and a second click while the form is loading
+            // would otherwise append a second dialog.
             if (
-            $("#feedback-form").length || Feedback.pendingLoad
+            $("#feedback-modal").length || Feedback.pendingLoad
             ){
                 return;
             }
@@ -107,6 +108,9 @@ const FEEDBACK_HTML_URL = new URL("../feedback.html", document.currentScript.src
                     throw new Error(text || `Server responded with status: ${response.status}`);
                 }
 
+                // An error from an earlier failed attempt sits outside the
+                // content replaced below.
+                $(".feedback-error").remove();
                 $(".feedback-content").text(
                     'Thank you for making the RMS Node a better site. ' +
                     'If you provided an email address, ' +
