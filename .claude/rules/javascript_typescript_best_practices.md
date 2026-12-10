@@ -22,10 +22,14 @@ Apply these rules to ALL new and modified JavaScript in the OPUS front end.
   installed package. A change to a script is live once the server has collected
   it; there is nothing to compile, bundle or minify.
 - **Vendored code is not ours.** These paths under `src/opus_app/static/` are
-  third-party copies: `admin/`, `cdn_fallback/`, `coreui/`, `perfect-scrollbar/`,
-  `feedback/`, `css/normalize.css` and `css/jqModal.css`. NEVER edit them, lint
-  them, or apply these rules to them. Upgrade one by replacing it with the
-  upstream release.
+  third-party copies: `admin/`, `cdn_fallback/`, `coreui/`, `perfect-scrollbar/`
+  and `css/normalize.css`. NEVER edit them, lint them, or apply these rules to
+  them. Upgrade one by replacing it with the upstream release.
+- **The feedback widget is shared with rms-website.** `feedback/` is a copy of
+  rms-website's `website/feedback/`: `feedback.html` and `css/feedback.css` are
+  identical to it, and `js/feedback.js` differs only in how it finds
+  `feedback.html`, since rms-website's copy is a Jekyll template. Make a change
+  in rms-website first and copy it across, so the two stay the same.
 - **jQuery stays.** The front end is built on jQuery, which `ui/base.html` loads
   (with a local fallback) before the project's scripts, and it is not a removal
   target. Use it where the surrounding code does, consistently, rather than

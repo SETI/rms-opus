@@ -5,7 +5,7 @@
 /* jshint varstmt: true */
 /* jshint multistr: true */
 /* globals $, _, PerfectScrollbar */
-/* globals o_browse, o_cart, o_detail, o_hash, o_menu, o_selectMetadata, o_sortMetadata, o_mutationObserver, o_search, o_utils, o_widgets, FeedbackMethods */
+/* globals o_browse, o_cart, o_detail, o_hash, o_menu, o_selectMetadata, o_sortMetadata, o_mutationObserver, o_search, o_utils, o_widgets, Feedback */
 /* globals DEFAULT_COLUMNS, DEFAULT_WIDGETS, DEFAULT_SORT_ORDER, STATIC_URL, PREVIEW_GUIDES */
 
 // defining the opus namespace first; document ready comes after...
@@ -42,7 +42,6 @@ var opus = {
     spinnerDelay: 250, // The amount of time to wait before showing a spinner in case the API returns quickly
 
     // avoiding race conditions in ajax calls
-    lastAllNormalizeRequestNo: 0,
     lastResultCountRequestNo: 0,
 
     // An object stores the input (slug) & boolean value to indicate whether the normalize input
@@ -391,7 +390,6 @@ var opus = {
         }
 
         // We have the new result count, so update the badges and the menu contents
-        $("#browse_tab").fadeIn();
         opus.updateResultCount(resultCountData.data[0].result_count);
 
         // The side menu may have changed by adding or removing search categories,
@@ -513,28 +511,25 @@ var opus = {
             case "search":
                 window.scrollTo(0,0);
                 $("#search").fadeIn();
-                // Using fadeIn for the feedbackTab looks bad because fadeIn
-                // uses opacity, and we're already using opacity for the text
-                // and background image, so it flashes bright and then dims
-                $(".feedbackTab").show();
+                $("#feedback-tab").show();
                 o_search.activateSearchTab();
                 break;
 
             case "browse":
                 $("#browse").fadeIn();
-                $(".feedbackTab").hide();
+                $("#feedback-tab").hide();
                 o_browse.activateBrowseTab();
                 break;
 
             case "detail":
                 $("#detail").fadeIn();
-                $(".feedbackTab").show();
+                $("#feedback-tab").show();
                 o_detail.activateDetailTab(opus.prefs.detail);
                 break;
 
             case "cart":
                 $("#cart").fadeIn();
-                $(".feedbackTab").hide();
+                $("#feedback-tab").hide();
                 o_cart.activateCartTab();
                 break;
 
@@ -871,7 +866,7 @@ var opus = {
                     }
                 });
                 opus.hideHelpAndCartPanels();
-                FeedbackMethods.close();
+                Feedback.close();
             }
         });
 
@@ -1053,7 +1048,7 @@ var opus = {
                 opus.displayImageInterpretation(action);
                 return;
             case "contact":
-                FeedbackMethods.open();
+                Feedback.open();
                 return;
             case "splash":
                 opus.displaySplashDialog();
@@ -1200,16 +1195,6 @@ var opus = {
 
         o_cart.initCart();
         o_detail.showDetailThumbInNav();
-
-        // This is a general function to discover if an element is in the viewport
-        // Used like this: if ($(this).isInViewport()) {}
-        $.fn.isInViewport = function() {
-            let elementTop = $(this).offset().top;
-            let elementBottom = elementTop + $(this).outerHeight();
-            let viewportTop = $(window).scrollTop();
-            let viewportBottom = viewportTop + $(window).height();
-            return elementBottom > viewportTop && elementTop < viewportBottom;
-        };
 
         if (opus.isAnyNormalizeInputInProgress()) {
             opus.navLinkRemembered = opus.prefs.view;

@@ -311,9 +311,10 @@ ranges a search widget offers, parsed out of the JSON the import stored.
 Templates
 ---------
 
-Every page template lives in an app. ``src/opus_app/templates/`` holds three files and
-nothing else: overrides of Django's own form-widget templates, which is what lets the
-search form's inputs carry OPUS's own markup.
+Every page template lives in an app. ``src/opus_app/templates/`` holds only an override
+of Django's own ``multiple_input.html`` form-widget template, which renders the search
+form's checkbox and radio groups as nested lists, the markup OPUS's CSS and scripts
+expect.
 
 .. list-table::
    :header-rows: 1
@@ -326,7 +327,7 @@ search form's inputs carry OPUS's own markup.
        ``widget.html``, ``select_metadata.html`` and ``add_field.html``, ``detail.html``,
        ``confirm_modal.html``, ``customized_input.html``.
    * - ``results``
-     - ``data.html``, ``list.html``, ``image_list.html``, and the four
+     - ``data.html``, ``image_list.html``, and the four
        ``detail_metadata*.html`` variants -- a public and an internal form of both the
        category listing and the slug listing.
    * - ``metadata``
@@ -335,7 +336,7 @@ search form's inputs carry OPUS's own markup.
      - ``cart.html``.
    * - ``help``
      - One per page: ``about``, ``bundles``, ``citing``, ``faq``, ``gettingstarted``,
-       ``splash``, plus ``tutorial.html``, which no view renders.
+       ``splash``.
    * - ``search``, ``paraminfo``, ``tools``
      - None.
 
@@ -388,15 +389,17 @@ Thirteen JavaScript files under ``static/js/``, each owning one area of the inte
        a tab switches or a group collapses.
    * - ``utils.js``
      - Shared helpers.
-   * - ``stringUtils.js``
-     - Title-casing, with a list of minor words to leave lowercase and a long list of PDS
-       and instrument acronyms to leave uppercase.
 
-Beside them, ``static/`` holds the CSS, the images, a feedback widget, and four vendored
+Beside them, ``static/`` holds the CSS, the images, the feedback widget, and four vendored
 asset trees -- the Django admin's own assets, CoreUI, a set of CDN fallbacks and a
 scrollbar library. **The vendored trees ship in the wheel deliberately**: a
 pip-deployed server has no checkout to collect static files from, so
 ``collectstatic`` has to find them inside the package.
+
+The feedback widget in ``static/feedback/`` is the Ring-Moon Systems Node's own, shared
+with its website (the rms-website repository's ``website/feedback/``). The Help menu's
+**Contact Us** item and the **Questions / Feedback** tab open its form, which posts to
+the node's ``pds-feedback.pl`` script on ``pds-rings.seti.org``.
 
 One constraint runs through all of it: the ``/static_media/`` prefix cannot be changed
 by changing the setting alone. See :ref:`dev_guide_webapp_static`.
