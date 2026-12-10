@@ -57,6 +57,14 @@ dist/
 src/opus_config/_version.py
 # Agent isolation worktrees (created by Claude Code; never part of the tree)
 .claude/worktrees/
+# Claude Code's per-user settings and permissions; .claude/rules/ and
+# .claude/skills/ are the shared, checked-in part of the directory
+.claude/settings.local.json
+# Tool caches and local environment files
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.env
 
 # Sphinx: the build output, and the pages docs/_ext/ writes before each build.
 docs/_build/

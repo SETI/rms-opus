@@ -5,7 +5,7 @@ Thank you for your interest in contributing to rms-opus! This document provides 
 ## Code of Conduct
 
 We expect all contributors to follow our Code of Conduct, which ensures a welcoming and inclusive environment for everyone.
-See [the code of conduct](https://github.com/SETI/rms-opus/blob/main/docs/code_of_conduct.md).
+See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## Getting Started
 
@@ -20,7 +20,7 @@ See [the code of conduct](https://github.com/SETI/rms-opus/blob/main/docs/code_o
 3. Create a virtual environment and install the package with dev dependencies:
 
    ```bash
-   python -m venv venv
+   python -m venv --upgrade-deps venv
    source venv/bin/activate  # On Windows: venv\Scripts\activate
    pip install -e ".[dev]"
    ```

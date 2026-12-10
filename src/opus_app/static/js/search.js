@@ -738,7 +738,7 @@ var o_search = {
          * When user is typing, iterate through all preprogrammed ranges info.
          * 1. If input field is empty, display the whole list with all categories collapsed.
          * 2. If input matches any of list items, expand those categories. Highlight and display
-         * matched items, and hide all unmatched items. Collpase and hide the empty categories.
+         * matched items, and hide all unmatched items. Collapse and hide the empty categories.
          */
         o_search.isTriggeredFromInput = true;
         let slugName = $(targetInput).data("slugname");

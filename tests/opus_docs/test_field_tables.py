@@ -73,7 +73,7 @@ def test_field_ids_are_unique_within_a_category(rows: list[opus_field_tables.Fie
 
     A field id can appear in more than one category, because a category may carry a
     link to a field defined elsewhere -- an instrument's category offers the general
-    observation duration, for instance. Such a row is labelled with the category the
+    observation duration, for instance. Such a row is labeled with the category the
     field really belongs to, in brackets, which is what tells a reader the two entries
     are one field. What must never happen is the same id twice in one category.
     """

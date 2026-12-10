@@ -33,13 +33,15 @@ A development checkout
 
     git clone https://github.com/SETI/rms-opus.git
     cd rms-opus
-    python3 -m venv venv
+    python3 -m venv --upgrade-deps venv
     source venv/bin/activate
     pip install -e ".[dev]"
 
-The ``dev`` extra installs the test suite's dependencies, every checking tool this
-repository gates on, and (through ``rms-opus[docs]``) Sphinx and its extensions, so
-one install covers everything below.
+``--upgrade-deps`` brings the environment's own copies of pip and setuptools up to date,
+which ``pip-audit`` checks along with everything else installed. The ``dev`` extra
+installs the test suite's dependencies, every checking tool this repository gates on,
+and (through ``rms-opus[docs]``) Sphinx and its extensions, so one install covers
+everything below.
 
 This chapter is the **development** installation. Bringing up a server -- installing the
 released distribution from PyPI, writing a configuration file, creating a database and
@@ -234,7 +236,7 @@ Both trigger the same way: on a push or a pull request against the branches thei
 ``workflow_dispatch``. Read the branch list out of the workflow rather than from here.
 
 ``run-tests.yml`` runs on GitHub-hosted runners. Its jobs are **Run Lint** (ruff,
-bandit, vulture, mypy, PyMarkdown), **Unit Tests** on Python 3.12 through 3.15, **Import
+bandit, vulture, mypy, codespell, PyMarkdown), **Unit Tests** on Python 3.12 through 3.15, **Import
 Tests**, **Docs** (the same ``-W -n`` Sphinx build as above), and **Package**. None of
 them needs holdings; **Import Tests** is the only one that needs a database, and it
 brings its own as a MySQL service container.
@@ -248,8 +250,8 @@ that writes it has ended.
 
 **Package** is the release path minus the upload: it builds the source distribution and
 the wheel, validates them with ``twine check --strict`` and ``pyroma``, then installs
-the wheel into a fresh virtual environment outside the checkout and runs all three
-console scripts and the package data they read. Running it on every push is what keeps
+the wheel into a fresh virtual environment outside the checkout and runs its console
+scripts and checks the package data they read. Running it on every push is what keeps
 the release from being the first thing to discover a packaging change. What it cannot
 cover is the upload itself, the API tokens, and what PyPI makes of the metadata on
 receipt; only a real publish exercises those.
@@ -268,20 +270,22 @@ deliberately installs the built wheel instead of the project. No job installs fr
 lock file, so the integration job logs ``pip freeze``, which is where to look when a
 check that passed yesterday fails today.
 
-Third-party actions are referenced by major tag -- ``actions/checkout@v6`` and the
-rest -- which is what ``.cursor/rules/environment.mdc`` asks for. The one exception
+Third-party actions are referenced by major tag -- ``actions/checkout@v7`` and the
+rest -- which is what ``.claude/rules/environment.md`` asks for. The one exception
 is ``pypa/gh-action-pypi-publish@release/v1`` in the two publish workflows, a
 *branch* ref rather than a tag, because it is the reference PyPA documents for its
 own action. A major tag moves when its maintainer cuts a release, and a branch moves
 more often still; that is the trade made deliberately, since the workflows then stay
-current without anyone updating them.
+current within a major version without anyone updating them. A new major version
+arrives as a pull request from Dependabot, which ``.github/dependabot.yml`` has check
+the workflows' actions weekly.
 
 Releasing
 ---------
 
 The version comes from the git tag, through setuptools-scm, and is written to
 ``src/opus_config/_version.py`` at build time; nothing carries a hard-coded version
-string. Tags continue the zero-padded ``v3.x`` scheme
+string. Tags have the form ``vMAJOR.MINOR.PATCH``, such as ``v3.24.0``
 (``scripts/releases/add_release_tag.sh`` creates one, and
 ``scripts/releases/show_version_tags.sh`` lists them). Publishing a tagged release on
 GitHub triggers ``publish_to_pypi.yml``, which builds the distributions, validates them

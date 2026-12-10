@@ -328,8 +328,8 @@ def test_an_interrupt_while_importers_start_reaches_the_one_starting_and_stops_t
     it is registered, and no importer after it is started."""
     coordinator = _coordinator(workers=2)
     coordinator._starts_left = 5
-    signalled: list[tuple[int, int]] = []
-    monkeypatch.setattr(os, 'kill', lambda pid, signum: signalled.append((pid, signum)))
+    signaled: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, 'kill', lambda pid, signum: signaled.append((pid, signum)))
     started: list[_Process] = []
 
     def start(arguments: list[str]) -> _Process:
@@ -342,7 +342,7 @@ def test_an_interrupt_while_importers_start_reaches_the_one_starting_and_stops_t
         coordinator._start(workers)
 
     assert len(started) == 1
-    assert signalled == [(started[0].pid, signal.SIGINT)]
+    assert signaled == [(started[0].pid, signal.SIGINT)]
 
 
 def _record_starts(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:

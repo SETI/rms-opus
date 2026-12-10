@@ -100,7 +100,7 @@ even when the browser size is narrow. */
 
 /* Override style.css so that the navbar buttons are always dark when the mouse
    is away, and always light when the mouse is hovering. This makes them
-   consistent with the other nav items which go from dark grey to light grey. */
+   consistent with the other nav items which go from dark gray to light gray. */
 #op-main-nav .navbar-nav .nav-link.active,
 #op-main-nav .navbar-nav .nav-link.open,
 #op-main-nav .navbar-nav .active>.nav-link,
@@ -340,7 +340,7 @@ make sure they always stay together when wrapping into a different line */
 }
 
 #sidebar {
-    /* set 100% on min-width so search menu (including the grey border)
+    /* set 100% on min-width so search menu (including the gray border)
     will shrink proportionally when screen is narrow */
     min-width: 100%;
     max-width: 26rem;
@@ -495,7 +495,7 @@ to 100%, this will make the shrinking look smoother */
     border-left: 0.3em solid transparent;
 }
 
-/* Make sure triangle arrow is veritcally centered */
+/* Make sure triangle arrow is vertically centered */
 .op-menu-triangle-group {
     display: inline-block;
 }
@@ -920,7 +920,7 @@ th.sticky-header {
 }
 
 /* Remove the little gap on top of the table header when
-scolling the browse table view */
+scrolling the browse table view */
 .op-data-table-view tr {
     border-top: 0px;
 }
@@ -1283,7 +1283,7 @@ without resizing image proportionally. */
     top: 0;
 }
 /* Row of bottom icon takes up 10% */
-.op-position-modal-buttom {
+.op-position-modal-bottom {
     height: 10% !important;
     align-items: center !important;
 }
@@ -1478,7 +1478,7 @@ a:-webkit-any-link, a::any-link {
     cursor: default;
 }
 
-/* this is used to style grey out disabled buttons */
+/* this is used to style gray out disabled buttons */
 .op-button-disabled {
     pointer-events: none;
     cursor: default;
@@ -1625,7 +1625,7 @@ panel */
 
 /* Styling for disable a tag button */
 .op-a-tag-btn-disabled {
-    color: grey;
+    color: gray;
     opacity: 0.5;
     pointer-events: none;
 }
@@ -1901,7 +1901,7 @@ to stay in one line */
         padding-left: 0px;
     }
 
-    /* Add a nav-link option for user to open the donwload options panel
+    /* Add a nav-link option for user to open the download options panel
     when the screen is too narrow */
     .op-cart-toggle-download-panel {
         display: flex !important;
@@ -3083,7 +3083,7 @@ input.STRING {
     width: 55%;
 }
 
-/* Make palceholder hints visible when browser width is large enough, and also
+/* Make placeholder hints visible when browser width is large enough, and also
 make sure it can be shrunk more when screen is shrinking (before reaching to
 the breakpoint at 940px) */
 input.RANGE {
@@ -3301,7 +3301,7 @@ when wrapping into the 2nd line */
         font-size: 75% !important;
     }
 
-    /* the metdata detail view slide needs to control it's own font size independent of the body */
+    /* the metadata detail view slide needs to control it's own font size independent of the body */
     #op-metadata-detail-view-content {
         font-size: 100% !important;
         top: 0;

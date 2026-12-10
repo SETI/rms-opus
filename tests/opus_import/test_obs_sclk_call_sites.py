@@ -84,7 +84,7 @@ def test_covims_8xxx_count2_still_rounds_up() -> None:
 
 
 def test_covims_8xxx_count2_does_not_round_up_a_failed_parse() -> None:
-    """An unparseable stop count returns None; the +1 must not run on it."""
+    """An unparsable stop count returns None; the +1 must not run on it."""
     obs, logged = _covims_8xxx(GOOD_SCLK, BAD_SCLK)
 
     assert obs.field_obs_mission_cassini_spacecraft_clock_count2() is None
@@ -181,7 +181,7 @@ def test_cocirs_count1_guard_still_names_the_start_count(cls: type, level: str) 
     assert logged == [f'{level}: Badly formatted SPACECRAFT_CLOCK_START_COUNT "nonsense.000"']
 
 
-def test_cocirs_56xxx_reports_an_unparseable_sclk_as_a_warning() -> None:
+def test_cocirs_56xxx_reports_an_unparsable_sclk_as_a_warning() -> None:
     """COCIRS_56xxx is the one file that logs a bad SCLK below error level."""
     obs, logged = _obs(ObsVolumeCOCIRS56xxx, {'SPACECRAFT_CLOCK_START_COUNT': BAD_SCLK})
 
@@ -190,7 +190,7 @@ def test_cocirs_56xxx_reports_an_unparseable_sclk_as_a_warning() -> None:
     assert logged[0].startswith('warning: Unable to parse Cassini SCLK "1/zzz.000"')
 
 
-def test_cocirs_01xxx_reports_an_unparseable_sclk_as_an_error() -> None:
+def test_cocirs_01xxx_reports_an_unparsable_sclk_as_an_error() -> None:
     """Its sibling volume logs the same failure at error level."""
     obs, logged = _obs(ObsVolumeCOCIRS01xxx, {'SPACECRAFT_CLOCK_START_COUNT': BAD_SCLK})
 

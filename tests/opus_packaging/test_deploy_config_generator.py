@@ -233,7 +233,7 @@ def test_a_password_needing_escaping_round_trips(tmp_path: Path, password: str) 
     """The two characters a TOML basic string gives meaning to survive unchanged.
 
     A backslash escapes and a double quote ends the string, so an unescaped one either
-    corrupts the value or makes the file unparseable. Round-tripping through the real
+    corrupts the value or makes the file unparsable. Round-tripping through the real
     loader is what distinguishes "escaped" from "escaped correctly".
     """
     result = _generate(tmp_path, OPUS_DB_PASSWORD=password)

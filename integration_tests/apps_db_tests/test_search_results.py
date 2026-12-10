@@ -300,7 +300,7 @@ class SearchResultsTests(TestCase):
         self.assertEqual(_row(search_id), (None, None))
         self.assertEqual(_lock_wait(), before)
 
-    def test_a_cached_id_that_is_another_searchs_row_registers_afresh(self) -> None:
+    def test_a_cached_id_that_is_another_search_row_registers_afresh(self) -> None:
         """An id a request cached across a reset can be a later search's: it is not used."""
         selections, extras = _search()
         other = get_search_results(*_search('instrument=Cassini+UVIS'))
@@ -419,7 +419,7 @@ class SearchResultsTests(TestCase):
         self.assertLess(text.index('Searches to prune: 1'), text.index('Pruned 1 searches'))
         self.assertIsNone(_row(stale.search_id))
 
-    def test_prune_leaves_a_removed_searchs_results_to_the_next_run(self) -> None:
+    def test_prune_leaves_a_removed_search_results_to_the_next_run(self) -> None:
         """A request that read the search just before may still read them; the next run
         removes them, chunk by chunk, along with those of searches removed earlier."""
         stale = get_search_results(*_search())

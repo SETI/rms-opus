@@ -501,7 +501,7 @@ def role(
     return 'guard'
 
 
-def judgement(metric_role: str, classification: str) -> str:
+def judgment(metric_role: str, classification: str) -> str:
     """Turn a classification into the verdict a role allows.
 
     Parameters:
@@ -678,7 +678,7 @@ def render(
             continue
         judged = '-'
         if left is not None and right is not None:
-            judged = judgement(metric_role, verdict(name, relative, floor))
+            judged = judgment(metric_role, verdict(name, relative, floor))
         if plan_changed:
             judged += ' (plan changed)'
         spreads = (

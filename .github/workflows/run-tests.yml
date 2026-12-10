@@ -32,6 +32,10 @@ jobs:
       MYPY_PATHS: "src integration_tests import_tests tests benchmarks docs manage.py"
       BANDIT_PATHS: "src integration_tests benchmarks manage.py"
       VULTURE_PATHS: "src integration_tests import_tests tests benchmarks docs manage.py vulture_whitelist.py"
+      CODESPELL_PATHS: "src integration_tests import_tests tests benchmarks docs scripts .claude .github manage.py README.md CONTRIBUTING.md CLAUDE.md"
+      # pip-audit's accepted advisories; scripts/run-all-checks.sh gives the reason
+      # for each beside its OPUS_PIP_AUDIT_IGNORES.
+      PIP_AUDIT_IGNORES: "PYSEC-2026-2860"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -85,9 +89,26 @@ jobs:
           # shellcheck disable=SC2086  # MYPY_PATHS is a path list; splitting is intended
           mypy $MYPY_PATHS
 
-      - name: PyMarkdown
+      - name: pip-audit
         run: |
-          pymarkdown scan README.md CONTRIBUTING.md benchmarks/README.md .cursor/ docs/
+          ignores=()
+          for vuln in $PIP_AUDIT_IGNORES; do
+            ignores+=(--ignore-vuln "$vuln")
+          done
+          pip-audit --skip-editable "${ignores[@]}"
+
+      - name: Codespell
+        # The skipped data paths and the word list come from [tool.codespell].
+        run: |
+          # shellcheck disable=SC2086  # CODESPELL_PATHS is a path list; splitting is intended
+          codespell $CODESPELL_PATHS
+
+      - name: PyMarkdown
+        # A directory is scanned without its subdirectories unless -r is given, so
+        # .claude/, whose rules and skills sit one level down, gets its own pass.
+        run: |
+          pymarkdown scan README.md CONTRIBUTING.md CLAUDE.md benchmarks/README.md docs/
+          pymarkdown scan -r .claude/
 
   test:
     name: Unit Tests (${{ matrix.python-version }})

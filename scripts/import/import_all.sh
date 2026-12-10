@@ -28,12 +28,15 @@ then
     exit 1
 fi
 # A full import is days of work against the real holdings, so a machine can say which
-# hosts it may be started on. OPUS_IMPORT_HOSTS is a space-separated list of substrings
-# matched against the host name; with it unset there is no restriction, which is what a
-# machine that only ever does this deliberately wants.
+# hosts it may be started on. OPUS_IMPORT_HOSTS is a space-separated list of regular
+# expressions, each matched anywhere in the host name; with it unset there is no
+# restriction, which is what a machine that only ever does this deliberately wants.
+# `read -a` splits the list without expanding an entry such as `prod.*` against the
+# file names in the working directory.
 if [[ -n ${OPUS_IMPORT_HOSTS:-} ]]; then
     allowed=false
-    for _host in ${OPUS_IMPORT_HOSTS}; do
+    read -r -a _hosts <<< "${OPUS_IMPORT_HOSTS}"
+    for _host in "${_hosts[@]}"; do
         if [[ `hostname` =~ ${_host} ]]; then allowed=true; fi
     done
     if [[ ${allowed} != true ]]; then

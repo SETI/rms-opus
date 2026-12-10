@@ -3,41 +3,60 @@
 Coding Conventions
 ==================
 
-The rules this repository follows are checked in, in ``.cursor/rules/``, and they are
-the specification rather than this summary. **That directory listing is the authority
-on which rules exist**; the table below is a reading aid, and each rule file carries a
-one-line description at its top.
+The standards this repository follows are checked in under ``.claude/``, and they are
+the specification rather than this summary. They come in two kinds. The **rules** in
+``.claude/rules/`` apply to all work, and Claude Code loads them into every session.
+The **skills** in ``.claude/skills/<name>/SKILL.md`` apply to a particular task, such
+as writing a pull request or a guide, and are loaded when that task comes up. **Those
+two directory listings are the authority on which standards exist**; the tables below
+are a reading aid, and each file carries a one-line description at its top.
 
-.. list-table::
+.. list-table:: Rules (``.claude/rules/``)
    :header-rows: 1
 
    * - Rule
      - Covers
-   * - ``python.mdc``
+   * - ``python.md``
      - Python coding style: naming, structure, typing, error handling.
-   * - ``python_testing.mdc``
-     - Test design, and how to critique a test suite.
-   * - ``doc_python.mdc``
+   * - ``python_testing.md``
+     - Test design, fixtures, coverage, and test hygiene.
+   * - ``doc_python.md``
      - The documentation system, prose conventions, docstrings, and the Sphinx build
        gates.
-   * - ``doc_dev_guide.mdc``
-     - This guide's own structure and completeness rules.
-   * - ``doc_readme.mdc``
-     - The ``README``.
-   * - ``doc_user_guide.mdc``, ``doc_how_to.mdc``
-     - The other documentation kinds, for reference.
-   * - ``pull_request.mdc``
-     - How a pull request is written and opened.
-   * - ``git_workflow.mdc``
-     - Branching and commits.
-   * - ``dependency_management.mdc``
+   * - ``dependency_management.md``
      - Adding and pinning dependencies.
-   * - ``environment.mdc``
+   * - ``environment.md``
      - Development environment and CI.
-   * - ``security.mdc``
+   * - ``security.md``
      - Security expectations.
-   * - ``bug_report.mdc``
+   * - ``logging.md``
+     - Logging in the import pipeline, through PdsLogger.
+   * - ``javascript_typescript_best_practices.md``
+     - The web front end's JavaScript in ``src/opus_app/static/js/``.
+
+.. list-table:: Skills (``.claude/skills/``)
+   :header-rows: 1
+
+   * - Skill
+     - Covers
+   * - ``doc-dev-guide``
+     - This guide's own structure and completeness rules.
+   * - ``doc-readme``
+     - The ``README``.
+   * - ``doc-user-guide``, ``doc-how-to``
+     - The other documentation kinds, for reference.
+   * - ``pull-request``
+     - How a pull request is written and reviewed.
+   * - ``git-workflow``
+     - Branching, commits, and release tags.
+   * - ``bug-report``
      - Reporting a defect.
+   * - ``critique-documentation``, ``critique-test-suite``,
+       ``python-codebase-analysis``
+     - Reviews of the documentation, the test suite, and the codebase.
+   * - ``run-all-checks``
+     - Running the checks ``scripts/run-all-checks.sh`` defines and fixing what they
+       report.
 
 What the tools enforce
 ----------------------

@@ -1027,7 +1027,7 @@ def parse_unit_value(
     Raises:
         KeyError: If `unit_id` names no unit system, or `unit` names no unit of it.
         ValueError: If the text names no value of this unit, or the value is
-            infinite, or converting a value the user labelled with another unit
+            infinite, or converting a value the user labeled with another unit
             overflows to infinity.
     """
     if s is None or s == '':

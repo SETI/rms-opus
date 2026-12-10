@@ -22,25 +22,35 @@ directory has a chapter of its own, it is named beside it.
     ├── pyproject.toml            # project metadata, every dependency, the console
     │                             #   scripts the distribution declares, and the
     │                             #   configuration of every tool: ruff, mypy, pytest,
-    │                             #   coverage, bandit, vulture, pymarkdown,
-    │                             #   setuptools-scm
+    │                             #   coverage, bandit, vulture, codespell,
+    │                             #   pymarkdown, setuptools-scm
     ├── manage.py                 # Django's management command for this checkout; it
     │                             #   calls the same code the installed opus_manage runs
     ├── vulture_whitelist.py      # names vulture cannot see are used, so it stops
     │                             #   reporting them
+    ├── .codespell-dictionary.txt # British inflections codespell's own list lacks
     ├── codecov.yml, .readthedocs.yaml
-    ├── README.md, CONTRIBUTING.md, LICENSE
+    ├── README.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md, LICENSE
     ├── CLAUDE.md                 # orientation for an AI coding assistant working here
     ├── plans/archive/            # the design documents and the reviews of them behind
     ├── critiques/archive/        #   the current tree; history, not a specification
     ├── .gitattributes            # marks the vendored asset trees linguist-vendored
     ├── .gitmodules, .vscode/     # submodule pins and editor settings
+    ├── .cursor/settings.json     # the same editor settings, for Cursor
     ├── browserstack-logo-600x315.png   # used by the README's acknowledgment
-    ├── .cursor/rules/            # the coding and documentation standards this repository follows
-    ├── .github/workflows/
-    │   ├── run-tests.yml         # GitHub-hosted: lint, type check, unit tests, docs build
-    │   ├── run-integration.yml   # self-hosted: full import + golden-response API suite
-    │   └── publish_to_pypi.yml, publish_to_test_pypi.yml
+    ├── .claude/
+    │   ├── rules/                # the coding and documentation standards every
+    │   │                         #   Claude Code session follows
+    │   └── skills/               # the task-specific standards: guides, pull requests,
+    │                             #   commits, critiques, running the checks
+    ├── .github/
+    │   ├── workflows/
+    │   │   ├── run-tests.yml       # GitHub-hosted: lint, type check, spelling, unit
+    │   │   │                       #   tests, import suite, docs build, package
+    │   │   ├── run-integration.yml # self-hosted: full import + golden-response API suite
+    │   │   └── publish_to_pypi.yml, publish_to_test_pypi.yml
+    │   ├── dependabot.yml        # weekly updates to the actions the workflows use
+    │   └── ISSUE_TEMPLATE/, pull_request_template.md
     ├── src/
     │   ├── opus_config/          # the TOML configuration loader, and the
     │   │                         #   opus.toml.template it writes out as

@@ -200,7 +200,7 @@ var o_cart = {
             template: downloadLinksPopoverTemplate,
             // Make sure popover are only triggered by manual event, and we will set the
             // event handler manually on buttons to open/close popover. The reason we do
-            // this is to make sure when popover is manully open by show method, it will
+            // this is to make sure when popover is manually open by show method, it will
             // close by clicking the button once only. If we didn't set this manual and
             // add event handler manually, we need to click the button twice to close a
             // manually open popover.

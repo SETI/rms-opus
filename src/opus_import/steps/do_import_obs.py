@@ -398,7 +398,7 @@ def import_observation_table(
                 # When making a list for a mult_list field, don't include None
                 # results because then we end up with a weird list like
                 # ['SATURN', None, 'S RINGS'] which doesn't convert to JSON
-                # propertly.
+                # properly.
                 row_val.append(column_val)
 
         if field_type == 'mult_list':

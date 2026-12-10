@@ -869,7 +869,7 @@ def get_opus_products_rows_for_filespec(
         # rows for current product type
         # Since the opus products output is sorted in alphebatical order, for the opus
         # type of index files, we will visit label file first before visiting the index
-        # file. In the case like this, we don't want to include the lable file in the row
+        # file. In the case like this, we don't want to include the label file in the row
         # when the current index product type is skip.
         current_rows: list[dict[str, Any]] = []
         for sublist in list_of_sublists:

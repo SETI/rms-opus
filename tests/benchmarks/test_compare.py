@@ -198,7 +198,7 @@ def test_a_role_decides_what_a_classification_means(
     metric_role: str, classification: str, expected: str
 ) -> None:
     """A target must improve; a guard must not regress; a reported metric is not judged."""
-    assert compare.judgement(metric_role, classification) == expected
+    assert compare.judgment(metric_role, classification) == expected
 
 
 def _clone_measured(

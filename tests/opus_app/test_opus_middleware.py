@@ -74,7 +74,7 @@ def test_a_non_text_response_is_untouched() -> None:
 def test_a_response_without_a_content_type_raises() -> None:
     """The middleware reads Content-Type unconditionally, as its docstring says.
 
-    This pins current behaviour, it does not endorse it: a 304 carries no
+    This pins current behavior, it does not endorse it: a 304 carries no
     Content-Type, so one reaching this middleware raises rather than passing
     through. A commented-out status-code guard for that case sits in the source.
     Issue #1475 tracks the fix; this test is what will fail, informatively, when

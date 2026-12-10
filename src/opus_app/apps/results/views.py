@@ -288,12 +288,12 @@ def api_get_data_and_images(request: HttpRequest, *, api_code: int) -> HttpRespo
 
     order_list = []
     for _idx, (slug, label) in enumerate(zip(order_slugs, order_labels, strict=False)):
-        removeable = not slug.endswith('opusid')
+        removable = not slug.endswith('opusid')
         desc = False
         if slug[0] == '-':
             slug = slug[1:]
             desc = True
-        order_entry = {'slug': slug, 'label': label, 'descending': desc, 'removeable': removeable}
+        order_entry = {'slug': slug, 'label': label, 'descending': desc, 'removeable': removable}
         order_list.append(order_entry)
 
     count: int | None
@@ -323,7 +323,7 @@ def api_get_data_and_images(request: HttpRequest, *, api_code: int) -> HttpRespo
     }
 
     if page_no is not None:
-        data['page_no'] = page_no  # Bakwards compatibility
+        data['page_no'] = page_no  # Backwards compatibility
     if start_obs is not None:
         data['start_obs'] = start_obs
 

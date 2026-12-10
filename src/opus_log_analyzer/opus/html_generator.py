@@ -129,7 +129,7 @@ class HtmlGenerator(AbstractBatchHtmlGenerator):
                 AssertionError: If the render ends mid-line.
             """
             # An iterator that breaks the results of the output_generator into lines.
-            # Its job is complicated in that chunks aren't guarenteed to end with '\n'.
+            # Its job is complicated in that chunks aren't guaranteed to end with '\n'.
             leftover_text = ''
             for chunk in itertools.chain(output_generator, ['\n']):
                 # The chunk may be a Markup.  We make sure to convert it to a string first.

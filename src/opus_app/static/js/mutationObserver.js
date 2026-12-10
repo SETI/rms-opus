@@ -323,7 +323,7 @@ var o_mutationObserver = {
         helpPanelObserver.observe(helpPanel, attrObserverConfig);
         // update ps when select metadata modal open/close,
         selectMetadataObserver.observe(selectMetadata, {attributes: true});
-        // udpate ps when select metadata menu expand/collapse
+        // update ps when select metadata menu expand/collapse
         selectMetadataMenuObserver.observe(selectMetadataContents, attrObserverConfig);
         // update ps when selected metadata are added/removed
         selectedMetadataObserver.observe(selectMetadataContents, childListObserverConfig);
@@ -331,13 +331,13 @@ var o_mutationObserver = {
         browseDialogObserver.observe(browseDialogModal, {attributes: true});
         // update metadata modal ps when a new detailed item is added
         browseDialogObserver.observe(browseDialogModalDetails, childListObserverConfig);
-        // udpate ps in browse gallery view
+        // update ps in browse gallery view
         browseGalleryViewObserver.observe(browseGalleryView, generalObserverConfig);
         // update ps in browse table view
         browseTableViewObserver.observe(browseTableView, generalObserverConfig);
         // update ps when switching between gallery and table view
         browseSwitchGalleryAndTableObserver.observe(browseSwitchGalleryAndTable, attrObserverConfig);
-        // udpate ps in cart gallery view
+        // update ps in cart gallery view
         cartGalleryViewObserver.observe(cartGalleryView, generalObserverConfig);
         // update ps in cart table view
         cartTableViewObserver.observe(cartTableView, generalObserverConfig);

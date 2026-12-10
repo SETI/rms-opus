@@ -60,7 +60,7 @@ jobs:
           # setuptools-scm reads tags, which a shallow clone does not fetch;
           # without them the runner installs the 0.1.dev1 fallback version.
           fetch-depth: 0
-          # This runner keeps its workspace between runs, so a cancelled job
+          # This runner keeps its workspace between runs, so a canceled job
           # that skips checkout's cleanup would leave the token behind.
           persist-credentials: false
 

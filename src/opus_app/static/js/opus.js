@@ -1244,7 +1244,7 @@ var opus = {
     checkBrowserSupported: function() {
         /**
          * Check supported browser versions and display a modal to
-         * inform the user if that version is not supprted.
+         * inform the user if that version is not supported.
          */
         let browserName, browserVersion, matchObj;
         let userAgent = navigator.userAgent;

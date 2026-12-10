@@ -1,5 +1,4 @@
 ---
-alwaysApply: true
 description: Security best practices for Python library development — secrets, dependencies, and defensive coding.
 ---
 
@@ -15,7 +14,7 @@ description: Security best practices for Python library development — secrets,
 ## 2. Dependency Security
 
 - Specify minimum compatible versions for direct dependencies (e.g., `numpy>=2.2.0`) in `pyproject.toml`.
-- Run `pip audit` regularly and in CI to detect known vulnerabilities.
+- Run `pip-audit` regularly and in CI to detect known vulnerabilities.
 - Enable GitHub Dependabot for automated dependency update PRs.
 - Review changelogs and diffs before merging dependency updates.
 

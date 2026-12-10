@@ -1048,10 +1048,17 @@ A plain ``opus_import`` takes no lock and records no row; its bundles keep
 ``scripts/import/`` holds the wrappers the Ring-Moon Systems Node uses around that:
 
 ``import_all.sh``
-    A full production import on one of the Ring-Moon Systems Node's own servers. It
-    refuses to run on any
-    other host, prints the database currently being served, asks for confirmation, and
-    then puts ``opus_import_all --scorched-earth --yes`` under ``nohup``. Everything it
+    A full production import on one of the Ring-Moon Systems Node's own servers. With
+    ``OPUS_IMPORT_HOSTS`` set, it refuses to run on a host that list does not match. The
+    list is space-separated, and each entry is a regular expression matched anywhere in
+    the host name, so ``prod`` also admits ``prod-backup``; ``^prod$`` admits only
+    ``prod``. When ``OPUS_SERVED_CONFIG`` names a readable configuration file, it prints
+    the lines of that file that begin with ``schema``, which in a file written from
+    ``opus.toml.template`` is the database it serves. Otherwise it prints nothing about
+    the served database, and the schema being served needs checking separately before
+    confirming.
+    It then asks for confirmation, and puts
+    ``opus_import_all --scorched-earth --yes`` under ``nohup``. Everything it
     adds is specific to the Ring-Moon Systems Node; the import itself is the installed
     command.
 
@@ -1070,10 +1077,6 @@ A plain ``opus_import`` takes no lock and records no row; its bundles keep
 
 ``clone_database.sh``
     Copies a database.
-
-``find_unknown_warnings.sh``
-    Filters an import log down to the warnings no known pattern accounts for, which is
-    how a run's log is triaged.
 
 The runbook is in :ref:`user_guide_deployment`; the short version is: import into a new
 schema, read ``ERRORS.log``, compare against the database being served, point a test

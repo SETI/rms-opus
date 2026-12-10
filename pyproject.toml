@@ -132,6 +132,8 @@ dev = [
   # typeshed's stubs for docutils, whose node types docs/conf.py annotates its
   # missing-reference handler with. Sphinx itself ships py.typed.
   "types-docutils",
+  "codespell>=2.4",
+  "pip-audit>=2.7",
   "pymarkdownlnt>=0.9.35",
   # Floor set by CVE-2025-71176: pytest through 9.0.2 creates
   # /tmp/pytest-of-<user> with predictable permissions, so a local user on a
@@ -187,7 +189,7 @@ docs = [
 # root-level sibling of this one precisely so this selection works; asking for it by
 # name (`pytest integration_tests`) is the only way to run it. Nothing is filtered out
 # of the default run with -m. That is a deliberate departure from the "exclude the
-# heavy tier with -m" advice in .cursor/rules/python_testing.mdc: here the heavy tier
+# heavy tier with -m" advice in .claude/rules/python_testing.md: here the heavy tier
 # is a whole directory rather than tests scattered through one, so selecting by path
 # says the same thing and cannot be defeated by a test that forgets its marker.
 testpaths = ["tests"]
@@ -478,6 +480,70 @@ extend-ignore = ["PT011", "SIM105", "SIM108", "PT009", "PT027", "E501"]
 # A row here is not the way to land code that does not pass. Fix the code, or
 # suppress the one rule on the one line with `# noqa: <CODE>` and the reason, which
 # `RUF100` then keeps honest by failing when it stops being needed.
+
+[tool.codespell]
+# Two dictionaries: the default typo list, and the British-to-American list that
+# enforces the spelling rule in .claude/rules/doc_python.md.
+builtin = "clear,en-GB_to_en-US"
+# The builtin British list carries a base word but not every inflection, so it
+# catches `catalogue` and lets `catalogued` through. `.codespell-dictionary.txt`
+# adds the inflections this tree uses, in codespell's `wrong->right` format --
+# one pair per line, no comments or blank lines, which that parser rejects. The
+# `-` is what keeps the builtins above: naming a dictionary without it replaces
+# them rather than extending them, and it trails the filename because a value
+# opening with `-` reads as another flag.
+dictionary = ".codespell-dictionary.txt,-"
+# Split on everything that is not an ASCII letter. The default word pattern
+# keeps hyphens and apostrophes, which hides two whole classes: a compound like
+# `optical-centre` is one unknown token, and -- because this project quotes
+# strings with single quotes -- so is every string literal, `'colour'` included.
+regex = "[a-zA-Z]+"
+# codespell drops a hidden path even when it is named on the command line, so
+# without this the .claude and .github trees the callers pass are never read.
+# `skip` below still excludes .git.
+check-hidden = true
+# Beyond build output, environments and binaries, three kinds of path are skipped,
+# none of them prose written here:
+#   * Data copied from the PDS archive or recorded from a run: the mini-holdings
+#     fixture and the import suite's other fixtures, the import goldens, the
+#     integration suite's golden responses and inputs, and the benchmark harness's
+#     captured queries. Their spelling is the archive's or the server's, and they
+#     are regenerated or compared byte for byte rather than edited.
+#   * The import pipeline's table schemas. Their text is loaded into the database
+#     and served by the public API, so a correction there changes API output and
+#     the goldens that pin it, and is made together with those goldens.
+#   * The third-party trees vendored into the Django app's static assets, which
+#     .gitattributes marks linguist-vendored, and the egg-info an editable install
+#     writes under src/.
+# .claude/worktrees is skipped too: it holds other checkouts of this repository,
+# which Claude Code creates there and which .gitignore leaves out.
+skip = """\
+  */.git/*,*.claude/worktrees,*/_build/*,*/venv/*,*/.venv/*,*.lock,*.png,*.jpg,*.svg,*.egg-info,\
+  *tests/fixtures/mini_holdings,*import_tests/fixtures,*import_tests/goldens,\
+  *integration_tests/test_api/responses,*integration_tests/test_api/data,\
+  *benchmarks/scenarios/queries.sql,\
+  */opus_import/table_schemas,\
+  */static/admin,*/static/cdn_fallback,*/static/coreui,*/static/feedback,\
+  */static/perfect-scrollbar,normalize.css,jqModal.css"""
+# Words the dictionaries flag that are correct here:
+#   corss  - the Cassini Radio Science bundle prefix, a PDS identifier that
+#            names files, classes and documentation sections.
+#   fram   - the FRAM image-type code PDS labels use for a framing camera, stored
+#            in the database as a mult value.
+#   nd     - the fragment the word pattern leaves of "2nd", and HST's ND (neutral
+#            density) filter names.
+#   ond    - the Ondrejov observatory code, ond0m65, in the PDS telescope list.
+#   mis    - the prefix the word pattern splits off "mis-assigned" and "mis-read".
+#   wasn   - the fragment the word pattern leaves of "wasn't".
+#   cros   - ChromeOS's token in a browser user-agent string.
+#   wronly - the fragment the word pattern leaves of os.O_WRONLY.
+#   removeable - a key in the public API's order_list entries, which external
+#            callers read by that spelling.
+ignore-words-list = "corss,fram,nd,ond,mis,wasn,cros,wronly,removeable"
+
+[tool.pymarkdown.extensions.front-matter]
+# The Claude Code rules and skills under .claude/ open with YAML front matter.
+enabled = true
 
 [tool.pymarkdown.plugins.md013]
 # Line length (disable so README/CONTRIBUTING can use longer lines).

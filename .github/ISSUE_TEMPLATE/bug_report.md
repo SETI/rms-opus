@@ -23,10 +23,10 @@ labels: bug
 2.
 3.
 
-<!-- Or provide a minimal code snippet: -->
+<!-- Or provide the OPUS URL that misbehaves, or a minimal code snippet: -->
 
 ```python
-import MODULENAME
+import opus_support  # or whichever OPUS package is involved
 # minimal reproduction here
 ```
 

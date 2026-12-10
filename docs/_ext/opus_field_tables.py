@@ -14,7 +14,7 @@ into ``param_info``, and the category names and their order come from
 (`opus_import.surface_geometry.category_columns`): a surface geometry body's are the
 ``obs_surface_geometry_target`` template's with the body's name filled in, and the
 selector category's is the template's ``target_name``. The remaining rules -- which columns are listed, how a linked field is
-labelled, and how the per-target surface geometry categories are collapsed -- follow
+labeled, and how the per-target surface geometry categories are collapsed -- follow
 `opus_app.apps.metadata.views.get_fields_info`, which is what the application renders
 the same table from.
 
@@ -180,7 +180,7 @@ def _results_label(column: dict[str, Any]) -> str:
 def _qualified_label(label: str, category_label: str) -> str:
     """Return a linked field's label with the category it really belongs to appended.
 
-    A field that only links to another one is labelled with the name of the category
+    A field that only links to another one is labeled with the name of the category
     the field it links to lives in, so that a reader can tell the two apart. This is
     ``body_qualified_label_results(referred=True)``: reaching a field through another
     field's referred slug qualifies its label even in the categories that are

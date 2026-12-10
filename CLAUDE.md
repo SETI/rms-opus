@@ -61,17 +61,23 @@ itself, and writes result files to a directory outside the repository, named by
 `docs/dev_guide_benchmarks.rst` is its guide.
 
 `scripts/run-all-checks.sh` runs the gates rather than a suite — ruff, mypy,
-pytest, pyroma, bandit, vulture, Sphinx and PyMarkdown. Run it before proposing a
-change; `--import-tests` adds the import suite, which it otherwise leaves out
-because that one needs a database.
+pytest, pyroma, bandit, vulture, pip-audit, Sphinx, codespell and PyMarkdown. Run it before proposing a change; `--import-tests` adds the
+import suite, which it otherwise leaves out because that one needs a database.
 
 ## Standards
 
-The coding and documentation standards are the `.cursor/rules/*.mdc` files. Follow
-them. One repository-specific waiver: the public web API's behavior is preserved
-even where those rules forbid backwards compatibility, because external callers
-depend on it — see `docs/dev_guide_conventions.rst`. That waiver covers the public
-API only; internal code carries no compatibility shims.
+The coding and documentation standards live in `.claude/`. The rules in
+`.claude/rules/*.md` apply to every session: Python style, testing, the
+documentation foundation, dependencies, environment and CI, security, logging in
+the import pipeline, and the JavaScript front end. The task-specific standards are
+skills in `.claude/skills/<name>/SKILL.md`, loaded when the task calls for them:
+the README, user guide, developer guide and how-to articles; commits and
+branches, pull requests and bug reports; the documentation, test-suite and
+codebase critiques; and running the checks. Follow them. One
+repository-specific waiver: the public web API's behavior is preserved even where
+those standards forbid backwards compatibility, because external callers depend
+on it — see `docs/dev_guide_conventions.rst`. That waiver covers the public API
+only; internal code carries no compatibility shims.
 
 Two rules worth stating here because they are easy to violate while being helpful:
 a comment or docstring describes the code as it is now, never how it came to be;

@@ -113,7 +113,7 @@ class LogReader:
             ValueError: If the line matches the pattern but a field within it
                 does not parse -- an address field that is not an IP address
                 (which is what Apache writes under `HostnameLookups On`), a
-                non-numeric size, or an unparseable timestamp. One such line
+                non-numeric size, or an unparsable timestamp. One such line
                 aborts the whole run rather than being skipped.
         """
         match = re.match(LOG_PATTERN, line)

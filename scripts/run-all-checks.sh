@@ -2,9 +2,10 @@
 #
 # rms-opus - Run All Checks Script
 #
-# This script runs linting, type checking, tests, Sphinx build, and
-# Markdown lint as separate checks. In parallel mode all requested
-# checks run concurrently.
+# This script runs linting, type checking, tests, security, dead-code and
+# dependency scans, the Sphinx build, and the spelling and Markdown checks as
+# separate checks. In parallel mode the code, Sphinx and text lanes run
+# concurrently.
 #
 # Usage:
 #   ./scripts/run-all-checks.sh [options]
@@ -14,8 +15,10 @@
 #   -s, --sequential       Run all requested checks sequentially
 #   -w, --pytest-workers N Pytest workers: auto (default), 1 (serial), or N
 #   -c, --code             Run all code checks (sets each RUN_* code flag true)
-#   -d, --docs             Run Sphinx and PyMarkdown (RUN_SPHINX, RUN_PYMARKDOWN)
-#   -m, --markdown         Run only PyMarkdown (RUN_PYMARKDOWN)
+#   -d, --docs             Run Sphinx, codespell, and PyMarkdown (RUN_SPHINX,
+#                          RUN_CODESPELL, RUN_PYMARKDOWN)
+#   -m, --markdown         Run codespell and PyMarkdown (RUN_CODESPELL,
+#                          RUN_PYMARKDOWN)
 #   --ruff-check           Run ruff check only (may combine with other --* flags)
 #   --ruff-format          Run ruff format --check only
 #   --mypy                 Run mypy only
@@ -23,7 +26,9 @@
 #   --pyroma               Run pyroma only
 #   --bandit               Run bandit only
 #   --vulture              Run vulture only
+#   --pip-audit            Run pip-audit only
 #   --sphinx               Run Sphinx build only
+#   --codespell            Run codespell only
 #   --pymarkdown           Run PyMarkdown scan only
 #   --import-tests         ALSO run the import suite. Opt-in and never part of a
 #                          default run: it needs a reachable MySQL server, which no
@@ -47,11 +52,12 @@
 #
 #   RUN_* (set by this script from CLI or full-run defaults): RUN_RUFF_CHECK,
 #   RUN_RUFF_FORMAT, RUN_MYPY, RUN_PYTEST, RUN_PYROMA, RUN_BANDIT, RUN_VULTURE,
-#   RUN_SPHINX, RUN_PYMARKDOWN
+#   RUN_PIP_AUDIT, RUN_SPHINX, RUN_CODESPELL, RUN_PYMARKDOWN
 #
 #   Per-check toggles (true/false). Each check runs only if both RUN_* and
 #   ENABLE_* are true (RUN_* from CLI or defaults below; ENABLE_* from env or
-#   the defaults block below). Every ENABLE_* default is true here:
+#   the defaults block below). The CI lint, test and docs jobs run exactly the
+#   checks enabled here:
 #     ENABLE_RUFF_CHECK   (default: true)
 #     ENABLE_RUFF_FORMAT  (default: true)
 #     ENABLE_MYPY         (default: true)
@@ -59,16 +65,20 @@
 #     ENABLE_PYROMA       (default: true)
 #     ENABLE_BANDIT       (default: true)
 #     ENABLE_VULTURE      (default: true)
+#     ENABLE_PIP_AUDIT    (default: true)
 #     ENABLE_SPHINX       (default: true)
+#     ENABLE_CODESPELL    codespell spelling gate (default: true)
 #     ENABLE_PYMARKDOWN   PyMarkdown scan (default: true)
 #     ENABLE_IMPORT_TESTS (default: true, but --import-tests must ask for it too)
 #
-# Checks (each run separately; -d runs both Sphinx and Markdown):
+# Checks (each run separately; -d runs Sphinx and the text checks):
 #   Code:     optional: ruff check, ruff format --check, mypy, pytest, pyroma,
-#             bandit, vulture (see ENABLE_* above)
-#   Sphinx:   make -C docs html (docs/Makefile passes -W and -n: warnings are
-#             errors, and every unresolved cross-reference is a warning)
-#   Markdown: pymarkdown scan docs/ .cursor/ README.md CONTRIBUTING.md benchmarks/README.md
+#             bandit, vulture, pip-audit (see ENABLE_* above)
+#   Sphinx:   make -C docs html SPHINXOPTS="-W -n" (warnings are errors, and
+#             every unresolved cross-reference is a warning)
+#   Text:     codespell $OPUS_CODESPELL_PATHS
+#             pymarkdown scan docs/ README.md CONTRIBUTING.md CLAUDE.md
+#               benchmarks/README.md, and pymarkdown scan -r .claude/
 #
 # Exit codes:
 #   0 - All requested checks passed
@@ -95,7 +105,9 @@ RUN_PYTEST=false
 RUN_PYROMA=false
 RUN_BANDIT=false
 RUN_VULTURE=false
+RUN_PIP_AUDIT=false
 RUN_SPHINX=false
+RUN_CODESPELL=false
 RUN_PYMARKDOWN=false
 RUN_IMPORT_TESTS=false
 SCOPE_SPECIFIED=false
@@ -114,7 +126,9 @@ SCOPE_SPECIFIED=false
 : "${ENABLE_PYROMA:=true}"
 : "${ENABLE_BANDIT:=true}"
 : "${ENABLE_VULTURE:=true}"
+: "${ENABLE_PIP_AUDIT:=true}"
 : "${ENABLE_SPHINX:=true}"
+: "${ENABLE_CODESPELL:=true}"
 : "${ENABLE_PYMARKDOWN:=true}"
 : "${ENABLE_IMPORT_TESTS:=true}"
 
@@ -132,6 +146,16 @@ SCOPE_SPECIFIED=false
 : "${OPUS_MYPY_PATHS:=src integration_tests import_tests tests benchmarks docs manage.py}"
 : "${OPUS_BANDIT_PATHS:=src integration_tests benchmarks manage.py}"
 : "${OPUS_VULTURE_PATHS:=src integration_tests import_tests tests benchmarks docs manage.py vulture_whitelist.py}"
+# codespell reads the code trees above and the prose around them: scripts/, the
+# Claude Code rules and skills, the workflows, and the top-level Markdown files.
+# [tool.codespell] skip holds the data paths inside them that are not prose written
+# here (archive fixtures, goldens, captured queries, table schemas, vendored assets).
+: "${OPUS_CODESPELL_PATHS:=src integration_tests import_tests tests benchmarks docs scripts .claude .github manage.py README.md CONTRIBUTING.md CLAUDE.md}"
+# pip-audit's accepted advisories, each with its reason. PYSEC-2026-2860
+# (CVE-2025-26240) is pdfkit's, with no fixed release: pdfkit renders the help
+# pages' PDFs, and the only HTML it is given is OPUS's own help pages, so the
+# vulnerable path takes no outside input. The CI lint job passes the same list.
+: "${OPUS_PIP_AUDIT_IGNORES:=PYSEC-2026-2860}"
 
 # Get script directory and project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -259,16 +283,19 @@ while [[ $# -gt 0 ]]; do
             RUN_PYROMA=true
             RUN_BANDIT=true
             RUN_VULTURE=true
+            RUN_PIP_AUDIT=true
             SCOPE_SPECIFIED=true
             shift
             ;;
         -d|--docs)
             RUN_SPHINX=true
+            RUN_CODESPELL=true
             RUN_PYMARKDOWN=true
             SCOPE_SPECIFIED=true
             shift
             ;;
         -m|--markdown)
+            RUN_CODESPELL=true
             RUN_PYMARKDOWN=true
             SCOPE_SPECIFIED=true
             shift
@@ -316,8 +343,18 @@ while [[ $# -gt 0 ]]; do
             SCOPE_SPECIFIED=true
             shift
             ;;
+        --pip-audit)
+            RUN_PIP_AUDIT=true
+            SCOPE_SPECIFIED=true
+            shift
+            ;;
         --sphinx)
             RUN_SPHINX=true
+            SCOPE_SPECIFIED=true
+            shift
+            ;;
+        --codespell)
+            RUN_CODESPELL=true
             SCOPE_SPECIFIED=true
             shift
             ;;
@@ -347,7 +384,9 @@ if [ "$SCOPE_SPECIFIED" = false ]; then
     RUN_PYROMA=true
     RUN_BANDIT=true
     RUN_VULTURE=true
+    RUN_PIP_AUDIT=true
     RUN_SPHINX=true
+    RUN_CODESPELL=true
     RUN_PYMARKDOWN=true
 fi
 
@@ -373,11 +412,12 @@ _code_checks_any_scheduled() {
     [ "$RUN_PYROMA" = true ] && [ "$ENABLE_PYROMA" = true ] && return 0
     [ "$RUN_BANDIT" = true ] && [ "$ENABLE_BANDIT" = true ] && return 0
     [ "$RUN_VULTURE" = true ] && [ "$ENABLE_VULTURE" = true ] && return 0
+    [ "$RUN_PIP_AUDIT" = true ] && [ "$ENABLE_PIP_AUDIT" = true ] && return 0
     [ "$RUN_IMPORT_TESTS" = true ] && [ "$ENABLE_IMPORT_TESTS" = true ] && return 0
     return 1
 }
 
-# ---- Code checks (ruff, mypy, pytest, pyroma, bandit, vulture) ----
+# ---- Code checks (ruff, mypy, pytest, pyroma, bandit, vulture, pip-audit) ----
 run_code_checks() {
     local output_file="${1:-}"
     local status_file="${2:-}"
@@ -519,6 +559,24 @@ run_code_checks() {
         fi
     fi
 
+    # --skip-editable skips rms-opus itself, which is installed in editable mode;
+    # every other package in the environment is checked.
+    if [ "$RUN_PIP_AUDIT" = true ] && [ "$ENABLE_PIP_AUDIT" = true ]; then
+        print_info "Running pip-audit (known vulnerabilities in dependencies)..."
+        local pip_audit_ignores=()
+        local vuln
+        for vuln in $OPUS_PIP_AUDIT_IGNORES; do
+            pip_audit_ignores+=(--ignore-vuln "$vuln")
+        done
+        if python -m pip_audit --skip-editable "${pip_audit_ignores[@]}"; then
+            print_success "pip-audit passed"
+        else
+            print_error "pip-audit failed"
+            failed=true
+            failed_checks="${failed_checks}Code - pip-audit"$'\n'
+        fi
+    fi
+
     deactivate 2>/dev/null || true
 
     if [ "$failed" = true ]; then
@@ -566,7 +624,14 @@ run_sphinx_build() {
     fi
 }
 
-# ---- Markdown lint only (PyMarkdown) ----
+# ---- Text checks (codespell, PyMarkdown) ----
+# True if at least one text check is both selected (RUN_*) and enabled (ENABLE_*).
+_text_checks_any_scheduled() {
+    [ "$RUN_CODESPELL" = true ] && [ "$ENABLE_CODESPELL" = true ] && return 0
+    [ "$RUN_PYMARKDOWN" = true ] && [ "$ENABLE_PYMARKDOWN" = true ] && return 0
+    return 1
+}
+
 run_markdown_checks() {
     local output_file="${1:-}"
     local status_file="${2:-}"
@@ -575,7 +640,7 @@ run_markdown_checks() {
         exec > "$output_file" 2>&1
     fi
 
-    print_section "Markdown Lint (PyMarkdown)"
+    print_section "Text Checks (codespell, PyMarkdown)"
 
     cd "$PROJECT_ROOT" || exit 1
 
@@ -588,28 +653,60 @@ run_markdown_checks() {
     # shellcheck source=/dev/null
     source "$VENV/bin/activate"
 
-    print_info "Running PyMarkdown scan (docs/, .cursor/, root *.md, benchmarks/README.md)..."
-    local scan_paths=()
-    [ -d "docs/" ] && scan_paths+=("docs/")
-    [ -d ".cursor/" ] && scan_paths+=(".cursor/")
-    [ -f "README.md" ] && scan_paths+=("README.md")
-    [ -f "CONTRIBUTING.md" ] && scan_paths+=("CONTRIBUTING.md")
-    [ -f "benchmarks/README.md" ] && scan_paths+=("benchmarks/README.md")
-    if [ ${#scan_paths[@]} -eq 0 ]; then
-        print_info "No Markdown files/directories found to scan"
-        deactivate 2>/dev/null || true
-        return 0
+    local codespell_failed=false
+    local pymarkdown_failed=false
+
+    # The word list, dictionaries and skipped data paths come from [tool.codespell].
+    if [ "$RUN_CODESPELL" = true ] && [ "$ENABLE_CODESPELL" = true ]; then
+        print_info "Running codespell (typos and British spellings)..."
+        # shellcheck disable=SC2086  # word-splitting of the path list is intended
+        if python -m codespell_lib $OPUS_CODESPELL_PATHS; then
+            print_success "codespell passed"
+        else
+            print_error "codespell failed"
+            codespell_failed=true
+        fi
     fi
-    if python -m pymarkdown scan "${scan_paths[@]}"; then
-        print_success "PyMarkdown scan passed"
-        deactivate 2>/dev/null || true
-        return 0
-    else
-        print_error "PyMarkdown scan failed"
-        [ -n "$status_file" ] && echo "Markdown - PyMarkdown scan" >> "$status_file"
-        deactivate 2>/dev/null || true
+
+    # `pymarkdown scan <dir>` reads only the directory's own files, so docs/ is
+    # named alone and the Claude Code rules and skills, which sit one level down,
+    # are scanned with -r in a second pass. Recursing into docs/ instead would also
+    # reach the build output under docs/_build/.
+    if [ "$RUN_PYMARKDOWN" = true ] && [ "$ENABLE_PYMARKDOWN" = true ]; then
+        print_info "Running PyMarkdown scan (docs/, root *.md, benchmarks/README.md, .claude/)..."
+        local scan_paths=()
+        local path
+        for path in docs/ README.md CONTRIBUTING.md CLAUDE.md benchmarks/README.md; do
+            [ -e "$path" ] && scan_paths+=("$path")
+        done
+        if [ ${#scan_paths[@]} -gt 0 ] && ! python -m pymarkdown scan "${scan_paths[@]}"; then
+            pymarkdown_failed=true
+        fi
+        if [ -d ".claude/" ] && ! python -m pymarkdown scan -r .claude/; then
+            pymarkdown_failed=true
+        fi
+        if [ "$pymarkdown_failed" = true ]; then
+            print_error "PyMarkdown scan failed"
+        else
+            print_success "PyMarkdown scan passed"
+        fi
+    fi
+
+    deactivate 2>/dev/null || true
+
+    # In parallel mode this lane runs in a subshell, so an append to
+    # FAILED_CHECKS dies with it and status_file is the only channel the parent
+    # sees. The return value has to cover both checks: returning 0 because
+    # PyMarkdown passed is how a spelling failure would leave the run green.
+    if [ "$codespell_failed" = true ] || [ "$pymarkdown_failed" = true ]; then
+        if [ -n "$status_file" ]; then
+            [ "$codespell_failed" = true ] && echo "Markdown - codespell" >> "$status_file"
+            [ "$pymarkdown_failed" = true ] && echo "Markdown - PyMarkdown scan" >> "$status_file"
+        fi
         return 1
     fi
+
+    return 0
 }
 
 # ---- Collect status from a status file into FAILED_CHECKS ----
@@ -648,7 +745,7 @@ if [ "$PARALLEL" = true ]; then
         pids+=($!)
     fi
 
-    if [ "$RUN_PYMARKDOWN" = true ] && [ "$ENABLE_PYMARKDOWN" = true ]; then
+    if _text_checks_any_scheduled; then
         markdown_output="$TEMP_DIR/markdown.log"
         markdown_status="$TEMP_DIR/markdown.status"
         temp_files+=("$markdown_output")
@@ -695,7 +792,7 @@ else
         _collect_status "$sphinx_status"
     fi
 
-    if [ "$RUN_PYMARKDOWN" = true ] && [ "$ENABLE_PYMARKDOWN" = true ]; then
+    if _text_checks_any_scheduled; then
         markdown_status="$TEMP_DIR/markdown.status"
         if ! run_markdown_checks "" "$markdown_status"; then
             EXIT_CODE=1

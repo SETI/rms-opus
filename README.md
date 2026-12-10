@@ -138,7 +138,7 @@ cd docs && make html
 ## Contributing
 
 See [CONTRIBUTING.md](https://github.com/SETI/rms-opus/blob/main/CONTRIBUTING.md),
-and the [code of conduct](https://github.com/SETI/rms-opus/blob/main/docs/code_of_conduct.md)
+and the [code of conduct](https://github.com/SETI/rms-opus/blob/main/CODE_OF_CONDUCT.md)
 it points at.
 
 ## License

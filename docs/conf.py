@@ -106,20 +106,21 @@ nitpicky = True
 # default is 'default', which lexes every such block as Python and only falls back to
 # no highlighting when the Python lexer produces an error token -- and shell hardly
 # ever does, because the lexer tokenizes rather than parses. So `sudo apt-get install
-# memcached` came out with Python colouring, as did directory trees and program
+# memcached` came out with Python coloring, as did directory trees and program
 # output; measured across docs/*.rst, 145 of the 154 bare literal blocks did.
 #
 # Nearly all of them are shell, trees or output, so the default here is the one that
-# is never wrong. A block that is worth colouring says what it is with an explicit
+# is never wrong. A block that is worth coloring says what it is with an explicit
 # `.. code-block::`, which is also what makes the language visible to whoever edits
 # it next.
 highlight_language = 'text'
 
-# The README and CONTRIBUTING are included from partway down, after the badge block,
-# so the fragment MyST sees starts at the first section rather than at the title --
-# which MyST reports as headings starting at H2. The title is there, in the file,
-# above the point the include starts from; and the sections have to be H2 for the
-# Markdown linter, which objects to a file with several H1s. This is the one warning
+# The README is included from after its badge block, and the second half of
+# CONTRIBUTING from after its code-of-conduct sentence, so the fragment MyST sees
+# starts at a section rather than at the title -- which MyST reports as headings
+# starting at H2. The title is there, in the file, above the point the include
+# starts from; and the sections have to be H2 for the Markdown linter, which objects
+# to a file with several H1s. This is the one warning
 # class that is silenced, and this is the whole reason.
 suppress_warnings = ['myst.header']
 
