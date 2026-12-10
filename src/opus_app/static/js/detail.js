@@ -15,7 +15,7 @@ var o_detail = {
         /**
          * Add the Detail tab's handlers. They are delegated from #detail, which
          * outlives every observation shown in it, so they are bound once at
-         * startup and read the observation from opus.prefs.detail.
+         * startup and read the observation from the clicked link's data-id.
          */
 
         // Get the x & y coordinate of the current cursor when moving mouse in detail preview
@@ -26,7 +26,7 @@ var o_detail = {
 
         $("#detail").on("click", ".op-download-csv", function() {
             let colStr = opus.prefs.cols.join(',');
-            $(this).attr("href", `/opus/__api/metadata/${opus.prefs.detail}.csv?cols=${colStr}`);
+            $(this).attr("href", `/opus/__api/metadata/${$(this).data("id")}.csv?cols=${colStr}`);
         });
 
         $("#detail").on("click", "a[data-action]", function() {
@@ -42,13 +42,12 @@ var o_detail = {
                         o_cart.editAndHighlightObs([], opusId, action);
                     }
                     break;
-                // The download links carry no data-id. Once the link names the
-                // archive, the click goes on to follow it.
+                // Once the link names the archive, the click goes on to follow it.
                 case "downloadData":
-                    $(this).attr("href", `/opus/__api/download/${opus.prefs.detail}.zip?cols=${opus.prefs.cols.join()}`);
+                    $(this).attr("href", `/opus/__api/download/${opusId}.zip?cols=${opus.prefs.cols.join()}`);
                     return true;
                 case "downloadURL":
-                    $(this).attr("href", `/opus/__api/download/${opus.prefs.detail}.zip?urlonly=1&cols=${opus.prefs.cols.join()}`);
+                    $(this).attr("href", `/opus/__api/download/${opusId}.zip?urlonly=1&cols=${opus.prefs.cols.join()}`);
                     return true;
                 case "share":
                     if (opusId) {
