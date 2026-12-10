@@ -26,20 +26,25 @@ const FEEDBACK_HTML_URL = new URL("../feedback.html", document.currentScript.src
             );
         },
 
+        // The request loading the form, while it is in flight; null otherwise.
+        pendingLoad: null,
+
         open:function(){
+            // A second click while the form is loading would otherwise append
+            // a second form.
             if (
-            $("#feedback-form").length
+            $("#feedback-form").length || Feedback.pendingLoad
             ){
                 return;
             }
 
-            $.get(FEEDBACK_HTML_URL,
-                function(html) {
+            Feedback.pendingLoad = $.get({
+                url: FEEDBACK_HTML_URL,
+                // The page using the widget may have global ajax handlers
+                // written for its own requests; they are not told about this one.
+                global: false,
+                success: function(html) {
                     $("body").append(html);
-
-                    $("input[name=location]")
-                        .val(
-                            window.location.href);
 
                     $(".feedback-close").click(Feedback.close);
                     $("#feedback-modal").click(function(e){
@@ -47,10 +52,16 @@ const FEEDBACK_HTML_URL = new URL("../feedback.html", document.currentScript.src
                     });
 
                     $("#feedback-form").on("submit", Feedback.submit);
-
+                }
             }).fail(function(jqXHR, textStatus, errorThrown) {
+                // close() aborts a load in flight; that is not a failure.
+                if (textStatus === 'abort') {
+                    return;
+                }
                 console.error('Failed to load feedback form:', textStatus, errorThrown);
                 alert('Unable to load feedback form. Please try again later.');
+            }).always(function() {
+                Feedback.pendingLoad = null;
             });
          },
 
@@ -58,6 +69,11 @@ const FEEDBACK_HTML_URL = new URL("../feedback.html", document.currentScript.src
         close:function(e){
             if(e){
                 e.preventDefault();
+            }
+
+            // Closing before the form arrives cancels it, so it never appears.
+            if (Feedback.pendingLoad) {
+                Feedback.pendingLoad.abort();
             }
 
             $("#feedback-modal")
@@ -68,6 +84,10 @@ const FEEDBACK_HTML_URL = new URL("../feedback.html", document.currentScript.src
             event.preventDefault();
 
             const submittedForm = event.currentTarget;
+            // The page the reader is on when they send, which can differ from
+            // the one where they opened the form.
+            $(submittedForm).find("input[name=location]")
+                .val(window.location.href);
             const formData = new FormData($(submittedForm)[0]);
             const encodedBody = new URLSearchParams(formData).toString();
 
@@ -98,10 +118,11 @@ const FEEDBACK_HTML_URL = new URL("../feedback.html", document.currentScript.src
                 console.error('Submission failed:', error.message);
                 $(".feedback-error").remove();
 
+                // The message can be the server's response body, so it is
+                // inserted as text, never as markup.
                 $(".feedback-body").prepend(
-                    '<div class="feedback-error">' +
-                            (error.message || 'Unable to send feedback.') +
-                    '</div>'
+                    $('<div class="feedback-error">')
+                        .text(error.message || 'Unable to send feedback.')
                 );
             }
         }
