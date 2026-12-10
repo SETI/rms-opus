@@ -732,6 +732,7 @@ var opus = {
         o_menu.addMenuBehaviors();
         o_browse.addBrowseBehaviors();
         o_cart.addCartBehaviors();
+        o_detail.addDetailBehaviors();
         o_search.addSearchBehaviors();
         o_sortMetadata.addBehaviours();
         o_selectMetadata.addBehaviors();
