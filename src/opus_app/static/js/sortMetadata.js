@@ -196,6 +196,12 @@ let o_sortMetadata = {
         $("#op-add-sort-metadata").removeClass("show").hide();
     },
 
+    /**
+     * Show the "Add Metadata Field to Sort" menu at the click, listing the
+     * table's unsorted columns.
+     * @param {JQuery.ClickEvent} e The click that opens the menu.
+     * @returns {void}
+     */
     showMenu: function(e) {
         // make this like a default right click menu
         let tab = opus.getViewTab();
@@ -311,6 +317,10 @@ let o_sortMetadata = {
         o_hash.updateURLFromCurrentHash();
     },
 
+    /**
+     * Restore the default sort order and reload the results.
+     * @returns {void}
+     */
     resetSortOrder: function () {
         opus.prefs.order = DEFAULT_SORT_ORDER.split(",");
         o_hash.updateURLFromCurrentHash();

@@ -60,10 +60,9 @@ var o_browse = {
     infiniteScrollLoadInProgress: false,
 
     /**
-    *
-    *  all the things that happen on the browse tab
-    *
-    **/
+     * Bind the handlers for all the things that happen on the browse tab.
+     * @returns {void}
+     */
     addBrowseBehaviors: function() {
         // note: using .on vs .click allows elements to be added dynamically w/out bind/rebind of handler
 
@@ -1175,11 +1174,15 @@ var o_browse = {
         return maxSliderVal;
     },
 
+    /**
+     * Change the slider value and update data in infiniteScroll instances.
+     * @param {number} obsNum The observation number the slider shows.
+     * @param {number} currentScrollObsNum The observation number at the scrollbar's position.
+     * @param {number} galleryOffset The gallery view's scrollbar offset.
+     * @param {number} tableOffset The table view's scrollbar offset.
+     * @returns {void}
+     */
     setSliderParameters: function(obsNum, currentScrollObsNum, galleryOffset, tableOffset) {
-        /**
-         * Change the slider value and update data in infiniteScroll
-         * instances.
-         */
         let tab = opus.getViewTab();
         let viewNamespace = opus.getViewNamespace();
         let galleryBoundingRect = viewNamespace.galleryBoundingRect;
@@ -1836,8 +1839,37 @@ var o_browse = {
         return url;
     },
 
+    /**
+     * @typedef {Object} DataImagesImage
+     * @property {string} url
+     * @property {string} [alt_text]
+     */
+
+    /**
+     * @typedef {Object} DataImagesItem
+     * @property {string} opusid
+     * @property {number} obs_num
+     * @property {string} cart_state
+     * @property {unknown[]} metadata
+     * @property {{thumb: DataImagesImage, full: DataImagesImage}} images
+     */
+
+    /**
+     * @typedef {Object} DataImagesResponse
+     * @property {number} count
+     * @property {number} start_obs
+     * @property {number} total_obs_count
+     * @property {DataImagesItem[]} page
+     */
+
+    /**
+     * Render the gallery and table at the same time.
+     * @param {DataImagesResponse} data The dataimages.json response.
+     * @param {string} url The URL the data was requested from.
+     * @param {string} view The view being rendered, "browse" or "cart".
+     * @returns {void}
+     */
     renderGalleryAndTable: function(data, url, view) {
-        // render the gallery and table at the same time.
         let tab = opus.getViewTab(view);
         let viewNamespace = opus.getViewNamespace(view);
         let contentsView = o_browse.getScrollContainerClass(view);
@@ -3146,6 +3178,11 @@ var o_browse = {
         $("#browse .op-data-table tbody").empty();
     },
 
+    /**
+     * Point the "Download CSV" link at the CSV of all the current results.
+     * @param {HTMLAnchorElement} obj The link being clicked.
+     * @returns {void}
+     */
     downloadCSV: function(obj) {
         let selectionsHashStr = o_hash.getHashStrFromSelections();
         if (selectionsHashStr !== "") {

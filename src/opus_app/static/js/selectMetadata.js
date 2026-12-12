@@ -33,7 +33,10 @@ var o_selectMetadata = {
     lastSavedSelected: [],
     lastMetadataMenuRequestNo: 0,
 
-    // metadata selector behaviors
+    /**
+     * Bind the Select Metadata dialog's handlers.
+     * @returns {void}
+     */
     addBehaviors: function() {
         // global to allow the modal event handlers to communicate
         /* jshint varstmt: false */
@@ -365,6 +368,11 @@ var o_selectMetadata = {
 
     },
 
+    /**
+     * Remove a column from the selected metadata, unless it is the last one.
+     * @param {string} slug The column's slug, without a unit.
+     * @returns {void}
+     */
     removeColumn: function(slug) {
         let colIndex = o_utils.findColumnIndex(opus.prefs.cols, slug);
         if (colIndex < 0 || opus.prefs.cols.length <= 1) {
