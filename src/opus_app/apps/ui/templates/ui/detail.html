@@ -21,7 +21,7 @@
             <div class="op-detail-metadata pe-5">
                 <h2 class="op-no-select">PDS Products</h2>
                 <div class="op-no-select">
-                    <p>Download zipped <a data-action="downloadData" href="#" download>data archive</a> or <a data-action="downloadURL" href="#" download>URL archive</a> for this observation (all products, current version only).</a></p>
+                    <p>Download zipped <a data-action="downloadData" data-id="{{ opus_id }}" href="#" download>data archive</a> or <a data-action="downloadURL" data-id="{{ opus_id }}" href="#" download>URL archive</a> for this observation (all products, current version only).</p>
                     <p>Click on any "Index" type to see the entry for this observation in that table.</p>
                     {% for version, version_items in products.items %}
                         <ul class="op-detail-list">
@@ -51,7 +51,7 @@
                 </div>
 
                 <h2>Selected Metadata</h2>
-                <p class="op-no-select"><a class="op-download-csv" download href="#">Download CSV of selected metadata</a></p>
+                <p class="op-no-select"><a class="op-download-csv" data-id="{{ opus_id }}" download href="#">Download CSV of selected metadata</a></p>
                 <div id="cols_metadata_{{ opus_id }}">
                     <span class="spinner">&nbsp;</span>
                 </div>
