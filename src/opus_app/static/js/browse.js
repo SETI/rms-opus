@@ -60,10 +60,9 @@ var o_browse = {
     infiniteScrollLoadInProgress: false,
 
     /**
-    *
-    *  all the things that happen on the browse tab
-    *
-    **/
+     * Bind the handlers for all the things that happen on the browse tab.
+     * @returns {void}
+     */
     addBrowseBehaviors: function() {
         // note: using .on vs .click allows elements to be added dynamically w/out bind/rebind of handler
 
@@ -438,9 +437,7 @@ var o_browse = {
 
             let parentSlug = $(contextMenu).data("slug");
             let direction = $(contextMenu).data("direction");
-            let index = opus.prefs.cols.findIndex((col) => {
-                return col.includes(parentSlug);
-            });
+            let index = o_utils.findColumnIndex(opus.prefs.cols, parentSlug);
             if (index >= 0) {
                 if (direction === "after") {
                     index++;
@@ -514,7 +511,7 @@ var o_browse = {
                     break;
                 case "remove":
                     o_menu.markMenuItem(`#op-add-metadata-fields .op-select-list a[data-slug="${slug}"]`, "unselect");
-                    opus.prefs.cols = opus.prefs.cols.filter(col => !col.includes(slug));
+                    opus.prefs.cols = opus.prefs.cols.filter(col => o_utils.getSlugWithoutUnit(col) !== slug);
                     o_browse.onDoneUpdateFromTableMetadataDetails(e);
                     break;
                 case "addAfter":
@@ -598,14 +595,16 @@ var o_browse = {
             // Whenever we click or hit up/down arrows, page up and page down keys, we
             // want to make sure the ps container is hovered and ps is focused so the the
             // keydown event will be properly handled by ps.
-            let helpPanelPs = document.querySelector("#op-help-panel .ps__thumb-y");
+            // Whether the help panel is showing its scrollbar. jQuery's
+            // :visible is false for an empty selection.
+            let helpPanelScrolls = $("#op-help-panel .ps__thumb-y").is(":visible");
             if ((opus.prefs.view === "browse" || opus.prefs.view === "cart") &&
                 (e.type === "click" || e.code === "ArrowUp" || e.code === "ArrowDown" ||
                  e.code === "PageUp" || e.code === "PageDown")) {
                 // when the ps in help panel shows up, we want to make sure keydown can
                 // control that ps, so we don't hover & focus to the gallery/table views
                 // ps if there is a help panel ps on the screen
-                if (!helpPanelPs || !helpPanelPs.checkVisibility()) {
+                if (!helpPanelScrolls) {
                     o_browse.hoverAndFocusOnPS();
                 }
             }
@@ -631,8 +630,7 @@ var o_browse = {
 
             // Make sure when the help panel is open while slide show is also open, arrow
             // keys are controlling the help panel.
-            if ($("#op-metadata-detail-view").hasClass("show") &&
-                (!helpPanelPs || !helpPanelPs.checkVisibility())) {
+            if ($("#op-metadata-detail-view").hasClass("show") && !helpPanelScrolls) {
                 if (o_browse.pageLoaderSpinnerTimer === null) {
                     /*  Catch the right/left arrow and spacebar while in the modal
                         Up: 38
@@ -1176,11 +1174,15 @@ var o_browse = {
         return maxSliderVal;
     },
 
+    /**
+     * Change the slider value and update data in infiniteScroll instances.
+     * @param {number} obsNum The observation number the slider shows.
+     * @param {number} currentScrollObsNum The observation number at the scrollbar's position.
+     * @param {number} galleryOffset The gallery view's scrollbar offset.
+     * @param {number} tableOffset The table view's scrollbar offset.
+     * @returns {void}
+     */
     setSliderParameters: function(obsNum, currentScrollObsNum, galleryOffset, tableOffset) {
-        /**
-         * Change the slider value and update data in infiniteScroll
-         * instances.
-         */
         let tab = opus.getViewTab();
         let viewNamespace = opus.getViewNamespace();
         let galleryBoundingRect = viewNamespace.galleryBoundingRect;
@@ -1233,7 +1235,7 @@ var o_browse = {
         }
         $(`${tab} .op-slider-nav`).removeClass("op-button-disabled");
         // update startobs in url when scrolling
-        o_hash.updateURLFromCurrentHash();
+        o_hash.replaceURLFromCurrentHash();
     },
 
     getScrollbarOffset: function(obsNum, currentScrollObsNum) {
@@ -1837,8 +1839,37 @@ var o_browse = {
         return url;
     },
 
+    /**
+     * @typedef {Object} DataImagesImage
+     * @property {string} url
+     * @property {string} [alt_text]
+     */
+
+    /**
+     * @typedef {Object} DataImagesItem
+     * @property {string} opusid
+     * @property {number} obs_num
+     * @property {string} cart_state
+     * @property {unknown[]} metadata
+     * @property {{thumb: DataImagesImage, full: DataImagesImage}} images
+     */
+
+    /**
+     * @typedef {Object} DataImagesResponse
+     * @property {number} count
+     * @property {number} start_obs
+     * @property {number} total_obs_count
+     * @property {DataImagesItem[]} page
+     */
+
+    /**
+     * Render the gallery and table at the same time.
+     * @param {DataImagesResponse} data The dataimages.json response.
+     * @param {string} url The URL the data was requested from.
+     * @param {string} view The view being rendered, "browse" or "cart".
+     * @returns {void}
+     */
     renderGalleryAndTable: function(data, url, view) {
-        // render the gallery and table at the same time.
         let tab = opus.getViewTab(view);
         let viewNamespace = opus.getViewNamespace(view);
         let contentsView = o_browse.getScrollContainerClass(view);
@@ -2051,7 +2082,7 @@ var o_browse = {
 
         o_browse.hidePageLoaderSpinner();
         o_browse.updateSliderHandle(view);
-        o_hash.updateURLFromCurrentHash();
+        o_hash.replaceURLFromCurrentHash();
     },
 
     initTable: function(tab, columns, columnsNoUnits) {
@@ -3147,15 +3178,21 @@ var o_browse = {
         $("#browse .op-data-table tbody").empty();
     },
 
+    /**
+     * Point the "Download CSV" link at the CSV of all the current results.
+     * @param {HTMLAnchorElement} obj The link being clicked.
+     * @returns {void}
+     */
     downloadCSV: function(obj) {
         let selectionsHashStr = o_hash.getHashStrFromSelections();
         if (selectionsHashStr !== "") {
             selectionsHashStr += "&";
         }
         let colStr = opus.prefs.cols.join(',');
-        let resultCountStr = o_browse.totalObsCount.toString();
         let orderStr = opus.prefs.order.join(",");
-        let csvLink = `/opus/__api/data.csv?${selectionsHashStr}cols=${colStr}&limit=${resultCountStr}&order=${orderStr}`;
+        // limit=all returns every result, so the link works before the
+        // result count has arrived.
+        let csvLink = `/opus/__api/data.csv?${selectionsHashStr}cols=${colStr}&limit=all&order=${orderStr}`;
         $(obj).attr("href", csvLink);
     },
 };
