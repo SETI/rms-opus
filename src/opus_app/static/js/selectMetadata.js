@@ -143,9 +143,7 @@ var o_selectMetadata = {
             $(`.op-${slug}-units-dropdown-toggle`).text(` ${displayVal} `);
             $(`.op-${slug}-units-dropdown-toggle`).data("prevdispvalue", prevDispValue);
             // Update the slug in opus.prefs.cols by adding the selected unit
-            let idx = opus.prefs.cols.findIndex((col) => {
-                return col.includes(slug);
-            });
+            let idx = o_utils.findColumnIndex(opus.prefs.cols, slug);
             opus.prefs.cols[idx] = (val === defaultUnit) ? slug : slug + ":" + val;
         });
     },  // /addSelectMetadataBehaviors
@@ -368,9 +366,7 @@ var o_selectMetadata = {
     },
 
     removeColumn: function(slug) {
-        let colIndex = opus.prefs.cols.findIndex((col) => {
-            return col.includes(slug);
-        });
+        let colIndex = o_utils.findColumnIndex(opus.prefs.cols, slug);
         if (colIndex < 0 || opus.prefs.cols.length <= 1) {
             return;
         }

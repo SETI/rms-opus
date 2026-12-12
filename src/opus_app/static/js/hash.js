@@ -266,6 +266,16 @@ var o_hash = {
         }
     },
 
+    replaceURLFromCurrentHash: function() {
+        /**
+         * Update URL with full hash string, replacing the current history
+         * entry rather than adding one. Used for the scroll position, which
+         * changes continually and is not a step the user would go Back to.
+         */
+        let fullHashStr = o_hash.getFullHashStr();
+        window.history.replaceState(window.history.state, "", "#/" + fullHashStr);
+    },
+
     encodeSlugValue: function(slugValue) {
         /**
          * Take in a single slug value and encode it.
