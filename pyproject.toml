@@ -523,8 +523,8 @@ skip = """\
   *integration_tests/test_api/responses,*integration_tests/test_api/data,\
   *benchmarks/scenarios/queries.sql,\
   */opus_import/table_schemas,\
-  */static/admin,*/static/cdn_fallback,*/static/coreui,*/static/feedback,\
-  */static/perfect-scrollbar,normalize.css,jqModal.css"""
+  */static/admin,*/static/cdn_fallback,*/static/coreui,\
+  */static/perfect-scrollbar,normalize.css"""
 # Words the dictionaries flag that are correct here:
 #   corss  - the Cassini Radio Science bundle prefix, a PDS identifier that
 #            names files, classes and documentation sections.

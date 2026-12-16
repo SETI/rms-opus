@@ -11,5 +11,3 @@ detail_metadata.html - The rest of the detail tab (the full metadata under each 
 gallery.html - A series of images with overlays for details, selection, and expanded view. Used in results/views.py:get_images
 
 image_list.html -
-
-list.html -

@@ -978,7 +978,6 @@ var o_browse = {
         // this will get the top left obsNum for gallery view or the top obsNum for table view
         let firstCachedObs = $(selector).first().data("obs");
 
-        let numToDelete = 0;
         // When we keep resizing browser and more DOMs are deleted, infiniteScroll load will
         // trigger to load new data (previous page). During the time when infiniteScroll is
         // still loading (before all new obs are rendered), if we keep resizing and cause some
@@ -989,7 +988,7 @@ var o_browse = {
         if ((browserResized || isDOMChanged) && !viewNamespace.infiniteScrollLoadInProgress) {
             // We delete cached obs when we are in gallery view or switch from table to gallery view.
             if (o_browse.isGalleryView()) {
-                numToDelete = o_browse.deleteObsToCorrectRowBoundary(tab, firstCachedObs);
+                o_browse.deleteObsToCorrectRowBoundary(tab, firstCachedObs);
                 // update firstCachedObs after first couple observations are deleted so that slider
                 // will be updated to the correct value when browser is resized
                 firstCachedObs = $(selector).first().data("obs");
@@ -2124,7 +2123,6 @@ var o_browse = {
         });
 
         o_browse.initResizableColumn(tab);
-        //o_browse.initDraggableColumn(tab);
 
         // Init addall icon tooltip in the browse table
         $(`${tab} .op-icon-tooltip-addall, ${tab} .op-data-table-tooltip`).tooltipster({
@@ -2160,59 +2158,6 @@ var o_browse = {
                     // Make sure resizable handle is always at the right border of th
                     $(event.target).attr("style", "width: 100%");
                 }
-            },
-        });
-    },
-
-    initDraggableColumn: function(tab) {
-        function moveColumn(table, from, to) {
-            let rows = $('tr', table);
-            rows.each(function() {
-                let cols = $(this).children("td");
-                cols.eq(from).detach().insertBefore(cols.eq(to));
-            });
-        }
-
-        let borderRightWidth = "border-right-width: 15px";
-        $(`${tab} .op-data-table thead tr`).sortable({
-            items: "th.op-draggable",
-            axis: "x",
-            cursor: "grab",
-            containment: "parent",
-            tolerance: "pointer",
-            helper: function(e, ui) {
-                // maintain width of all headers while moving
-                $(e.currentTarget).find("th").each(function() {
-                    $(this).width($(this).width());
-                });
-
-                return ui.clone();
-            },
-            stop: function(e, ui) {
-                o_browse.isSortingHappening = false;
-                let columnOrder = $(this).sortable("toArray");
-
-                // only bother if something actually changed...
-                if (!o_utils.areObjectsEqual(opus.prefs.cols, columnOrder)) {
-                    let initialCol = opus.prefs.cols.indexOf(ui.item.attr("id")) + 2;
-                    let finalCol = columnOrder.indexOf(ui.item.attr("id")) + 2;
-                    moveColumn(".op-data-table", initialCol, finalCol);
-
-                    opus.prefs.cols = o_utils.deepCloneObj(columnOrder);
-                    o_hash.updateURLFromCurrentHash(); // This makes the changes visible to the user
-                    o_sortMetadata.renderSortedDataFromBeginning();
-                }
-                $(".op-data-table th:last-child").css(borderRightWidth);
-                $("tbody").animate({opacity: '1'});
-            },
-            start: function(e, ui) {
-                // There is a tiny width difference (2px) between .ui-sortable-placeholder and the helper. This will
-                // prevent the little table width shifting when sorting starts (all header texts are single line).
-                ui.placeholder.width(ui.helper.width());
-
-                $("tbody").animate({opacity: '0.1'});
-                o_browse.hideTableMetadataTools();
-                o_browse.isSortingHappening = true;
             },
         });
     },

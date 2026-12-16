@@ -224,10 +224,6 @@ so that both "Recent Announcements" and "Message" can be vertically aligned. */
     overflow-x: hidden;
 }
 
-#search .add_input {
-    display: none;
-}
-
 #search .op-search-param {
     font-size: 90%;
     margin-top: 1.5px;
@@ -300,10 +296,6 @@ so that both "Recent Announcements" and "Message" can be vertically aligned. */
     cursor: grabbing;
 }
 
-.op-metadata-details-sortable {
-    margin-bottom: 0;
-}
-
 .op-browse-view[data-view] {
     width: 8em;
 }
@@ -327,16 +319,6 @@ make sure they always stay together when wrapping into a different line */
 #detail .op-detail-entry-values-wrapper {
     overflow-wrap: break-word;
     max-width: 100%;
-}
-
-#nav-sidebar {
-    margin: 0;
-    padding: 0;
-    width: 400em;
-    background-color: #f1f1f1;
-    position: fixed;
-    height: 100%;
-    overflow: auto;
 }
 
 #sidebar {
@@ -423,12 +405,6 @@ to 100%, this will make the shrinking look smoother */
         padding-left: 0;
     }
 
-    /* Make sure horizontal divider has little left margin when screen
-    is narrow */
-    .shadow-divider {
-        margin-left: 1em !important;
-    }
-
     /* Keep equal padding on both left/right sides of the search menu when
        the screen is narrow. Don't do this for the metadata selector so the
        menu is close to the edge of the dialog. */
@@ -449,17 +425,6 @@ to 100%, this will make the shrinking look smoother */
 
 /* If the menu category (in the search pane or metadata selector) is collapsed,
    then rotate the little triangle 90 degrees to indicate its status. */
-.op-search-menu .dropdown-toggle::after {
-    transition: all .3s;
-    -webkit-transition: all .3s;
-}
-
-.op-search-menu .dropdown-toggle.collapsed::after {
-    transform: rotate(-90deg);
-    -webkit-transform: rotate(-90deg);
-    -o-transform: rotate(-90deg);
-}
-
 /* Rotate triangle arrows when menu category is clicked */
 .op-search-menu .dropdown-toggle .op-menu-arrow {
     transition: all .3s;
@@ -488,7 +453,6 @@ to 100%, this will make the shrinking look smoother */
     height: 0;
     margin-left: 0.255em;
     vertical-align: 0.255em;
-    content: "";
     border-top: 0.3em solid;
     border-right: 0.3em solid transparent;
     border-bottom: 0;
@@ -617,7 +581,6 @@ ul.op-search-menu {
 
 .op-thumb-overlay a:hover {
     color: #097da5;
-    /* font-size: 130%; */
 }
 
 #browse .op-in-cart {
@@ -724,9 +687,6 @@ ul.op-search-menu {
     -webkit-transform: translate(-50%, -50%);
     -moz-transform: translate(-50%, -50%);
     transform: translate(-50%, -50%);
-    /*  -webkit-transition: opacity 0.1s ease-in;
-      -moz-transition: opacity 0.1s ease-in;
-      -o-transition: opacity 0.1s ease-in; */
     opacity: 1;
 }
 
@@ -902,8 +862,6 @@ th.sticky-header {
     display: inline-block;
     width: 100%;
     position: relative;
-    /* white-space: nowrap; */
-    /* height: 100%; */
 }
 
 /* vertically center the resizable handle */
@@ -998,17 +956,6 @@ button.op-mini-thumbnail-zoom {
     color: #b0b0b0;
 }
 
-.detailViewLink {
-    margin-top: 70px;
-    font-size: 130%;
-    padding: 5px 0px;
-    color: #3399ff;
-}
-
-#product_types {
-    display: inline-grid;
-}
-
 #op-select-metadata i.fa-check {
     display: inline-block;
 }
@@ -1033,7 +980,6 @@ button.op-mini-thumbnail-zoom {
 
 /* make modal width shrink smoothly with screen */
 #op-select-metadata .modal-dialog {
-    /* max-width: 1100px; */
     max-width: 92%;
 }
 
@@ -1110,15 +1056,6 @@ a.op-submenu-category,
     margin-bottom: 0 !important;
 }
 
-/* Shift the whole search term list up to reduce the spacing between the
-   category name and search term in search sidebar and select metadata menu.
-   Need to set both margin-top and margin-bottom to avoid the animation glitch
-   when a category is collapsing. */
-.op-submenu-item-list {
-    margin-top: -0.35rem;
-    margin-bottom: 0.35rem;
-}
-
 /* Make white space (padding) in metadata selector modal responsive */
 .op-all-metadata-column-header, .op-selected-metadata-column-header {
     padding-left: calc(1.5% + 4px);
@@ -1140,11 +1077,6 @@ a.op-submenu-category,
 
 .op-all-metadata-column ul li {
     padding-bottom: 3px;
-}
-
-.op-all-metadata-column .cat_label {
-    margin-top: 15px;
-    margin-bottom: -5px;
 }
 
 .op-all-metadata-column .submenu {
@@ -1214,13 +1146,7 @@ narrow */
     color: green;
 }
 
-.paging_indicator {
-    color: #A8A8A8;
-    padding: 0 10px;
-}
-
 .end_of_page {
-    /* display:absolute; */
     bottom: 0;
     left: 0;
     width: 100%;
@@ -1273,21 +1199,6 @@ without resizing image proportionally. */
     max-height: 100%;
 }
 
-.op-tune-image-size {
-    height: 88% !important;
-}
-
-/* Edit button takes up 10% */
-.op-position-edit-button {
-    height: 10%;
-    top: 0;
-}
-/* Row of bottom icon takes up 10% */
-.op-position-modal-bottom {
-    height: 10% !important;
-    align-items: center !important;
-}
-
 /* prevent weird browser y-scrollbar */
 #op-metadata-detail-view {
     height: 100%;
@@ -1311,7 +1222,6 @@ without resizing image proportionally. */
 
 #op-metadata-detail-view-content .op-docking-tools {
     position: absolute;
-    float: right;
     top: 1em;
     right: 4em;
     z-index: 999;
@@ -1330,7 +1240,6 @@ modal is narrow */
 
 #op-metadata-detail-view-content .btn-close {
     position: absolute;
-    float: right;
     top: 0.2em;
     right: 0.6em;
     z-index: 999;
@@ -1428,17 +1337,11 @@ when window sized is narrow */
     width: 100%;
     height: auto !important;
     z-index: 1030;
-    /* Make sure bottom icons will be vertically centered in metadata modal in
-    different browsers */
-    align-items: stretch;
     padding-top: 0.3em;
     /* All icons in metadata display will stay at the bottom */
     align-items: flex-end;
     /* align-item for Safari */
     -webkit-align-items: end;
-    /* Right container in metadata display
-    95% for the metadata info, 5% for the bottom icons */
-    height: 5%;
 }
 
 .op-metadata-detail-view-body .fa-cart-plus {
@@ -1566,7 +1469,6 @@ panel */
 }
 
 #cart-sidebar .op-zipped-files li {
-    margin: 0;
     padding: 0;
     list-style-type: none;
     margin: 10px 0px 15px -20px;
@@ -1993,7 +1895,6 @@ panel are properly separated */
 }
 
 .op-sort-contents {
-    /* display: flex; */
     display: block;
     margin-bottom: 0;
 }
@@ -2038,9 +1939,6 @@ panel are properly separated */
         width: 100%;
         margin: 0;
     }
-    .browse-nav-container .order-container {
-        display: none;
-    }
 }
 
 .op-observation-slider.ui-slider {
@@ -2071,7 +1969,6 @@ panel are properly separated */
 }
 
 .ui-slider-horizontal .ui-slider-handle {
-    /* width: auto; */
     top: -.6em;
     display: inline-block;
     height: 1.5em;
@@ -2089,7 +1986,6 @@ panel are properly separated */
     padding-top: 20px;
     border-top: 1px solid #DDD;
     text-align: center;
-    /*color: #777;*/
 }
 
 /* opus-specific card stuff, used to be widgets */
@@ -2158,7 +2054,7 @@ panel are properly separated */
     padding-left: 3%;
 }
 
-/* Make room for the feedbackTab widget - this gives room to the PS on the right
+/* Make room for the feedback tab - this gives room to the PS on the right
    side of the widget column */
 .op-widget-col {
     padding-right: 25px;
@@ -2239,26 +2135,6 @@ even when screen is narrow */
     box-sizing: border-box;
 }
 
-.widget-header {
-    margin: 0;
-    padding: 0;
-    min-height: 20px; /* overwrites ace style */
-    height: 20px;
-    padding-left: 5px;
-}
-
-.widget-header > .widget-title {
-    line-height: 20px;
-}
-
-.widget-toolbar {
-    margin: 0;
-    padding: 0;
-    line-height: 15px;
-    margin-top: -2px;
-    padding: 0px 5px;
-}
-
 /* small spinner */
 .spinner {
     background-image: url('https://opus.pds-rings.seti.org/static_media/img/spinner.gif');
@@ -2298,21 +2174,11 @@ even when screen is narrow */
 .op-page-loading-status .loader,
 .op-select-metadata-load-status .loader {
     display: none;
-    /* top: 250px; */
-}
-
-#op-cart-summary .button-container button {
-    margin-bottom: 1em;
 }
 
 .badge.rounded-pill {
     padding-right: 0.6em;
     padding-left: 0.6em;
-}
-
-.badge-xlg {
-    font-size:115%;
-    font-weight:bold;
 }
 
 .op-mult-group-checked-indication {
@@ -2686,7 +2552,6 @@ footer a:hover {
 /* Center the "x" icon in help panel */
 #op-help-panel .btn-close, #op-cart-download-panel .btn-close {
     display: flex;
-    content: "\f057";
     float: right;
     font-size: 1.3125rem;
     line-height: 1;
@@ -2826,15 +2691,10 @@ ul.ui-autocomplete li a:hover {
 
 ul.ui-autocomplete a.ui-state-active {
     background: #CECBFA;
-    /* background: #4f99c6; */
     border: none;
 }
 
-.list-header, .list-footer {
-    background-color: #F9F6F6;
-}
-
-.op-no-select, .feedbackTab, .fas, .far {
+.op-no-select, #feedback-tab, .fas, .far {
     -moz-user-select: none;
     -khtml-user-select: none;
     -webkit-user-select: none;
@@ -3047,13 +2907,6 @@ under select metadata modal in browse view */
 }
 
 
-/* Styling required to make ranges data aligned by decimal point */
-.op-integer {
-    text-align: right;
-    display: inline-block;
-    width:  100%;
-}
-
 /* Add customized styling for dropdown list items */
 .op-preprogrammed-ranges-data-item:hover  {
     background-color: #d1dbe1;
@@ -3142,15 +2995,6 @@ searches */
     display: inline-block;
     width: 10%;
     vertical-align: middle;
-}
-
-/* Disable a button (or a tag button) */
-.op-disable-btn {
-    pointer-events: none;
-}
-
-.op-btn-tag-disable {
-    pointer-events: none;
 }
 
 /* Hide the element but still keep its space. This is used for dummy items placed
@@ -3435,7 +3279,7 @@ when wrapping into the 2nd line */
 
 @media (max-width: 560px), (max-height: 630px) {
     /* Hide the feedback button when screen is narrow or short */
-    .feedbackTab {
+    #feedback-tab {
         display: none !important;
     }
 

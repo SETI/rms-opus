@@ -114,18 +114,4 @@ var o_menu = {
             o_menu.markMenuItem(`#search .op-search-menu li > [data-slug="${slug}"]`);
         });
     },
-
-    // type = cat/group
-    getCatGroupFromSlug: function(slug) {
-        let cat = "";
-        let group = "";
-        $("ul.menu_list>li a", "#search").each(function() {
-            if (slug == $(this).data("slug")) {
-                cat = $(this).data("cat");
-                group = $(this).data("group");
-                return false; // this is how you break in an each!
-            }
-        });
-        return {"cat":cat, "group":group};
-    },
 };

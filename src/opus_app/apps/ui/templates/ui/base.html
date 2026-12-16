@@ -671,9 +671,8 @@
 
     <script src="{{ STATIC_URL }}perfect-scrollbar/dist/perfect-scrollbar.js"></script>
 
-    <!-- NASA feedback widget -->
-    <script src="{{ STATIC_URL }}feedback/js/modernizr-custom.js{{ VERSION_SUFFIX }}" type="text/javascript"></script>
-    <script src="{{ STATIC_URL }}feedback/js/config.js{{ VERSION_SUFFIX }}" type="text/javascript"></script>
+    <!-- Ring-Moon Systems Node feedback widget, shared with rms-website. It must load
+         before opus.js, whose ready handler shows and hides the tab it creates. -->
     <script src="{{ STATIC_URL }}feedback/js/feedback.js{{ VERSION_SUFFIX }}" type="text/javascript"></script>
 
     <!-- Tooltipster -->
