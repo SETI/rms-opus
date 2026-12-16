@@ -19,7 +19,10 @@ dependencies = [
   "pyparsing",
   "pytz",
   "pyyaml>=6.0.1",
-  "qrcode",
+  # qrcode 8.3 chooses a QR code's mask pattern by the full ISO 18004 evaluation,
+  # so the same URL can render as a different image than under earlier versions.
+  # The recorded citing page (api_help_citing_qr.html) holds 8.3's images.
+  "qrcode>=8.3",
   "regex",
   "requests",
   # rms-julian 3.0.1 built its date grammar with pyparsing's deprecated camelCase
