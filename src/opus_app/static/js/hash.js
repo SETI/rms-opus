@@ -758,7 +758,7 @@ var o_hash = {
                             break;
                         }
                     }
-                    while (extras[unitSlug] && extras[unitSlug] < longestLength) {
+                    while (extras[unitSlug] && extras[unitSlug].length < longestLength) {
                         extras[unitSlug].push(rangeUnitDefaultVal);
                     }
                 }
@@ -793,7 +793,7 @@ var o_hash = {
                             break;
                         }
                     }
-                    while (extras[unitSlug] && extras[unitSlug] < longestLength) {
+                    while (extras[unitSlug] && extras[unitSlug].length < longestLength) {
                         extras[unitSlug].push(strUnitDefaultVal);
                     }
                 }
