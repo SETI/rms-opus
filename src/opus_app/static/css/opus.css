@@ -806,11 +806,23 @@ th.sticky-header {
     overflow-y: auto;
 }
 
+/* The column tool is placed, shown and hidden by browse.js; it is not a Bootstrap
+   dropdown, whose keyboard handler would look for a toggle it does not have */
 .op-edit-field-tool {
+    position: absolute;
+    z-index: 1000;
+    display: none;
     min-width: 0;
+    padding: 0;
+    margin: 0;
+    font-size: var(--cui-dropdown-font-size, 1rem);
+    color: var(--cui-dropdown-color, rgba(44, 56, 74, 0.95));
+    text-align: start;
+    list-style: none;
     background-color: black;
-    border-top-left-radius: 0;
-    border-top-right-radius: 0;
+    background-clip: padding-box;
+    border: 1px solid;
+    border-radius: 0 0 0.25rem 0.25rem;
     -webkit-transition: height 0.5s ease-in-out;
     -moz-transition: height 0.5s ease-in-out;
     -o-transition: height 0.5s ease-in-out;

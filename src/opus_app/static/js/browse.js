@@ -2716,6 +2716,13 @@ var o_browse = {
         }
     },
 
+    /**
+     * Fit the current view's gallery to the window, and update the footer's download
+     * links button for the window's size.
+     * @param {boolean} [browserResized=false] Whether the window has just been resized.
+     * @param {boolean} [isDOMChanged=false] Whether the gallery's contents have changed.
+     * @returns {void}
+     */
     adjustBrowseHeight: function(browserResized=false, isDOMChanged=false) {
         let tab = opus.getViewTab();
         let view = opus.prefs.view;
@@ -2734,13 +2741,13 @@ var o_browse = {
         // make sure slider is updated when window is resized
         o_browse.updateSliderHandle(view, browserResized, isDOMChanged);
 
-        // if the browser is past the @media break both vertically and horizontally,
-        // close the download data panel
-        if (o_cart.isScreenNarrow()) {
-            if (o_cart.isScreenShort()) {
+        // A short window on the Cart tab does not show the download links window; resizing
+        // to one that is also narrow closes the help and download data panels
+        if (!o_cart.isDownloadLinksWindowAvailable()) {
+            if (browserResized && o_cart.isScreenNarrow(tab)) {
                 opus.hideHelpAndCartPanels();
             }
-            $(".op-download-links-btn").html("Download Not Available");
+            $(".op-download-links-btn").html("Download Link Window Not Available");
             $(".op-download-links-btn").addClass("op-a-tag-btn-disabled");
             $(".op-download-links-btn").popover("hide");
         } else {
