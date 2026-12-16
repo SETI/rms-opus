@@ -87,6 +87,12 @@ var o_search = {
             }
             if (o_search.slugInputValidValueFromLastSearch[slugWithId] ||
                 currentValue === "" || !o_search.performInputValidation[slugWithId] || !$(this).hasClass("search_input_invalid_no_focus")) {
+                // An invalid value that matches range names shows no invalid style while the
+                // input has focus; focusout restores the invalid marker if the value is unchanged
+                if (!o_search.slugInputValidValueFromLastSearch[slugWithId] && currentValue !== "" &&
+                    $(this).hasClass("search_input_invalid_no_focus")) {
+                    $(this).data("invalidValueHiddenOnFocus", currentValue);
+                }
                 $(this).addClass("search_input_original");
             } else {
                 $(this).addClass("search_input_invalid");
@@ -136,9 +142,16 @@ var o_search = {
         */
         $("#search").on("focusout", "input.RANGE, input.STRING", function(e) {
             $(this).removeClass("input_currently_focused");
+            let invalidValueHiddenOnFocus = $(this).data("invalidValueHiddenOnFocus");
+            $(this).removeData("invalidValueHiddenOnFocus");
             if ($(this).hasClass("search_input_invalid")) {
                 $(this).addClass("search_input_invalid_no_focus");
                 $(this).removeClass("search_input_invalid");
+            } else if (invalidValueHiddenOnFocus !== undefined &&
+                       $(this).val().trim() === invalidValueHiddenOnFocus &&
+                       !$(this).hasClass("search_input_valid")) {
+                $(this).removeClass("search_input_original");
+                $(this).addClass("search_input_invalid_no_focus");
             } else {
                 $(this).removeClass("search_input_valid");
                 $(this).removeClass("search_input_invalid");
