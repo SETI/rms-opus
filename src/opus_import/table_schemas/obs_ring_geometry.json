@@ -2344,8 +2344,7 @@
         "pi_label_results": "Ring Pole Clock Angle",
         "pi_slug": "RINGGEOringpoleclockangle",
         "pi_sub_heading": "Pole",
-        "pi_tooltip": null,
-        "pi_ranges": "obs_ring_geometry"
+        "pi_tooltip": null
     },
     {
         "field_name": "ring_pole_position_angle",
@@ -2369,8 +2368,7 @@
         "pi_label_results": "Ring Pole Position Angle",
         "pi_slug": "RINGGEOringpolepositionangle",
         "pi_sub_heading": "Pole",
-        "pi_tooltip": null,
-        "pi_ranges": "obs_ring_geometry"
+        "pi_tooltip": null
     },
     {
         "field_name": "ring_diameter_pixels",
@@ -2393,8 +2391,7 @@
         "pi_label_results": "Ring Diameter in Pixels",
         "pi_slug": "RINGGEOringdiameterpixels",
         "pi_sub_heading": "Image Geometry",
-        "pi_tooltip": null,
-        "pi_ranges": "obs_ring_geometry"
+        "pi_tooltip": null
     },
     {
         "field_name": "center_x_coordinate",
@@ -2418,8 +2415,7 @@
         "pi_label_results": "Center X Coordinate",
         "pi_slug": "RINGGEOcenterxcoordinate",
         "pi_sub_heading": "Image Geometry",
-        "pi_tooltip": null,
-        "pi_ranges": "obs_ring_geometry"
+        "pi_tooltip": null
     },
     {
         "field_name": "center_y_coordinate",
@@ -2443,8 +2439,7 @@
         "pi_label_results": "Center Y Coordinate",
         "pi_slug": "RINGGEOcenterycoordinate",
         "pi_sub_heading": "Image Geometry",
-        "pi_tooltip": null,
-        "pi_ranges": "obs_ring_geometry"
+        "pi_tooltip": null
     },
     {
         "field_name": "ring_intercept_time1",

@@ -343,18 +343,26 @@ var o_hash = {
         return hash;
     },
 
+    /**
+     * Decode a slug's values as they appear in the hash. Called in decodeHashArray.
+     * A "%" that starts no escape, as in a hash edited by hand to read "50%", stands
+     * for itself; a value whose escapes form no character is left as written.
+     * @param {string[]} slugValueArray The slug's values, encoded.
+     * @returns {string[]} The values, decoded.
+     */
     decodeSlugValues: function(slugValueArray) {
-        /**
-         * Take in a slug value array (like opus.selections, each element
-         * will be a list of values for the slug) and decode all values in the
-         * array. Return an array that contains decoded values for the
-         * slug. This function will be called in decodeHashArray to make sure
-         * slug values in the hash are all decoded.
-         */
         let slugValue = [];
         for (const val of slugValueArray) {
             let value = val.replace(/\+/g, "%20");
-            value = decodeURIComponent(value);
+            try {
+                value = decodeURIComponent(value);
+            } catch (e) {
+                try {
+                    value = decodeURIComponent(value.replace(/%(?![0-9A-Fa-f]{2})/g, "%25"));
+                } catch (e2) {
+                    value = val;
+                }
+            }
             slugValue.push(value);
         }
 
@@ -697,15 +705,18 @@ var o_hash = {
         opus.load();
     },
 
+    /**
+     * Arrange data arrays in selections and extras. Make them the same
+     * length if they are related to the same slug. For example:
+     * Arrays for slugNameA1, slugNameA2, and qtype-slugNameA will be the
+     * same length (RANGE input).
+     * Arrays for slugNameB and qtype-slugNameB will be the same length
+     * (STRING input).
+     * @param {Object<string, Array<?string>>} selectionsData Each slug's values.
+     * @param {Object<string, Array<?string>>} extrasData Each qtype- and unit- slug's values.
+     * @returns {Array<Object<string, Array<?string>>>} Copies of the two, aligned.
+     */
     alignDataInSelectionsAndExtras: function(selectionsData, extrasData) {
-        /**
-         * Arrange data arrays in selections and extras. Make them the same
-         * length if they are related to the same slug. For example:
-         * Arrays for slugNameA1, slugNameA2, and qtype-slugNameA will be the
-         * same length (RANGE input).
-         * Arrays for slugNameB and qtype-slugNameB will be the same length
-         * (STRING input).
-         */
         let selections = o_utils.deepCloneObj(selectionsData);
         let extras = o_utils.deepCloneObj(extrasData);
         let rangeQtypeDefaultVal = "any";
@@ -734,7 +745,7 @@ var o_hash = {
                 }
 
                 if (qtypeSlug in extras) {
-                    while (extras[qtypeSlug] && extras[qtypeSlug] < longestLength) {
+                    while (extras[qtypeSlug] && extras[qtypeSlug].length < longestLength) {
                         extras[qtypeSlug].push(rangeQtypeDefaultVal);
                     }
                 }
@@ -769,7 +780,7 @@ var o_hash = {
                 }
 
                 if (qtypeSlug in extras) {
-                    while (extras[qtypeSlug] && extras[qtypeSlug] < longestLength) {
+                    while (extras[qtypeSlug] && extras[qtypeSlug].length < longestLength) {
                         extras[qtypeSlug].push(strQtypeDefaultVal);
                     }
                 }
