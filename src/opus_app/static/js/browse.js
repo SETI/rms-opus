@@ -274,6 +274,12 @@ var o_browse = {
             start: function(event, ui) {
                 o_browse.hideMenus();
             },
+            stop: function(event, ui) {
+                // The containment takes no account of the footer
+                if (this.id === "op-metadata-detail-view-content") {
+                    o_browse.keepMetadataDetailViewInview();
+                }
+            },
         });
 
         $("#op-metadata-detail-view .modal-content").resizable({
@@ -1434,6 +1440,10 @@ var o_browse = {
         }
     },
 
+    /**
+     * Move the slideshow dialog back inside the window, above the footer.
+     * @returns {void}
+     */
     keepMetadataDetailViewInview: function() {
         let content = $("#op-metadata-detail-view .modal-content");
         let adjust = false;
@@ -1441,7 +1451,9 @@ var o_browse = {
         let top = content.offset().top;
         let left = content.offset().left;
         let bodyWidth = $("body").width();
-        let bodyHeight = $("body").height() + $("body").position.top - $("footer").outerHeight();
+        // The body ends where the footer begins, or at the bottom of the window when
+        // the footer is hidden
+        let bodyHeight = $("body").height() + $("body").position().top;
         let width = content.outerWidth();
         let height = content.outerHeight();
 
@@ -2821,6 +2833,13 @@ var o_browse = {
                  "#cart":   {"icon":cart_icon,   "title":cart_title,   "rangeTitle":cart_rangeTitle}};
     },
 
+    /**
+     * Update an observation's cart icons in the gallery, the table and the slideshow.
+     * @param {string} opusId The observation's OPUS ID.
+     * @param {string} action The cart action just taken: "remove" shows the icons that
+     *     add the observation back; any other value shows those that remove it.
+     * @returns {void}
+     */
     updateCartIcon: function(opusId, action) {
         let buttonInfo = o_browse.cartButtonInfo(action);
         let selector = `.op-thumb-overlay [data-id=${opusId}] [data-icon="cart"]`;
@@ -2832,7 +2851,7 @@ var o_browse = {
         let tab = opus.getViewTab();
         let modalCartSelector = `.op-metadata-detail-view-body .bottom .op-cart-toggle[data-id=${opusId}]`;
         if ($("#op-metadata-detail-view").is(":visible") && $(modalCartSelector).length > 0) {
-            $(modalCartSelector).html(`<i class="${buttonInfo[tab].icon} fa-2x"></i>`);
+            $(modalCartSelector).html(`<i class="${buttonInfo[tab].icon} fa-2x float-start"></i>`);
             $(modalCartSelector).tooltipster("content", `${buttonInfo[tab].title} (or press spacebar)`);
         }
     },
@@ -3033,6 +3052,12 @@ var o_browse = {
         }
     },
 
+    /**
+     * Fill the slideshow's metadata box with an observation's selected fields.
+     * @param {string} opusId The observation's OPUS ID.
+     * @param {string} [view] "browse" or "cart"; the current view if not given.
+     * @returns {void}
+     */
     metadataboxHtml: function(opusId, view) {
         let viewNamespace = opus.getViewNamespace(view);
         opus.metadataDetailOpusId = opusId;
@@ -3041,7 +3066,7 @@ var o_browse = {
         let html = "";
         let selectMetadataTitle = "Add metadata field after the current field";
         let removeTool = `<li class="op-metadata-details-tools me-2">` +
-                         `<a href="#" class="op-metadata-detail-remove op-metadatabox-edit-tooltip" me-2 title="Remove selected metadata field"><i class="far fa-trash-alt"></i></a></li>`;
+                         `<a href="#" class="op-metadata-detail-remove op-metadatabox-edit-tooltip me-2" title="Remove selected metadata field"><i class="far fa-trash-alt"></i></a></li>`;
         let addTool = `<a href="#" class="op-metadata-details-tools op-metadata-detail-add op-metadatabox-edit-tooltip" title="${selectMetadataTitle}" role="button"><i class="fas fa-plus pe-1"> Add field here</i></a>`;
         $.each(opus.colLabels, function(index, columnLabel) {
             if (opusId === "" || viewNamespace.observationData[opusId] === undefined || viewNamespace.observationData[opusId][index] === undefined) {
@@ -3078,6 +3103,12 @@ var o_browse = {
         }
     },
 
+    /**
+     * Show an observation in the slideshow: its image, cart toggle, navigation and metadata.
+     * @param {string} opusId The observation's OPUS ID; nothing is shown if it is empty.
+     * @param {number} obsNum The observation's position in the results.
+     * @returns {void}
+     */
     updateMetadataDetailView: function(opusId, obsNum) {
         if (opusId) {
             let tab = opus.getViewTab();
@@ -3087,7 +3118,7 @@ var o_browse = {
             let buttonInfo = o_browse.cartButtonInfo(action);
 
             // prev/next buttons - put this in op-metadata-detail-view html...
-            let html = `<div class="col"><a href="#" class="op-cart-toggle op-metadatabox-tooltip" data-id="${opusId}" title="${buttonInfo[tab].title} (or press spacebar)"><i class="${buttonInfo[tab].icon} fa-2x float-left"></i></a></div>`;
+            let html = `<div class="col"><a href="#" class="op-cart-toggle op-metadatabox-tooltip" data-id="${opusId}" title="${buttonInfo[tab].title} (or press spacebar)"><i class="${buttonInfo[tab].icon} fa-2x float-start"></i></a></div>`;
             html += `<div class="col text-center op-obs-direction">`;
             let opPrevDisabled = (nextPrevHandles.prev == "" ? "op-button-disabled" : "");
             let opNextDisabled = (nextPrevHandles.next == "" ? "op-button-disabled" : "");
