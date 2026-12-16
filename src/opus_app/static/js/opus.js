@@ -541,12 +541,13 @@ var opus = {
         return true;
     },
 
+    /**
+     * If the "Help" panel is currently open, close it.
+     * @returns {void}
+     */
     hideHelpPanel: function() {
-        /**
-         * If the "Help" panel is currently open, close it.
-         */
         if ($("#op-help-panel").hasClass("active")) {
-            $(".op-cite-opus-btn").removeClass(".op-prevent-pointer-events");
+            $(".op-cite-opus-btn").removeClass("op-prevent-pointer-events");
             $("#op-help-panel").toggle("slide", {direction: "right"});
             $("#op-help-panel").removeClass("active");
             $(".op-overlay").removeClass("active");
@@ -877,7 +878,7 @@ var opus = {
                 case "op-empty-cart-modal":
                     let emptyCartModalMsg = "";
                     if (o_cart.recycledCount !== undefined && o_cart.recycledCount > 0) {
-                        emptyCartModalMsg = "Are you sure you want to remove all observations from the cart" +
+                        emptyCartModalMsg = "Are you sure you want to remove all observations from the cart " +
                                             "and the recycle bin?";
                     } else {
                         emptyCartModalMsg = "Are you sure you want to remove all observations from the cart?";
@@ -1006,11 +1007,12 @@ var opus = {
         $(".op-interpret-image").hide();
     },
 
+    /**
+     * Given the name of a help menu entry, open the help pane and load the help contents.
+     * @param {string} action The help menu entry's name.
+     * @returns {void}
+     */
     displayHelpPane: function(action) {
-        /**
-         * Given the name of a help menu entry, open the help pane and load the
-         * help contents.
-         */
         let baseURL = "/opus/__help/";
         let pdfURL = false;
         let url = "";
@@ -1069,7 +1071,7 @@ var opus = {
         buttons += "</div>";
 
         $("#op-help-panel").addClass("op-no-select");
-        $(".op-cite-opus-btn").addClass(".op-prevent-pointer-events");
+        $(".op-cite-opus-btn").addClass("op-prevent-pointer-events");
         $("#op-help-panel .op-header-text").html(`${header}`);
         $("#op-help-panel .op-card-contents").html("Loading... please wait.");
         $("#op-help-panel .loader").show();

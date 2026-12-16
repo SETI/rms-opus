@@ -31,8 +31,8 @@ const downloadLinksPopoverTemplate = "<div class='popover' role='tooltip'>" +
                                      "<a tabindex='0' role='button' class='op-cite-opus-btn op-no-select'>" +
                                      "How to Cite OPUS" +
                                      "</a>" +
-                                     "<a class='op-clear-history-btn op-download-popover-tooltip btn btn-sm btn-secondary'" +
-                                     "type='button' title='Clear all history' disabled>Clear All</a></div>" +
+                                     "<a class='op-clear-history-btn op-download-popover-tooltip btn btn-sm btn-secondary " +
+                                     "op-a-tag-btn-disabled' type='button' title='Clear all history'>Clear All</a></div>" +
                                      "</div>";
 const downloadLinksPopoverTitle = "Download Archive Links" +
                                   "<a " +
@@ -211,6 +211,12 @@ var o_cart = {
             }
         });
 
+        // "Clear All" can be clicked only when there is history to clear
+        $(".op-download-links-btn").on("inserted.bs.popover", function () {
+            let hasHistory = $("#op-download-links .op-zipped-files > li").length > 1;
+            $(".op-clear-history-btn").toggleClass("op-a-tag-btn-disabled", !hasHistory);
+        });
+
         // Init tooltipster after popover is about to show.
         $(".op-download-links-btn").on("shown.bs.popover", function () {
             $(".op-download-popover-tooltip").tooltipster({
@@ -218,6 +224,15 @@ var o_cart = {
                 theme: opus.tooltipsTheme,
                 delay: opus.tooltipsDelay,
             });
+
+            // Each opening renders a new popover body: limit its height, and give it a new
+            // scrollbar when its history reaches that height
+            $(".popover-body").css("max-height", downloadLinksPBMaxHeight);
+            if (o_cart.downloadLinksScrollbar) {
+                o_cart.downloadLinksScrollbar.destroy();
+                o_cart.downloadLinksScrollbar = null;
+            }
+            o_cart.enablePSinDownloadLinksWindow();
         });
 
         // Toggle popover window when clicking download history button at the footer
@@ -354,12 +369,31 @@ var o_cart = {
         o_cart.adjustProductInfoHeight();
     },
 
+    /**
+     * Report whether the window is no wider than the cart's left-pane threshold.
+     * @param {string} tab The DOM ID of the current view's tab, "#browse" or "#cart".
+     * @returns {boolean} True on the Cart tab in a narrow window.
+     */
     isScreenNarrow: function(tab) {
+        return (tab === "#cart" && $(window).width() <= cartLeftPaneThreshold);
+    },
+
+    /**
+     * Report whether the window is no taller than the cart's left-pane minimum height.
+     * @param {string} tab The DOM ID of the current view's tab, "#browse" or "#cart".
+     * @returns {boolean} True on the Cart tab in a short window.
+     */
+    isScreenShort: function(tab) {
         return (tab === "#cart" && $(window).height() <= cartLeftPaneMinHeight);
     },
 
-    isScreenShort: function(tab) {
-        return (tab === "#cart" && $(window).width() <= cartLeftPaneThreshold);
+    /**
+     * Report whether the download links window can be shown; it is not shown in a short
+     * window on the Cart tab.
+     * @returns {boolean} True unless the Cart tab is showing in a short window.
+     */
+    isDownloadLinksWindowAvailable: function() {
+        return !o_cart.isScreenShort(opus.getViewTab());
     },
 
     // download filters
@@ -372,19 +406,38 @@ var o_cart = {
         return "types="+productTypes.join(',');
     },
 
+    /**
+     * Record whether an archive is being made, and disable the archive buttons while it is.
+     * @param {boolean} inProcess Whether an archive is being made.
+     * @returns {void}
+     */
+    setDownloadInProcess: function(inProcess) {
+        o_cart.downloadInProcess = inProcess;
+        $("#cart .downloadData, #cart .downloadURL").toggleClass("op-button-disabled", inProcess);
+    },
+
+    /**
+     * Ask the server for a zip of the cart's selected products, or of their URLs, and add
+     * its link to the download links history. Does nothing while a zip is being built.
+     * @param {string} type "create_zip_url_file" for a zip of URLs; any other value for a
+     *     zip of the products.
+     * @param {string} errorMsg The message shown if the request fails.
+     * @returns {boolean|void} False if a zip is already being built.
+     */
     downloadZip: function(type, errorMsg) {
         if (o_cart.downloadInProcess) {
             return false;
         }
 
-        opus.downloadInProcess = true;
+        o_cart.setDownloadInProcess(true);
 
         // Open the download links popover so the user can see the spinner
-        //$(".op-download-links-btn").show();
-        if (!$(".op-links-popover").hasClass("show")) {
-            $(".op-download-links-btn").popover("show");
+        if (o_cart.isDownloadLinksWindowAvailable()) {
+            if (!$(".op-links-popover").hasClass("show")) {
+                $(".op-download-links-btn").popover("show");
+            }
+            $(".op-download-links-btn").popover("update");
         }
-        $(".op-download-links-btn").popover("update");
         $(".op-download-links-contents .spinner").show();
 
         let add_to_url = o_cart.getDownloadFiltersChecked();
@@ -399,7 +452,10 @@ var o_cart = {
         $.ajax({
             url: url,
             dataType: "json",
+            // The flag is cleared first in both callbacks: the document's ajaxError
+            // handler runs before a complete callback would, and can throw
             success: function(data) {
+                o_cart.setDownloadInProcess(false);
                 if (data.error !== undefined) {
                     // hide the spinner and display error message in an open modal
                     $(".op-download-links-contents .spinner").hide();
@@ -422,21 +478,20 @@ var o_cart = {
                     let latestLink = $(`<li><a href = "${filename}" download>${filename}</a></li>`);
                     $(".op-download-links-contents ul.op-zipped-files li:nth-child(1)").after(latestLink);
                     $(".op-clear-history-btn").removeClass("op-a-tag-btn-disabled");
-                    $(".op-download-links-btn").removeClass("op-a-tag-btn-disabled");
+                    if (o_cart.isDownloadLinksWindowAvailable()) {
+                        $(".op-download-links-btn").removeClass("op-a-tag-btn-disabled");
+                    }
                     o_cart.enablePSinDownloadLinksWindow();
                     $(".op-download-links-btn").popover("update");
                 }
             },
             error: function(e) {
+                o_cart.setDownloadInProcess(false);
                 // hide the spinner and display error message in an open modal
                 $(".op-download-links-contents .spinner").hide();
-                //$(".op-download-links-btn").popover("update");
                 $("#op-download-links-error-msg-modal .modal-body").text(errorMsg);
                 $("#op-download-links-error-msg-modal").modal("show");
             },
-            complete: function() {
-                o_cart.downloadInProcess = false;
-            }
         });
     },
 
@@ -455,10 +510,11 @@ var o_cart = {
         }
     },
 
+    /**
+     * Clear the download links history in the popover window.
+     * @returns {void}
+     */
     clearDownloadLinksHistory: function() {
-        /**
-         * Clear the download links history in the popover window
-         */
         $(".op-zipped-files li:not(:first-child)").remove();
         $(".op-download-links-btn").popover("update");
         $(".op-clear-history-btn").addClass("op-a-tag-btn-disabled");
@@ -610,9 +666,8 @@ var o_cart = {
                 // to either original left pane or slide panel
                 o_cart.displayCartLeftPane();
 
-                if (o_cart.downloadInProcess) {
-                    $(".spinner", "#op-cart-summary").fadeIn();
-                }
+                // The archive buttons just rendered are disabled while an archive is being made
+                o_cart.setDownloadInProcess(o_cart.downloadInProcess);
 
                 let startObsLabel = o_browse.getStartObsLabel();
                 let startObs = Math.max(opus.prefs[startObsLabel], 1);
