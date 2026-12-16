@@ -19,7 +19,10 @@ dependencies = [
   "pyparsing",
   "pytz",
   "pyyaml>=6.0.1",
-  "qrcode",
+  # qrcode 8.3 chooses a QR code's mask pattern by the full ISO 18004 evaluation,
+  # so the same URL can render as a different image than under earlier versions.
+  # The recorded citing page (api_help_citing_qr.html) holds 8.3's images.
+  "qrcode>=8.3",
   "regex",
   "requests",
   # rms-julian 3.0.1 built its date grammar with pyparsing's deprecated camelCase
@@ -30,7 +33,12 @@ dependencies = [
   "rms-julian>=3.0.2",
   "rms-pdsfile>=1.0.0",
   "rms-pdslogger",
-  "rms-pdstable",
+  # rms-pdstable 1.3 locates a PDS4 table by the table's own offset element and
+  # rejects a label in which it is empty, as it is in the index label of
+  # cassini_uvis_solarocc_beckerjarmak2023 in the holdings; 1.2 took the table's
+  # start from the Header's object_length. Registering that bundle reads the label,
+  # so under 1.3 the import stops there.
+  "rms-pdstable<1.3",
   "rms-translator",
 ]
 license = {text = "Apache-2.0"}
