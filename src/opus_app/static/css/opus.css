@@ -2635,6 +2635,12 @@ input[type="text"].search_input_original {
     border: 1px solid #D5D5D5;
 }
 
+/* A focused text input shows a dark border; the validation states below still
+   color the border of a focused input */
+input[type="text"]:focus {
+    border-color: currentColor;
+}
+
 input[type="text"].search_input_valid {
     border: 1px solid #9EEEBB;
 }

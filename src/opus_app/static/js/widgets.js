@@ -1498,20 +1498,30 @@ var o_widgets = {
         }
     },
 
+    /**
+     * Remove the autocomplete, and the key and focus handlers bound with it, from a
+     * widget's string inputs.
+     * @param {string} slug The widget's slug.
+     * @returns {void}
+     */
     destroyAutocomplete: function(slug) {
         if ($(`#widget__${slug} input.STRING`).autocomplete().length !== 0) {
             $(`#widget__${slug} input.STRING`).autocomplete("destroy");
         }
+        $(`#widget__${slug} input.STRING`).off(".opAutocomplete");
     },
 
+    /**
+     * Initialize autocomplete, and its key and focus handlers, on one string input.
+     * @param {string} slug The widget's slug.
+     * @param {string} slugWithCounter The input's name: the slug with its input-set counter.
+     * @returns {void}
+     */
     initAutocomplete: function(slug, slugWithCounter) {
-        /**
-         * If we have a string input widget open, initialize autocomplete
-         * for string input
-         */
-
         let displayDropDownList = true;
 
+        // Handlers from an earlier initialization would each fire again
+        $(`#widget__${slug} input[name="${slugWithCounter}"].STRING`).off(".opAutocomplete");
         let stringInputDropDown = $(`#widget__${slug} input[name="${slugWithCounter}"].STRING`).autocomplete({
             minLength: 1,
             source: function(request, response) {
@@ -1584,7 +1594,7 @@ var o_widgets = {
                 return false;
             }
         })
-        .keyup(function(e) {
+        .on("keyup.opAutocomplete", function(e) {
             /*
             When "enter" key is pressed:
             (1) autocomplete dropdown list is closed
@@ -1602,7 +1612,7 @@ var o_widgets = {
                 displayDropDownList = true;
             }
         })
-        .focusout(function(e) {
+        .on("focusout.opAutocomplete", function(e) {
             slugWithCounter = $(e.target).attr("name");
             let currentStringInputValue = $(`input[name="${slugWithCounter}"]`).val().trim();
             if (currentStringInputValue === "") {

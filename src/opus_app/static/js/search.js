@@ -60,6 +60,10 @@ var o_search = {
     // ranges names. We use slug with uniqueid as the key.
     performInputValidation: {},
 
+    /**
+     * Bind the Search tab's event handlers. Called once at startup.
+     * @returns {void}
+     */
     addSearchBehaviors: function() {
         // Manually focus in the input field if it's not focused after the 1st click.
         // This is to fix the issue that the input field will not be focused after
@@ -78,10 +82,17 @@ var o_search = {
             let uniqueid = $(this).attr("data-uniqueid");
             let slugWithId = `${slug}_${uniqueid}`;
 
-            o_search.performInputValidation[slugWithId] = (o_search.performInputValidation[slugWithId] ||
-                                                           true);
+            if (o_search.performInputValidation[slugWithId] === undefined) {
+                o_search.performInputValidation[slugWithId] = true;
+            }
             if (o_search.slugInputValidValueFromLastSearch[slugWithId] ||
                 currentValue === "" || !o_search.performInputValidation[slugWithId] || !$(this).hasClass("search_input_invalid_no_focus")) {
+                // An invalid value that matches range names shows no invalid style while the
+                // input has focus; focusout restores the invalid marker if the value is unchanged
+                if (!o_search.slugInputValidValueFromLastSearch[slugWithId] && currentValue !== "" &&
+                    $(this).hasClass("search_input_invalid_no_focus")) {
+                    $(this).data("invalidValueHiddenOnFocus", currentValue);
+                }
                 $(this).addClass("search_input_original");
             } else {
                 $(this).addClass("search_input_invalid");
@@ -131,9 +142,16 @@ var o_search = {
         */
         $("#search").on("focusout", "input.RANGE, input.STRING", function(e) {
             $(this).removeClass("input_currently_focused");
+            let invalidValueHiddenOnFocus = $(this).data("invalidValueHiddenOnFocus");
+            $(this).removeData("invalidValueHiddenOnFocus");
             if ($(this).hasClass("search_input_invalid")) {
                 $(this).addClass("search_input_invalid_no_focus");
                 $(this).removeClass("search_input_invalid");
+            } else if (invalidValueHiddenOnFocus !== undefined &&
+                       $(this).val().trim() === invalidValueHiddenOnFocus &&
+                       !$(this).hasClass("search_input_valid")) {
+                $(this).removeClass("search_input_original");
+                $(this).addClass("search_input_invalid_no_focus");
             } else {
                 $(this).removeClass("search_input_valid");
                 $(this).removeClass("search_input_invalid");
