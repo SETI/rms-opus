@@ -11,8 +11,13 @@
 var o_detail = {
 /* jshint varstmt: true */
 
-    activateDetailTab: function(opusId) {
-
+    /**
+     * Add the Detail tab's handlers. They are delegated from #detail, which
+     * outlives every observation shown in it, so they are bound once at
+     * startup and read the observation from the clicked link's data-id.
+     * @returns {void}
+     */
+    addDetailBehaviors: function() {
         // Get the x & y coordinate of the current cursor when moving mouse in detail preview
         // image. Reposition the tooltip based on the cursor location.
         $("#detail").on("mousemove", ".op-detail-prev-img-tooltip" , function(e) {
@@ -21,7 +26,7 @@ var o_detail = {
 
         $("#detail").on("click", ".op-download-csv", function() {
             let colStr = opus.prefs.cols.join(',');
-            $(this).attr("href", `/opus/__api/metadata/${opusId}.csv?cols=${colStr}`);
+            $(this).attr("href", `/opus/__api/metadata/${$(this).data("id")}.csv?cols=${colStr}`);
         });
 
         $("#detail").on("click", "a[data-action]", function() {
@@ -37,12 +42,13 @@ var o_detail = {
                         o_cart.editAndHighlightObs([], opusId, action);
                     }
                     break;
+                // Once the link names the archive, the click goes on to follow it.
                 case "downloadData":
                     $(this).attr("href", `/opus/__api/download/${opusId}.zip?cols=${opus.prefs.cols.join()}`);
-                    break;
+                    return true;
                 case "downloadURL":
                     $(this).attr("href", `/opus/__api/download/${opusId}.zip?urlonly=1&cols=${opus.prefs.cols.join()}`);
-                    break;
+                    return true;
                 case "share":
                     if (opusId) {
                         let urlToShare = $(this).attr("href");
@@ -54,7 +60,14 @@ var o_detail = {
             }
             return false;
         });
+    },
 
+    /**
+     * Show an observation in the Detail tab, or a prompt to choose one.
+     * @param {string} opusId The observation's OPUS ID, or "" for none.
+     * @returns {void}
+     */
+    activateDetailTab: function(opusId) {
         opus.prefs.detail = opusId;
         let detailSelector = "#detail .panel";
 
