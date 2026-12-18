@@ -250,7 +250,8 @@ def load_server_config(
 
     Raises:
         ServerError: If the socket path would be too long for mysqld, a path names an
-            environment variable that is not set, or the budget given is not positive.
+            environment variable that is not set, or the budget given is not a positive
+            finite number.
     """
     with path.open('rb') as stream:
         raw = tomllib.load(stream)
@@ -258,7 +259,7 @@ def load_server_config(
     library_dir = mysql['library_dir']
     budget_gb = float(mysql['memory_budget_gb'])
     if memory_budget_gb is not None:
-        if memory_budget_gb <= 0:
+        if not math.isfinite(memory_budget_gb) or memory_budget_gb <= 0:
             raise ServerError(f'the memory budget must be positive, not {memory_budget_gb} GiB')
         budget_gb = memory_budget_gb
     config = MysqlConfig(
@@ -382,13 +383,15 @@ class MysqlServer:
         them run together. A generation switch holds it exclusive, since the switch empties
         the search tables and flushes the cache that a web run measures, and so does a
         ``brand_probe`` session on MySQL, since it restarts the server and times
-        statements that anything else running would compete with. The lock is taken
-        without waiting, so two commands never wait on each other, and the operating
-        system releases it when its holder exits.
+        statements that anything else running would compete with, and so does a
+        ``brand_copy`` ``load-mysql``, ``drop-reload`` or ``verify``, since each changes
+        or reads the copies a probe session runs on. The lock is taken without waiting,
+        so two commands never wait on each other, and the operating system releases it
+        when its holder exits.
 
         Parameters:
-            exclusive: Whether to hold it exclusive, as a switch or a probe session does,
-                rather than shared.
+            exclusive: Whether to hold it exclusive, as a switch, a probe session or a
+                copy's load, drop or verification does, rather than shared.
 
         Yields:
             Nothing; the lock is held until the block exits.
@@ -404,9 +407,10 @@ class MysqlServer:
                 fcntl.flock(stream, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
             except BlockingIOError:
                 holder = (
-                    'a bench_web command, a generation switch or a brand_probe session'
+                    'a brand_copy command, a bench_web command, a generation switch or a '
+                    'brand_probe session'
                     if exclusive
-                    else 'a generation switch or a brand_probe session'
+                    else 'a brand_copy command, a generation switch or a brand_probe session'
                 )
                 raise ServerError(f'{holder} holds {path}') from None
             try:

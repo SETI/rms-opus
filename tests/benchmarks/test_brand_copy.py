@@ -156,9 +156,8 @@ def test_a_float_is_written_so_its_32_bits_come_back() -> None:
 
 
 def test_a_double_is_written_in_its_shortest_exact_form() -> None:
-    """The text parses back to the same 64 bits."""
-    value = 0.1 + 0.2
-    assert float(value_writer(_column('d', 'double'), 't')(value)) == value
+    """The text is the shortest that parses back to the same 64 bits."""
+    assert value_writer(_column('d', 'double'), 't')(0.1 + 0.2) == '0.30000000000000004'
 
 
 def test_the_largest_unsigned_bigint_is_written_whole() -> None:
@@ -638,13 +637,13 @@ def test_a_long_name_is_cut_and_kept_unique() -> None:
             'select "s"."t"."a`b" AS "a`b", "s"."t"."c" AS "c" from "s"."t"',
         ),
         ('select `t`.`a` AS `a` from `s`.`t`', 'select "t"."a" AS "a" from "s"."t"'),
-        ('SELECT `a` AS `a` FROM `t`', 'select "a" AS "a" from "t"'),
+        ('SELECT `a` AS `a` FROM `t`', 'select "a" AS "a" from "s"."t"'),
     ],
     ids=['schema-qualified', 'table-qualified', 'bare'],
 )
 def test_a_view_of_plain_columns_is_requoted(select: str, expected: str) -> None:
-    """Backquotes become double quotes, a doubled backquote a single one."""
-    assert view_select(View('v', (), select, True, '', ())) == expected
+    """Backquotes become double quotes, a doubled backquote one; the table is the schema's."""
+    assert view_select(View('v', (), select, True, '', ()), 's') == expected
 
 
 @pytest.mark.parametrize(
@@ -657,13 +656,23 @@ def test_a_view_of_plain_columns_is_requoted(select: str, expected: str) -> None
         ('select `t`.`a` AS `a` from `t` where `t`.`a` = 1', 'where after the table'),
         ('select upper(`t`.`a`) AS `a` from `t`', 'a name expected'),
         ('select `t`.`a` from `t`', 'AS expected'),
+        ('select `o`.`t`.`a` AS `a` from `o`.`t`', 'o.t is not a table of schema s'),
     ],
-    ids=['renamed', 'literal', 'other-table', 'join', 'where', 'expression', 'no-alias'],
+    ids=[
+        'renamed',
+        'literal',
+        'other-table',
+        'join',
+        'where',
+        'expression',
+        'no-alias',
+        'other-schema',
+    ],
 )
 def test_a_view_of_anything_else_is_refused(select: str, found: str) -> None:
     """Only plain columns of one table under their own names mean the same on both."""
     with pytest.raises(CopyError, match=f'view v: its SELECT is not plain columns.*\\({found}\\)'):
-        view_select(View('v', (), select, True, '', ()))
+        view_select(View('v', (), select, True, '', ()), 's')
 
 
 def test_an_identity_restarts_past_its_counter_and_its_ids() -> None:

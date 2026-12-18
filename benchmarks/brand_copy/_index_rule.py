@@ -4,11 +4,16 @@ The import sizes each index build's ``innodb_ddl_buffer_size`` from an estimate 
 sort (``rows x (key bytes + primary key bytes + 10) x 1.3``), raised to the server's
 setting and held to its connection's share of a quarter of the buffer pool, divided
 among the indexes built at once up to ``innodb_ddl_threads``; the thread count is left
-at the server's. The copy builds one index per statement on one connection, and applies
-that rule with the import's own constants. PostgreSQL's build of the same index is given
-the same bytes as ``maintenance_work_mem`` and the same number of processes sorting:
-``max_parallel_maintenance_workers`` is the thread count less one, because the leader
-process of a parallel build sorts as well.
+at the server's. Both loads apply that rule with the import's own constants, on one
+connection. The MySQL reload builds a table's secondary and unique keys in one
+statement, as the import does, sized for its largest key over the indexes it builds
+(`benchmarks.brand_copy._mysql_load.KeysStatement`). PostgreSQL builds each index in a
+statement of its own, given as ``maintenance_work_mem`` the bytes the rule gives that
+one key built alone, rounded up to a kilobyte and no fewer than PostgreSQL accepts, and
+the same number of processes sorting: ``max_parallel_maintenance_workers`` is the thread
+count less one, because the leader process of a parallel build sorts as well. The two
+budgets therefore differ where a MySQL statement builds more than one key; each load
+records what it gave every build.
 """
 
 from __future__ import annotations

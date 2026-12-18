@@ -258,6 +258,17 @@ def test_import_runs_share_a_file_with_web_runs_of_any_measurement(
     assert json.loads(path.read_text())['environment']['web_measurement'] == _SCOPED
 
 
+def test_a_web_measurement_is_refused_beside_web_runs_that_recorded_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The earlier web runs' schema, scope and copy are unknown, so they are not these."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-18', 'PR-PG', 'before', 'test', 'mysql', 'a')
+    results.append_runs(label, {'git_sha': 'abc'}, [_run('import'), _run()])
+    with pytest.raises(ResultError, match='web_measurement was None and is now'):
+        results.append_runs(label, {'git_sha': 'abc', 'web_measurement': _SCOPED}, [_run()])
+
+
 def test_web_runs_that_planted_another_number_of_rows_are_refused_within_a_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

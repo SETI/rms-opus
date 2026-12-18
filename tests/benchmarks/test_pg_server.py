@@ -59,7 +59,7 @@ def test_the_template_renders_the_baseline(tmp_path: Path) -> None:
     """Every setting the baseline names, and no other, reaches the server's file."""
     assert _rendered(tmp_path) == {
         'listen_addresses': "''",
-        'unix_socket_directories': f"'{tmp_path / 'root'}'",
+        'unix_socket_directories': f'\'"{tmp_path / "root"}"\'',
         'unix_socket_permissions': '0700',
         'shared_buffers': '6291456kB',
         'effective_cache_size': '25165824kB',
@@ -99,7 +99,18 @@ def test_a_quote_in_the_socket_directory_is_doubled(tmp_path: Path) -> None:
         basedir=tmp_path, data_root=tmp_path / "o'brien", memory_budget_bytes=GIB
     )
     text = config.render_conf(pg_server.PG_CONF_TEMPLATE.read_text())
-    assert _settings(text)['unix_socket_directories'] == f"'{tmp_path}/o''brien'"
+    assert _settings(text)['unix_socket_directories'] == f"'\"{tmp_path}/o''brien\"'"
+
+
+def test_a_comma_backslash_or_double_quote_in_the_socket_directory_stays_one_directory(
+    tmp_path: Path,
+) -> None:
+    """The path is one quoted list element, and the configuration string escapes its backslash."""
+    config = PostgresConfig(
+        basedir=tmp_path, data_root=tmp_path / 'pg,co\\py"x', memory_budget_bytes=GIB
+    )
+    text = config.render_conf(pg_server.PG_CONF_TEMPLATE.read_text())
+    assert _settings(text)['unix_socket_directories'] == (f'\'"{tmp_path}/pg,co\\\\py""x"\'')
 
 
 def test_only_the_account_running_the_harness_may_connect(tmp_path: Path) -> None:

@@ -44,6 +44,9 @@ BRANDS = (MYSQL, POSTGRESQL)
 #: The schema the builds write into, on either brand, unless a session names another.
 DEFAULT_SCRATCH_SCHEMA = 'bench_probe_scratch'
 
+#: The PostgreSQL setting a statement's execution-time limit is set with.
+TIMEOUT_SETTING = 'statement_timeout'
+
 #: A setting a planner variant may name: a lower-case identifier.
 _SETTING_NAME = re.compile(r'^[a-z_][a-z0-9_]*$')
 
@@ -131,8 +134,8 @@ POSTGRESQL_DIALECT = Dialect(
     # INCLUDING ALL copies defaults, constraints and indexes but no foreign key, as
     # MySQL's CREATE TABLE ... LIKE does.
     like_table=lambda scratch, source: f'CREATE TABLE {scratch} (LIKE {source} INCLUDING ALL)',
-    set_timeout=lambda milliseconds: (f'SET statement_timeout TO {int(milliseconds)}',),
-    reset_timeout=('RESET statement_timeout',),
+    set_timeout=lambda milliseconds: (f'SET {TIMEOUT_SETTING} TO {int(milliseconds)}',),
+    reset_timeout=(f'RESET {TIMEOUT_SETTING}',),
     setting=_pg_setting,
 )
 

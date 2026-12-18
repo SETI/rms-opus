@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -47,6 +48,12 @@ _SESSION_SCOPE = frozenset({'SESSION', 'LOCAL'})
 
 #: The words after ``SET`` that would change the server rather than the session.
 _SERVER_SCOPE = frozenset({'GLOBAL', 'PERSIST', 'PERSIST_ONLY'})
+
+#: The settings a MySQL connection's set-up may change, as `setting_name` names them: those
+#: OPUS's captured requests set (the character set, autocommit, the transaction's
+#: isolation and the lock wait timeout around a search build). A capture that sets any
+#: other is refused, so no account, password or other server-side state is ever sent.
+SETUP_SETTINGS = frozenset({'names', 'autocommit', 'transaction', 'innodb_lock_wait_timeout'})
 
 
 @dataclass(frozen=True)
@@ -266,6 +273,26 @@ def select_blocks(blocks: Sequence[ProbeBlock], tags: Sequence[str]) -> list[Pro
     return [block for block in blocks if block.tag in wanted]
 
 
+def names_schema(text: str, schema: str) -> bool:
+    """Say whether a MySQL statement qualifies a name with a schema.
+
+    Parameters:
+        text: The statement; it must lex (`benchmarks.pg_dialect.tokenize`).
+        schema: The schema's name, matched exactly.
+
+    Returns:
+        Whether a name or backquoted name spelling the schema is followed by a ``.``.
+    """
+    tokens = _significant(tokenize(text))
+    return any(
+        token.kind in {TokenKind.WORD, TokenKind.IDENTIFIER}
+        and token.value == schema
+        and following.kind is TokenKind.PUNCTUATION
+        and following.text == '.'
+        for token, following in itertools.pairwise(tokens)
+    )
+
+
 def setting_name(text: str) -> str | None:
     """Name the session setting a MySQL ``SET`` statement changes.
 
@@ -311,7 +338,9 @@ def mysql_session_setup(blocks: Sequence[query_capture.Block]) -> tuple[str, ...
     The capture's ``SET`` statements change settings for the request that issued them
     and set some back afterwards (``autocommit``, the lock wait timeout around a search
     build). The state they leave a connection in is, for each setting they change, the
-    last statement that sets it.
+    last statement that sets it. Only the settings of `SETUP_SETTINGS` are taken, each
+    set to a value that reads no variable, so that the last statement of each sets the
+    same state whatever order they are sent in.
 
     Parameters:
         blocks: The capture's blocks.
@@ -321,7 +350,8 @@ def mysql_session_setup(blocks: Sequence[query_capture.Block]) -> tuple[str, ...
         the order the settings first appear.
 
     Raises:
-        ValueError: As `setting_name` raises.
+        ValueError: As `setting_name` raises; or naming the statement, if it sets a
+            setting outside `SETUP_SETTINGS` or reads a variable.
     """
     last: dict[str, str] = {}
     for block in blocks:
@@ -329,6 +359,18 @@ def mysql_session_setup(blocks: Sequence[query_capture.Block]) -> tuple[str, ...
             if query_capture.classify(statement.text) != 'execute':
                 continue
             name = setting_name(statement.text)
-            if name is not None:
-                last[name] = statement.text
+            if name is None:
+                continue
+            if name not in SETUP_SETTINGS:
+                raise ValueError(
+                    f'{statement.text!r} sets {name}, which a probe connection is not set up '
+                    f'with (only {", ".join(sorted(SETUP_SETTINGS))})'
+                )
+            values = _significant(tokenize(statement.text))[2:]
+            if any(token.kind is TokenKind.VARIABLE for token in values):
+                raise ValueError(
+                    f'{statement.text!r} reads a variable, so its value depends on the '
+                    'statements before it, which the set-up does not replay'
+                )
+            last[name] = statement.text
     return tuple(last.values())

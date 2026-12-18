@@ -56,6 +56,10 @@ _KIND_OF_TYPE: dict[str, str] = {
 #: values runs it first, so that a ``timestamp`` is UTC too.
 UTC_SESSION = "SET SESSION time_zone = '+00:00'"
 
+#: What a table, view or key name may not hold: the load's timings and sizes are recorded
+#: under metric names that join those names with it (`benchmarks.brand_copy._timings`).
+NAME_SEPARATOR = '.'
+
 #: An ``enum`` member in ``COLUMN_TYPE``: single-quoted, a quote inside doubled.
 _ENUM_MEMBER = re.compile(r"'((?:[^']|'')*)'")
 
@@ -311,9 +315,15 @@ class SchemaDefinition:
             The definition.
 
         Raises:
-            CopyError: If the layout version is not the one this module writes.
+            CopyError: If the text is not a JSON object, or the layout version is not the
+                one this module writes.
         """
-        content = json.loads(text)
+        try:
+            content = json.loads(text)
+        except json.JSONDecodeError as error:
+            raise CopyError(f'the definition is not JSON: {error}') from error
+        if not isinstance(content, dict):
+            raise CopyError(f'the definition is a JSON {type(content).__name__}, not an object')
         if content.get('format') != DEFINITION_FORMAT:
             raise CopyError(
                 f'definition format {content.get("format")!r} is not {DEFINITION_FORMAT}'
@@ -337,8 +347,14 @@ class SchemaDefinition:
 
         Returns:
             The definition.
+
+        Raises:
+            CopyError: If the directory has no definition file, or as `from_json` raises.
         """
-        return cls.from_json((directory / DEFINITION_FILE).read_text(encoding='utf-8'))
+        path = directory / DEFINITION_FILE
+        if not path.is_file():
+            raise CopyError(f'{path} does not exist: {directory} holds no dump')
+        return cls.from_json(path.read_text(encoding='utf-8'))
 
 
 def views_in_order(views: tuple[View, ...]) -> list[View]:
@@ -496,7 +512,9 @@ def _read_keys(connection: Any, schema: str, table: str) -> tuple[tuple[str, ...
     """Read a table's primary key columns and its other keys.
 
     Raises:
-        CopyError: For a key on an expression, or of a kind other than a B-tree.
+        CopyError: For a key on an expression, or of a kind other than a B-tree, or a
+            primary key with a descending part, since the copy's primary key keeps only
+            its columns and PostgreSQL's would ascend.
     """
     rows = query(
         connection,
@@ -523,7 +541,10 @@ def _read_keys(connection: Any, schema: str, table: str) -> tuple[tuple[str, ...
             )
         )
         unique[key] = int(non_unique) == 0
-    primary = tuple(part.column for part in parts.pop('PRIMARY', []))
+    primary_parts = parts.pop('PRIMARY', [])
+    if any(part.descending for part in primary_parts):
+        raise CopyError(f'{table}: its primary key has a descending part, which no rule copies')
+    primary = tuple(part.column for part in primary_parts)
     keys = tuple(Key(name, unique[name], tuple(parts[name])) for name in sorted(parts))
     return primary, keys
 
@@ -708,7 +729,8 @@ def read_definition(connection: Any, schema: str) -> SchemaDefinition:
         The definition, with no rows counted.
 
     Raises:
-        CopyError: If the schema does not exist or holds something no rule copies.
+        CopyError: If the schema does not exist or holds something no rule copies, such
+            as a table, view or key whose name holds `NAME_SEPARATOR`.
     """
     query(connection, 'SET SESSION information_schema_stats_expiry = 0')
     found = query(
@@ -728,7 +750,7 @@ def read_definition(connection: Any, schema: str) -> SchemaDefinition:
             [schema],
         )
     ]
-    return SchemaDefinition(
+    definition = SchemaDefinition(
         schema=schema,
         charset=_text(found[0][0]),
         collation=_text(found[0][1]),
@@ -737,3 +759,17 @@ def read_definition(connection: Any, schema: str) -> SchemaDefinition:
         views=_read_views(connection, schema),
         index_build=read_index_build(connection),
     )
+    named: list[Table | View] = [*definition.tables, *definition.views]
+    dotted = [f'{found.name!r}' for found in named if NAME_SEPARATOR in found.name]
+    dotted += [
+        f'key {key.name!r} of {table.name!r}'
+        for table in definition.tables
+        for key in table.keys
+        if NAME_SEPARATOR in key.name
+    ]
+    if len(dotted) > 0:
+        raise CopyError(
+            f'these names hold {NAME_SEPARATOR!r}, which the timings and sizes of a load '
+            f'join names with, so that two of them could not be told apart: {", ".join(dotted)}'
+        )
+    return definition

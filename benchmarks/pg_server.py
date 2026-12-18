@@ -12,7 +12,11 @@ same figure. MySQL reads its files with ``O_DIRECT``, so its buffer pool is all 
 it has; PostgreSQL reads through the operating system's page cache as well. The
 postmaster therefore always runs inside a systemd user scope whose ``MemoryMax`` is the
 budget (and ``MemorySwapMax`` zero; `benchmarks.memory_scope`), so its shared buffers
-and the page cache its processes fill are held to the budget together.
+and the page cache its processes fill are held to the budget together. A page that was
+already cached when the scope started stays charged to the cgroup that first read it,
+and the server reads it without the scope being charged, so only a start after the data
+directory was evicted (a cold start, below) holds all of the server's cache to the
+budget.
 `PostgresServer.start` reads the running server's cgroup back and fails, stopping the
 server, when the limit is not in force.
 
@@ -159,13 +163,30 @@ def _megabytes(value: int) -> str:
 def _quote_conf_string(value: str) -> str:
     """Escape a value for a single-quoted ``postgresql.conf`` string.
 
+    The configuration parser reads a backslash in such a string as the start of an
+    escape, so a backslash is doubled as well.
+
     Parameters:
         value: The text.
 
     Returns:
-        The text with each single quote doubled.
+        The text with each backslash and each single quote doubled.
     """
-    return value.replace("'", "''")
+    return value.replace('\\', '\\\\').replace("'", "''")
+
+
+def _quote_list_element(value: str) -> str:
+    """Quote a value as one element of a comma-separated list setting.
+
+    Without quotes PostgreSQL would split a path holding a comma into two elements.
+
+    Parameters:
+        value: The text, such as a directory.
+
+    Returns:
+        The text in double quotes, each double quote in it doubled.
+    """
+    return '"' + value.replace('"', '""') + '"'
 
 
 @dataclass(frozen=True)
@@ -240,7 +261,7 @@ class PostgresConfig:
             The configuration file.
         """
         return template.format(
-            socket_dir=_quote_conf_string(str(self.socket_dir)),
+            socket_dir=_quote_conf_string(_quote_list_element(str(self.socket_dir))),
             shared_buffers=_kilobytes(shared_buffers_size(self.memory_budget_bytes)),
             effective_cache_size=_kilobytes(self.memory_budget_bytes // KIB * KIB),
             max_wal_size=_megabytes(redo_log_capacity(self.memory_budget_bytes)),
@@ -488,7 +509,9 @@ class PostgresServer:
         The postmaster is started by ``systemd-run --user --scope`` with ``MemoryMax`` set
         to the budget and ``MemorySwapMax`` to zero
         (`benchmarks.memory_scope.scope_command`), so it and every process it starts are
-        held to the budget, page cache included. A scope of the same name that systemd
+        held to the budget, with the page cache they read into; a page that was cached
+        before the scope started is not charged to it (`cold_restart` evicts the data
+        directory first). A scope of the same name that systemd
         has not yet collected is waited for first.
 
         Returns:

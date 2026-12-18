@@ -26,6 +26,7 @@ from benchmarks.brand_probe import _cli as probe_cli
 from benchmarks.brand_probe._catalog import ProbeBlock, probe_blocks, select_blocks, setting_name
 from benchmarks.brand_probe._cli import cold_start_limit
 from benchmarks.brand_probe._script import (
+    DEFAULT_SCRATCH_SCHEMA,
     MYSQL_DIALECT,
     POSTGRESQL_DIALECT,
     Dialect,
@@ -33,6 +34,7 @@ from benchmarks.brand_probe._script import (
     describe_session,
     scratch_schema_statements,
 )
+from benchmarks.brand_probe._session import ProbeError
 from benchmarks.brand_probe._targets import MysqlTarget, PostgresTarget
 from benchmarks.pg_dialect import session_settings
 from tests.benchmarks.conftest import (
@@ -391,8 +393,10 @@ def test_the_repository_s_cold_start_limits_name_each_brand_s_figure() -> None:
         ('[cold_start.mysql]\npages = -1\n', 'cold_start.mysql.pages is -1'),
         ('[cold_start.mysql]\npages = 1.5\n', 'cold_start.mysql.pages is 1.5'),
         ('[cold_start.mysql]\npages = true\n', 'cold_start.mysql.pages is True'),
+        ('cold_start = 1\n', 'cold_start must be a table'),
+        ('cold_start = {mysql = 1}\n', '[cold_start.mysql] is not a table of a brand'),
     ],
-    ids=['brand', 'negative', 'fraction', 'boolean'],
+    ids=['brand', 'negative', 'fraction', 'boolean', 'not-a-table', 'brand-not-a-table'],
 )
 def test_a_malformed_cold_start_limit_is_refused(tmp_path: Path, text: str, message: str) -> None:
     """A limit no start could be checked against is refused before anything runs."""
@@ -426,8 +430,24 @@ def test_a_brand_without_a_limit_runs_no_cold_pass() -> None:
             'passes',
         ),
         ('[[variants]]\nname = "v"\nbrand = "postgresql"\npasses = ["warm"]\n', 'no settings'),
+        (
+            '[[variants]]\nname = "v"\nbrand = "postgresql"\npasses = ["warm"]\n'
+            'settings = {statement_timeout = "0"}\n',
+            'sets statement_timeout, which the probe sets and lifts',
+        ),
+        ('variants = 1\n', 'variants must be an array of tables'),
+        ('variants = [1]\n', 'variants must be an array of tables'),
     ],
-    ids=['unnamed', 'named-baseline', 'brand', 'pass', 'no-settings'],
+    ids=[
+        'unnamed',
+        'named-baseline',
+        'brand',
+        'pass',
+        'no-settings',
+        'timeout',
+        'not-an-array',
+        'not-tables',
+    ],
 )
 def test_a_malformed_variant_is_refused(tmp_path: Path, text: str, message: str) -> None:
     """A variant the session could not run is refused before anything runs."""
@@ -498,7 +518,7 @@ def test_mysql_is_timed_on_the_reload_unless_the_source_is_asked_for(
     schema: str,
 ) -> None:
     """The reload went through the same bulk load as PostgreSQL's copy; the source is the control."""
-    main(_show(capture_files, '--brand', 'mysql', *mysql_copy))
+    assert main(_show(capture_files, '--brand', 'mysql', *mysql_copy)) == 0
     assert f'LIKE `{schema}`.`search_results`' in capsys.readouterr().out
 
 
@@ -603,6 +623,12 @@ def _postgres_target(datadir: str = '/pg/data', running: bool = True) -> Postgre
     return PostgresTarget(server, SimpleNamespace(), 'opus_probe')  # type: ignore[arg-type]
 
 
+@pytest.fixture(autouse=True)
+def _no_saved_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold no web run's saved rows, unless a test says otherwise."""
+    monkeypatch.setattr(probe_cli, 'pending_saved_rows', lambda _connection, _schema: None)
+
+
 def _mysql_target() -> MysqlTarget:
     """Return a MySQL target over a stand-in server."""
     server = SimpleNamespace(
@@ -640,7 +666,7 @@ def test_a_postgresql_session_times_only_the_load_verified(
         probe_cli._require_live_copy(args, _postgres_target(), copy)
     else:
         with pytest.raises(
-            CopyError, match=f'not the load that was verified: postgresql: .*{refused}'
+            CopyError, match=f'is not the load that was verified: postgresql: .*{refused}'
         ):
             probe_cli._require_live_copy(args, _postgres_target(), copy)
     assert read == [SCHEMA]
@@ -677,9 +703,154 @@ def test_a_mysql_session_checks_the_reload_it_reads(
     assert schemas == read
 
 
-def test_a_stopped_server_is_left_to_the_session_to_refuse() -> None:
-    """Nothing is connected to; the session names how to start the server."""
+def test_a_stopped_server_is_refused_before_anything_is_read() -> None:
+    """Nothing is connected to; the refusal names how to start the server."""
     copy = _live_copy({}, data_directory='/elsewhere')
-    probe_cli._require_live_copy(
-        argparse.Namespace(mysql_copy='reload'), _postgres_target(running=False), copy
+    with pytest.raises(ProbeError, match='server is not running; start it first'):
+        probe_cli._require_live_copy(
+            argparse.Namespace(mysql_copy='reload'), _postgres_target(running=False), copy
+        )
+
+
+def test_a_copy_holding_a_web_run_s_saved_rows_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its rows are a web run's, not the load's, until they are put back; the command is named."""
+    monkeypatch.setattr(brand_copy, 'read_postgres_completion', lambda _c, _s: _LOAD)
+    monkeypatch.setattr(
+        probe_cli, 'pending_saved_rows', lambda _connection, schema: f'{schema}_bench_web_saved'
     )
+    copy = _live_copy({'reload': None, 'postgresql': _LOAD})
+    with pytest.raises(CopyError) as refused:
+        probe_cli._require_live_copy(
+            argparse.Namespace(mysql_copy='reload'), _postgres_target(), copy
+        )
+    assert f'schema {SCHEMA}_bench_web_saved of database opus_probe' in str(refused.value)
+    assert (
+        'python -m benchmarks.bench_web --brand postgresql --database opus_probe --copy /dump'
+        in str(refused.value)
+    )
+
+
+@pytest.mark.parametrize(
+    ('text', 'message'),
+    [
+        ('SET SESSION sql_mode = DEFAULT', 'sets sql_mode'),
+        ('SET SESSION innodb_lock_wait_timeout = @@GLOBAL.innodb_lock_wait_timeout', 'reads'),
+        ('SET NAMES @charset', 'reads'),
+    ],
+    ids=['another-setting', 'global-value', 'user-variable'],
+)
+def test_a_capture_setting_what_the_setup_does_not_replay_is_refused(
+    text: str, message: str
+) -> None:
+    """Only the settings OPUS's captures make, to values written out, set a connection up."""
+    capture = [query_capture.Block('b', '/x', [query_capture.Statement(1, text)])]
+    with pytest.raises(ValueError, match=message):
+        mysql_session_setup(capture)
+
+
+def _qualified_blocks() -> tuple[list[query_capture.Block], list[ProbeBlock]]:
+    """Return a capture whose one read names the profiled schema, and its blocks."""
+    capture = [
+        query_capture.Block(
+            'search.q/x',
+            '/api/x.json',
+            [query_capture.Statement(1, f'SELECT `{SCHEMA}`.`t`.`id` FROM `{SCHEMA}`.`t`')],
+        )
+    ]
+    return capture, probe_blocks(capture, PROFILE)
+
+
+def test_a_capture_naming_the_source_is_refused_on_the_reload() -> None:
+    """The reload would read the source's rows for it, and time them as the reload's."""
+    capture, blocks = _qualified_blocks()
+    args = argparse.Namespace(
+        brand='mysql', mysql_copy='reload', scratch_schema=DEFAULT_SCRATCH_SCHEMA
+    )
+    with pytest.raises(ValueError, match=f'search.q/x#0 name schema {SCHEMA}.*--mysql-copy source'):
+        probe_cli._script(args, capture, blocks, PROFILE, _live_copy({}))
+
+
+@pytest.mark.parametrize(('brand', 'mysql_copy'), [('mysql', 'source'), ('postgresql', 'reload')])
+def test_a_capture_naming_the_source_runs_where_that_is_the_schema_read(
+    brand: str, mysql_copy: str
+) -> None:
+    """On the source, and on PostgreSQL's copy of the source's name, the name is the rows'."""
+    capture, blocks = _qualified_blocks()
+    args = argparse.Namespace(
+        brand=brand, mysql_copy=mysql_copy, scratch_schema=DEFAULT_SCRATCH_SCHEMA
+    )
+    assert probe_cli._script(args, capture, blocks, PROFILE, _live_copy({})).schema == SCHEMA
+
+
+def _run_line(files: tuple[Path, Path], *extra: str) -> list[str]:
+    """Return a ``run`` command line for the test capture."""
+    return [
+        'run',
+        '--capture',
+        str(files[0]),
+        '--copy',
+        str(files[1]),
+        '--scale',
+        'test',
+        '--side',
+        'before',
+        '--pr',
+        'PR-x',
+        '--session',
+        'a',
+        *extra,
+    ]
+
+
+@pytest.fixture
+def no_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make reaching a server fail the test, so a refusal must come before it."""
+
+    def target(_args: argparse.Namespace, _schema: str) -> None:
+        raise AssertionError('the session reached its server')
+
+    monkeypatch.setattr(probe_cli, '_target', target)
+
+
+@pytest.mark.usefixtures('no_server')
+@pytest.mark.parametrize(
+    ('extra', 'message'),
+    [
+        (
+            ('--brand', 'postgresql', '--scratch-schema', 's' * 64),
+            'longer than PostgreSQL keeps (63 bytes)',
+        ),
+        (
+            ('--brand', 'mysql', '--repetitions', '0'),
+            'a warm pass needs one repetition or more, not 0',
+        ),
+    ],
+    ids=['long-scratch-name', 'no-warm-repetition'],
+)
+def test_a_session_that_would_misrecord_is_refused_before_its_server(
+    capture_files: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+    extra: tuple[str, ...],
+    message: str,
+) -> None:
+    """A truncated scratch name or a warm pass of no executions is refused, not recorded."""
+    assert main(_run_line(capture_files, *extra)) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_a_block_tag_holding_a_double_underscore_is_refused(
+    capture_files: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Its kept rows would be named like those of the tag with a ``/`` there."""
+    statement = query_capture.Statement(1, 'SELECT `t`.`id` FROM `t`')
+    query_capture.write_capture(
+        capture_files[0],
+        [
+            query_capture.Block('search.a/b', '/x', [statement]),
+            query_capture.Block('search.a__b', '/y', [statement]),
+        ],
+    )
+    assert main(_show(capture_files, '--brand', 'mysql')) == 1
+    assert 'block tags search.a__b hold __' in capsys.readouterr().err

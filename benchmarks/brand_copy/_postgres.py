@@ -58,6 +58,7 @@ from benchmarks.brand_copy._timings import PHASES, LoadTimings
 from benchmarks.pg_dialect import TextProfile, quote_identifier
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from benchmarks.pg_server import PostgresServer
@@ -80,6 +81,9 @@ COPY_CHUNK = 1 << 20
 
 #: The session time zone of a PostgreSQL load, in which it reads every date and time.
 UTC_TIME_ZONE = "SET TIME ZONE 'UTC'"
+
+#: The string mode the load's literals are written for (`quote_literal`).
+STANDARD_STRINGS = 'SET standard_conforming_strings = on'
 
 
 #: The line ``trace_sort`` reports as each participant's sort of an index build ends;
@@ -322,6 +326,39 @@ def create_collation(
         ) from error
 
 
+def resolve_collation(
+    connection: psycopg.Connection[Any], collation: TextCollation, schema: str
+) -> None:
+    """Refuse a collation the load does not create unless it resolves outside the copy's schema.
+
+    The load reads the collation again once it has dropped and created the schema, so
+    one that is not found, or is found in the copy's schema, would fail only after the
+    copy is gone.
+
+    Parameters:
+        connection: A connection to the database, before the schema is touched.
+        collation: The collation, which the load does not create.
+        schema: The copy's schema.
+
+    Raises:
+        CopyError: If a ``COLLATE`` clause naming it finds no collation, or finds the
+            one in the copy's schema.
+    """
+    try:
+        found = read_collation(connection, collation.reference(schema))
+    except psycopg.errors.UndefinedObject as error:
+        raise CopyError(
+            f'collation {collation.name!r} is not one a COLLATE clause finds in this database '
+            f'(the search path does not reach it): {error!s}'
+        ) from error
+    if found['schema'] == schema:
+        raise CopyError(
+            f'collation {collation.name!r} is found in schema {schema}, the copy itself, '
+            'which the load drops and creates again; give its ICU locale with --icu-locale, '
+            'or name a collation outside the copy'
+        )
+
+
 def _wal_position(connection: psycopg.Connection[Any]) -> str:
     """Return the server's current WAL insert position."""
     row = connection.execute('SELECT pg_current_wal_insert_lsn()::text').fetchone()
@@ -369,14 +406,18 @@ def load_postgresql(
     definition: SchemaDefinition,
     profile: TextProfile,
     options: PostgresLoadOptions,
+    *,
+    before_change: Callable[[], None] | None = None,
 ) -> PostgresLoad:
     """Load a dump into PostgreSQL, timing every step on one connection.
 
     The schema takes the MySQL schema's name, in the probe's database (created when
     missing), and every text column the options' collation, or in the application
     layout the collation of its class, `APPLICATION_TEXT_COLLATION` being the one the
-    load creates. The session's time zone is UTC throughout. A collation the load does
-    not create must exist, and one it creates must not exist outside the copy's schema,
+    load creates. The session's time zone is UTC throughout, and its
+    ``standard_conforming_strings`` on. A collation the load does not create must be
+    found, outside the copy's schema, by a ``COLLATE`` clause naming it
+    (`resolve_collation`), and one it creates must not exist outside the copy's schema,
     before the schema is touched; one it creates is created in the transaction that
     drops and creates the schema, so that a collation the server refuses leaves the
     schema as it was. The collation's definition is then read from the catalog
@@ -406,16 +447,20 @@ def load_postgresql(
         definition: Its definition.
         profile: The text profile, which says which keys get an ``upper()`` twin.
         options: How to run the load.
+        before_change: Called once every check has passed, just before the schema is
+            dropped or created; None to call nothing.
 
     Returns:
         The load's record.
 
     Raises:
-        CopyError: If the collation does not exist, or exists and is to be created, or
-            cannot be created; if the schema exists and ``options.replace`` is false; if
-            a mult field's text column holds a value no integer type holds, or a text
-            value breaks the application layout, naming each column and how many values;
-            or if a step fails.
+        CopyError: If the collation does not exist or is found only in the copy's schema,
+            or exists and is to be created, or cannot be created; if the schema exists
+            and ``options.replace`` is false; if a view is not one the copy carries
+            (`view_select`), which is found before the schema is touched; if a mult
+            field's text column holds a value no integer type holds, or a text value
+            breaks the application layout, naming each column and how many values; or if
+            a step fails.
     """
     started = time.perf_counter()
     database = options.database
@@ -435,10 +480,12 @@ def load_postgresql(
     workers = parallel_maintenance_workers(bounds.threads)
     with server.connect(database) as connection:
         connection.execute(UTC_TIME_ZONE)
+        connection.execute(STANDARD_STRINGS)
         if collation.created:
             check_new_collation(connection, collation.name, schema)
         else:
             check_collation(connection, collation.name)
+            resolve_collation(connection, collation, schema)
         found = connection.execute('SELECT 1 FROM pg_namespace WHERE nspname = %s', [schema])
         exists = found.fetchone() is not None
         if exists and not options.replace:
@@ -448,10 +495,16 @@ def load_postgresql(
             raise CopyError(
                 f'schema {saved} of database {database} holds the rows of schema {schema} '
                 'that a web run saved and did not put back: put them back by running '
-                f'`python -m benchmarks.bench_web --brand postgresql --database {database}` on '
+                f'`python -m benchmarks.bench_web --brand postgresql --database {database} --copy '
+                f'{directory}` on '
                 f'the copy, or, as the copy is to be replaced, discard them with '
                 f'`DROP SCHEMA {quote_identifier(saved)} CASCADE`; then load again'
             )
+        views = [
+            (view.name, view_statement(schema, view)) for view in views_in_order(definition.views)
+        ]
+        if before_change is not None:
+            before_change()
         with connection.transaction():
             if exists:
                 connection.execute(f'DROP SCHEMA {quote_identifier(schema)} CASCADE')
@@ -548,9 +601,9 @@ def load_postgresql(
                 with timings.timed(table.name, 'foreign_key_validation'):
                     connection.execute(validation)
         wal.count('foreign_keys')
-        for view in views_in_order(definition.views):
-            with timings.timed(view.name, 'views'):
-                connection.execute(view_statement(schema, view))
+        for name, statement in views:
+            with timings.timed(name, 'views'):
+                connection.execute(statement)
         wal.count('views')
         for table in definition.tables:
             restart = sequence_statement(schema, table)

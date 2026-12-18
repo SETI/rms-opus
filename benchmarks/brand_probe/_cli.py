@@ -14,8 +14,13 @@ from typing import TYPE_CHECKING, Any
 from benchmarks import brand_copy, query_capture
 from benchmarks.app_servers import ServerError
 from benchmarks.bench_server import MysqlServer, load_server_config
-from benchmarks.brand_copy import CopyError
-from benchmarks.brand_probe._catalog import mysql_session_setup, probe_blocks, select_blocks
+from benchmarks.brand_copy import CopyError, pending_saved_rows
+from benchmarks.brand_probe._catalog import (
+    mysql_session_setup,
+    names_schema,
+    probe_blocks,
+    select_blocks,
+)
 from benchmarks.brand_probe._compare import check_sessions, compare_sessions, load_sessions
 from benchmarks.brand_probe._render import render, resolve_scratch
 from benchmarks.brand_probe._script import (
@@ -23,16 +28,19 @@ from benchmarks.brand_probe._script import (
     DEFAULT_SCRATCH_SCHEMA,
     DIALECTS,
     MYSQL,
+    TIMEOUT_SETTING,
     Script,
     describe_session,
 )
 from benchmarks.brand_probe._session import (
     BASELINE,
     PASSES,
+    WARM,
     ProbeError,
     Session,
     SessionPlan,
     Variant,
+    require_running,
     statement_counts,
 )
 from benchmarks.brand_probe._targets import MysqlTarget, PostgresTarget
@@ -52,6 +60,11 @@ from benchmarks.results import (
     scenario_hash,
 )
 from benchmarks.sides import Side, SideError
+from benchmarks.web_postgresql import (
+    MAX_IDENTIFIER_BYTES,
+    require_verified_load,
+    require_verified_server,
+)
 from benchmarks.web_scenarios import WEB_TOML, load_web_config
 
 if TYPE_CHECKING:
@@ -85,11 +98,15 @@ def load_variants(path: Path = VARIANTS_TOML) -> tuple[Variant, ...]:
         The variants, in file order.
 
     Raises:
-        ValueError: If an entry lacks a part, names an unknown brand or pass, is named
-            as the server as configured is, or repeats a name.
+        ValueError: If ``variants`` is not an array of tables, or an entry lacks a part,
+            names an unknown brand or pass, is named as the server as configured is,
+            repeats a name, or sets `benchmarks.brand_probe._script.TIMEOUT_SETTING`,
+            which the probe sets and lifts around each statement that carried a limit.
     """
     with path.open('rb') as stream:
         entries = tomllib.load(stream).get('variants', [])
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise ValueError(f'{path}: variants must be an array of tables')
     variants: list[Variant] = []
     for entry in entries:
         name = str(entry.get('name', ''))
@@ -103,6 +120,11 @@ def load_variants(path: Path = VARIANTS_TOML) -> tuple[Variant, ...]:
         settings = entry.get('settings')
         if not isinstance(settings, dict) or len(settings) == 0:
             raise ValueError(f'{path}: variant {name} has no settings')
+        if TIMEOUT_SETTING in settings:
+            raise ValueError(
+                f'{path}: variant {name} sets {TIMEOUT_SETTING}, which the probe sets and '
+                'lifts around each statement that carried a limit'
+            )
         variants.append(
             Variant(
                 name=name,
@@ -125,11 +147,13 @@ def load_cold_start_limits(path: Path = VARIANTS_TOML) -> dict[str, dict[str, in
         Per brand, each figure's limit.
 
     Raises:
-        ValueError: If a table names an unknown brand, or a limit is not a whole number
-            of zero or more.
+        ValueError: If ``cold_start`` is not a table, a table names an unknown brand, or a
+            limit is not a whole number of zero or more.
     """
     with path.open('rb') as stream:
         tables = tomllib.load(stream).get('cold_start', {})
+    if not isinstance(tables, dict):
+        raise ValueError(f'{path}: cold_start must be a table')
     limits: dict[str, dict[str, int]] = {}
     for brand, figures in tables.items():
         if brand not in BRANDS or not isinstance(figures, dict):
@@ -214,6 +238,13 @@ def _blocks(
         )
     capture = query_capture.read_capture(args.capture)
     blocks = select_blocks(probe_blocks(capture, profile), args.block)
+    # A kept-rows file names its block with each / written __ (`kept_rows_name`).
+    ambiguous = [block.tag for block in blocks if '__' in block.tag]
+    if len(ambiguous) > 0:
+        raise ValueError(
+            f'block tags {", ".join(ambiguous)} hold __, which would name their kept rows '
+            'like those of another tag'
+        )
     return capture, blocks, profile, copy
 
 
@@ -227,13 +258,34 @@ def _schema(args: argparse.Namespace, profile: TextProfile, copy: VerifiedCopy) 
 def _script(
     args: argparse.Namespace,
     capture: Sequence[query_capture.Block],
+    blocks: Sequence[ProbeBlock],
     profile: TextProfile,
     copy: VerifiedCopy,
 ) -> Script:
-    """Build the brand's script from the command line."""
+    """Build the brand's script from the command line.
+
+    On MySQL's reload the connection's default schema is the reload, so an executed
+    statement that names the source schema would read the source: such a capture is
+    refused, naming the statements, rather than timed on the wrong rows.
+    """
+    schema = _schema(args, profile, copy)
+    if schema != profile.schema:
+        qualified = [
+            statement.key
+            for block in blocks
+            for statement in block.executed
+            if statement.mysql_select is not None
+            and names_schema(statement.mysql_select, profile.schema)
+        ]
+        if len(qualified) > 0:
+            raise ValueError(
+                f'statements {", ".join(qualified)} name schema {profile.schema}, so on the '
+                f'reload {schema} they would read the source; time them with --mysql-copy '
+                f'{SOURCE}'
+            )
     return Script(
         dialect=DIALECTS[args.brand],
-        schema=_schema(args, profile, copy),
+        schema=schema,
         scratch_schema=args.scratch_schema,
         mysql_setup=mysql_session_setup(capture),
     )
@@ -256,9 +308,10 @@ def _target(args: argparse.Namespace, schema: str) -> Target:
 def _require_live_copy(args: argparse.Namespace, target: Target, copy: VerifiedCopy) -> None:
     """Refuse to time a copy that is not the load verified, or not on the server verified.
 
-    A load deletes only its own dump directory's verifications, so a copy loaded again
-    from another dump keeps an older directory's; the completion record the live copy
-    holds says which load it is. The source schema holds no record and is not checked.
+    The live copy must be the load the verification read
+    (`benchmarks.web_postgresql.require_verified_load`); the source schema holds no
+    record and is not checked. A PostgreSQL copy holding rows a web run saved and did not
+    put back is not the copy verified either, until that run's rows are put back.
 
     Parameters:
         args: The command line, whose ``--mysql-copy`` names the MySQL copy read.
@@ -266,41 +319,35 @@ def _require_live_copy(args: argparse.Namespace, target: Target, copy: VerifiedC
         copy: The verified copy.
 
     Raises:
-        CopyError: If the PostgreSQL server is not the one the copy was verified on, or
-            the copy read holds another completion record than the one verified.
+        ProbeError: If the server is not running (`benchmarks.brand_probe._session.require_running`).
+        CopyError: If the PostgreSQL server is not the one the copy was verified on, the
+            copy read holds another completion record than the one verified, or a web
+            run's saved rows wait to be put back, naming the command that does it.
     """
-    if not target.is_running():
-        return  # the session refuses a stopped server, saying how to start it
+    require_running(target)
     if isinstance(target, PostgresTarget):
-        served = target.server.config.datadir
-        if served.resolve() != copy.data_directory.resolve():
-            raise CopyError(
-                f'database {copy.database} was verified on the PostgreSQL server of '
-                f'{copy.data_directory}, not on the one of {served}'
-            )
-        name = 'postgresql'
+        require_verified_server(copy, target.server.config.datadir)
         with target.server.connect(copy.database) as connection:
             live = brand_copy.read_postgres_completion(connection, copy.source_schema)
+            saved = pending_saved_rows(connection, copy.source_schema)
+        require_verified_load(copy, 'postgresql', live)
+        if saved is not None:
+            raise CopyError(
+                f'schema {saved} of database {copy.database} holds the rows of schema '
+                f'{copy.source_schema} that a web run saved and did not put back: put them '
+                f'back by running python -m benchmarks.bench_web --brand postgresql '
+                f'--database {copy.database} --copy {copy.directory} on the copy'
+            )
     elif args.mysql_copy == RELOAD:
-        name = 'reload'
         with contextlib.closing(target.server.connect()) as connection:
             live = brand_copy.read_mysql_completion(connection, copy.reload_schema)
-    else:
-        return
-    problems = brand_copy.completion_problems(name, live, copy.loads[name] or {})
-    if len(problems) > 0:
-        raise CopyError(
-            'the copy is not the load that was verified: '
-            + '; '.join(problems)
-            + f'; run python -m benchmarks.brand_copy verify --dir {copy.directory} '
-            f'--database {copy.database}'
-        )
+        require_verified_load(copy, 'reload', live)
 
 
 def _show(args: argparse.Namespace) -> int:
     """Print what a session would send, connecting to nothing."""
     capture, blocks, profile, copy = _blocks(args)
-    script = _script(args, capture, profile, copy)
+    script = _script(args, capture, blocks, profile, copy)
     settings: dict[str, str] = {}
     if args.variant != BASELINE:
         found = [v for v in load_variants() if v.name == args.variant and v.brand == args.brand]
@@ -314,7 +361,12 @@ def _show(args: argparse.Namespace) -> int:
 def _run(args: argparse.Namespace) -> int:
     """Run one session and record it."""
     capture, blocks, profile, copy = _blocks(args)
-    script = _script(args, capture, profile, copy)
+    script = _script(args, capture, blocks, profile, copy)
+    if args.brand != MYSQL and len(script.scratch_schema.encode()) > MAX_IDENTIFIER_BYTES:
+        raise ValueError(
+            f'the scratch schema {script.scratch_schema} is longer than PostgreSQL keeps '
+            f'({MAX_IDENTIFIER_BYTES} bytes)'
+        )
     if script.scratch_schema in (profile.schema, copy.source_schema, copy.reload_schema):
         raise ValueError('the scratch schema must not be a schema holding the rows')
     label = make_label(
@@ -328,6 +380,9 @@ def _run(args: argparse.Namespace) -> int:
     repetitions = args.repetitions
     if repetitions is None:
         repetitions = load_web_config(scale=args.scale).runs[args.scale]
+    passes = tuple(p for p in PASSES if p in (args.passes or PASSES))
+    if WARM in passes and repetitions < 1:
+        raise ValueError(f'a warm pass needs one repetition or more, not {repetitions}')
     started = datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')
     scratch_dir = label.scratch_dir / 'brand_probe' / f'{args.brand}_{started}'
     target = _target(args, script.schema)
@@ -339,6 +394,7 @@ def _run(args: argparse.Namespace) -> int:
         'copy': str(copy.directory.resolve()),
         'profile': str(copy.profile_path.resolve()),
         'profile_sha256': copy.profile_sha256,
+        'verified_loads': copy.loads,
         'schema': script.schema,
         'mysql_copy': args.mysql_copy if args.brand == MYSQL else None,
         'database': copy.database,
@@ -350,7 +406,7 @@ def _run(args: argparse.Namespace) -> int:
     }
     plan = SessionPlan(
         blocks=blocks,
-        passes=tuple(p for p in PASSES if p in (args.passes or PASSES)),
+        passes=passes,
         repetitions=repetitions,
         variants=variants,
         scratch_dir=scratch_dir,
