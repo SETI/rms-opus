@@ -83,8 +83,10 @@ directory has a chapter of its own, it is named beside it.
     │   │   ├── validation_queries.py     # the rows validation reads, and how
     │   │   ├── import_fault.py           # named failure points for the recovery tests
     │   │   ├── importdb/                 # the SQL backend: super.py (the abstract base
-    │   │   │                             #   a brand inherits), mysql.py, and settings.py
-    │   │   │                             #   (the connection settings every brand takes)
+    │   │   │                             #   a brand inherits), statements.py (how that
+    │   │   │                             #   base sends a statement), mysql.py, and
+    │   │   │                             #   settings.py (the connection settings every
+    │   │   │                             #   brand takes)
     │   │   ├── obs/                      # the obs_* class hierarchy, one row per observation
     │   │   ├── steps/                    # the do_* steps; the do_import_* modules are
     │   │   │                             #   internals of do_import, not steps

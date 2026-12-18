@@ -10,7 +10,8 @@ Two behaviors are implemented here rather than per brand, because they are the s
 any brand: `ImportDBSuper.build_indexes` runs key builds for several tables at once over
 sibling connections, and `ImportDBSuper._operation` collects the Python warnings a
 database operation emits so they are reported together with the statements that
-produced them.
+produced them. Sending a statement and translating its failure is the base class's,
+`opus_import.importdb.statements.StatementRunner`.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from opus_config.config import DEFAULT_TRANSACTION_ROWS
+from opus_import.importdb.statements import StatementRunner
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Mapping, Sequence
@@ -226,19 +228,16 @@ class _SpaceBudget:
                 self._condition.notify_all()
 
 
-class ImportDBSuper(abc.ABC):
+class ImportDBSuper(StatementRunner):
     """The brand-independent half of the import pipeline's database interface.
 
     A subclass supplies the SQL for one database brand; this class holds the connection
-    settings and the warning collection its methods share.
+    settings and the warning collection its methods share, and its base class sends the
+    statements (`opus_import.importdb.statements.StatementRunner`).
     Instances are created through `opus_import.importdb.get_db` rather than directly.
 
     Attributes:
         settings: Where and as whom this connection was made, as one frozen object.
-        conn: The open DB-API connection the subclass created. It is declared but not
-            assigned here, because opening it is the subclass's job and there is no
-            connection before that.
-        log_sql: True to log every statement and its parameters at debug level.
         bulk_load: Whether `bulk_load_rows` may load from a scratch file, as the
             configuration's ``[import] bulk_load`` says. A brand that finds the server
             refusing it writes ``INSERT`` statements instead.
@@ -246,10 +245,6 @@ class ImportDBSuper(abc.ABC):
             system temporary directory.
         transaction_rows: The most rows one bulk load writes in one transaction.
     """
-
-    # Any DB-API 2.0 connection; the base class uses only `cursor()` and `commit()`, and
-    # cannot name a brand's own connection type without depending on that brand.
-    conn: Any
 
     #: The alias `delete_joined_rows` gives the parent table, which its WHERE clause
     #: qualifies the parent's columns by.
@@ -289,28 +284,19 @@ class ImportDBSuper(abc.ABC):
         if transaction_rows < 1:
             raise ValueError(f'transaction_rows must be at least 1, not {transaction_rows}')
         _OPEN_DATABASES.add(self)
-        self.log_sql = False
+        super().__init__(logger, read_only)
 
         self.settings = settings
-        self.logger = logger
-        self.read_only = read_only
         self._mult_form_types = [] if mult_form_types is None else mult_form_types
         self.bulk_load = bulk_load
         self.scratch_dir = scratch_dir
         self.transaction_rows = transaction_rows
 
-        # True while `transaction` holds one open, so a statement does not commit itself.
-        self._in_transaction = False
-        # True while a failure is expected and handled by the caller, so a write method
-        # does not log it as fatal (`_log_failure`).
-        self._failures_expected = False
         # A read-only run's counters, keyed by table, column and row key, holding each
         # value as the run's additions would have left it (`_simulated_count`).
         self._simulated_counters: dict[tuple[str, str, Any], int] = {}
 
         self._enter_stack: list[str] = []
-        self._cmds_executed: list[str] = []
-        self._log_sql_char_limit = 10000
 
         # Where Python warnings will be written
         self._warning_list: list[str] = []
@@ -330,77 +316,6 @@ class ImportDBSuper(abc.ABC):
     def db_schema(self) -> str:
         """The schema (MySQL database) holding the OPUS tables, from `settings`."""
         return self.settings.schema
-
-    def _execute(
-        self,
-        cmd: str,
-        param_list: Sequence[Any] | None = None,
-        cur: Any = None,
-        mutates: bool = False,
-    ) -> None:
-        """Execute one statement, or log it and skip it in a read-only run.
-
-        Inside `transaction` a statement run without a cursor does not commit; the
-        transaction does.
-
-        Parameters:
-            cmd: The statement. Any value it compares against or writes must be a `%s`
-                placeholder, never text.
-            param_list: The parameters those placeholders consume, or None when there
-                are none. An empty sequence is not the same as None: MySQLdb interprets
-                the statement as a format string whenever parameters are given.
-            cur: An open cursor to run on, or None to open one and commit afterwards.
-            mutates: True if the statement changes the database, which is what a
-                read-only run refuses to execute.
-        """
-        if self.log_sql and self.logger:
-            pretty_cmd = cmd.strip()
-            if pretty_cmd.find('\n') >= 0:
-                pretty_cmd = '\n' + pretty_cmd
-            else:
-                pretty_cmd = ' ' + pretty_cmd
-            sim_str = ''
-            if self.read_only and mutates:
-                sim_str = '[SIM] '
-            self.logger.log(
-                'debug',
-                f'{sim_str} SQL COMMAND:'
-                + pretty_cmd[: self._log_sql_char_limit]
-                + f' PARAMS: {param_list}',
-            )
-        self._cmds_executed.append(cmd)
-        if not self.read_only or not mutates:
-            if cur:
-                cur.execute(cmd, param_list)
-            else:
-                with self.conn.cursor() as cur:
-                    cur.execute(cmd, param_list)
-                    if not self._in_transaction:
-                        self.conn.commit()
-
-    @abc.abstractmethod
-    def _execute_and_fetchall(
-        self, cmd: str, func_name: str, param_list: Sequence[Any] | None = None
-    ) -> Sequence[ResultRow]:
-        """Execute one query and return every row of its result.
-
-        Parameters:
-            cmd: The query, parameterized as `_execute` requires.
-            func_name: The calling method's name, used in the failure message.
-            param_list: The parameters the query's placeholders consume, or None.
-
-        Returns:
-            The result rows, in the order the server returned them.
-        """
-
-    def _log_failure(self, message: str) -> None:
-        """Log a failed statement as fatal, unless the caller expects and handles it.
-
-        Parameters:
-            message: What failed, and the server's error.
-        """
-        if self.logger and not self._failures_expected:
-            self.logger.log('fatal', message)
 
     @contextlib.contextmanager
     def failures_expected(self) -> Iterator[None]:
@@ -453,14 +368,6 @@ class ImportDBSuper(abc.ABC):
         self._in_transaction = False
         self._commit()
 
-    def _commit(self) -> None:
-        """Commit the connection's open transaction, if the driver is present."""
-        self.conn.commit()
-
-    def _rollback(self) -> None:
-        """Roll back the connection's open transaction, if the driver is present."""
-        self.conn.rollback()
-
     def retrying[T](
         self,
         description: str,
@@ -503,21 +410,19 @@ class ImportDBSuper(abc.ABC):
                 if not rollback_failed and expected is not None and expected(e):
                     raise
                 if not rollback_failed and attempt < attempts and self.is_retryable_error(e):
-                    if self.logger:
-                        self.logger.log(
-                            'debug',
-                            f'{description}: attempt {attempt} of {attempts} met a lock '
-                            f'conflict ({e}); running it again',
-                        )
+                    self.logger.log(
+                        'debug',
+                        f'{description}: attempt {attempt} of {attempts} met a lock '
+                        f'conflict ({e}); running it again',
+                    )
                     time.sleep(RETRY_SLEEPS[attempt - 1])
                     continue
                 statement = self._cmds_executed[-1] if self._cmds_executed else '(none)'
-                if self.logger:
-                    self.logger.log(
-                        'fatal',
-                        f'{description} failed on attempt {attempt} of {attempts}: {e}; '
-                        f'the statement: {statement}',
-                    )
+                self.logger.log(
+                    'fatal',
+                    f'{description} failed on attempt {attempt} of {attempts}: {e}; '
+                    f'the statement: {statement}',
+                )
                 raise
 
     @abc.abstractmethod
@@ -817,7 +722,10 @@ class ImportDBSuper(abc.ABC):
         if len(self._enter_stack) == 1:
             self._cmds_executed = []
             self._warning_list = []
-            if self.logger:
+            # Not only a log call: a connection given no logger, such as a sibling
+            # building indexes on another thread, must leave the process-wide handler
+            # alone.
+            if self._has_logger():
                 self._old_warning_handler = warnings.showwarning
                 self._warning_handler_installed = True
                 warnings.showwarning = self._make_warning_handler(self._warning_list)
@@ -830,13 +738,13 @@ class ImportDBSuper(abc.ABC):
         """
         self._enter_stack.pop()
         if len(self._enter_stack) == 0:
-            if self.logger and len(self._warning_list) > 0:
+            if len(self._warning_list) > 0:
                 self.logger.log('warning', 'Warnings found during database operation:')
                 for cmd in self._cmds_executed:
                     self.logger.log('warning', '  ' + cmd)
                 for w in self._warning_list:
                     self.logger.log('warning', '  ' + w)
-            # Restore only if we installed (i.e. only when self.logger was set);
+            # Restore only if we installed (i.e. only when a logger was given);
             # restoring unconditionally would assign None to
             # warnings.showwarning, and the next warnings.warn() would then
             # raise TypeError.
@@ -967,10 +875,9 @@ class ImportDBSuper(abc.ABC):
                 timed: Its statements' labels and seconds.
             """
             durations[table] = timed
-            if self.logger:
-                self.logger.log(
-                    'info', f'  Built keys on "{table}" in {sum(s for _, s in timed):.2f} s'
-                )
+            self.logger.log(
+                'info', f'  Built keys on "{table}" in {sum(s for _, s in timed):.2f} s'
+            )
 
         if serial or workers == 1:
             self._prepare_index_session(1 if serial else workers, server_tmpdir)
@@ -1020,8 +927,7 @@ class ImportDBSuper(abc.ABC):
                     sibling.close()
         if failures:
             message = 'Building keys failed: ' + '; '.join(sorted(failures))
-            if self.logger:
-                self.logger.log('fatal', message)
+            self.logger.log('fatal', message)
             raise ImportDBError(message)
         return durations
 

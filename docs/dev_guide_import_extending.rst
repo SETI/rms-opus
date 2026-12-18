@@ -257,7 +257,11 @@ brand.
    :meth:`~opus_import.importdb.super.ImportDBSuper.table_names` must return its names
    **sorted**, or two imports of identical holdings will disagree about every row id;
    and every identifier must be validated before it is quoted, because quoting alone
-   does not escape the quote character.
+   does not escape the quote character. Two of the abstract members are how the brand's
+   driver sends a statement, ``_run_statement``, and which of its errors are the
+   database's, ``_translate_error``; every statement goes through the base class's
+   ``_run`` or ``_statements``, which commit, translate and log the same way for every
+   brand (:ref:`dev_guide_import_db_statements`).
 2. **Add the branch** to :func:`opus_import.importdb.get_db`.
 3. **Check the web application's side.** :mod:`opus_app.settings` maps both
    brands :data:`~opus_config.config.DATABASE_BRANDS` accepts to an engine and a

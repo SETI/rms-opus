@@ -37,11 +37,25 @@ object to the connection it opens. The password is not part of its ``repr``.
     :zoom:
 
     classDiagram
-        class ImportDBSuper {
+        class StatementRunner {
             <<abstract>>
             +conn
-            +settings
+            +logger
+            +read_only
             +log_sql
+            #_execute()
+            #_run()
+            #_statements()
+            #_execute_and_fetchall()
+            #_commit()
+            #_rollback()
+            #_log_failure()
+            #_run_statement()*
+            #_translate_error()*
+        }
+        class ImportDBSuper {
+            <<abstract>>
+            +settings
             +bulk_load
             +scratch_dir
             +transaction_rows
@@ -105,8 +119,6 @@ object to the connection it opens. The password is not part of its ``repr``.
             #_prepare_index_session()*
             #_size_index_sort()*
             #_set_foreign_key_checks()*
-            #_execute()
-            #_execute_and_fetchall()*
             #_operation()
             #_enter()
             #_exit()
@@ -124,6 +136,7 @@ object to the connection it opens. The password is not part of its ``repr``.
             ImportDBError
         }
 
+        StatementRunner <|-- ImportDBSuper
         ImportDBSuper <|-- ImportDBMySQL
         ImportDBError <|-- RollbackError
         ImportDBMySQL ..> ImportDBError : raises
@@ -395,8 +408,12 @@ lists them itself, so this prints them from the code::
    * - ``_size_index_sort(sort_bytes, key_count)``
      - Size a connection's sort memory for the next statement that builds indexes, from
        its largest key's estimated sort and how many indexes it builds.
-   * - ``_execute_and_fetchall(cmd, func_name, param_list=None)``
-     - Execute one query and return every row of its result.
+   * - ``_run_statement(cur, cmd, param_list)``
+     - Run one statement on a cursor of the brand's driver
+       (:ref:`dev_guide_import_db_statements`).
+   * - ``_translate_error(error)``
+     - The import's error for a failure of the brand's driver, or None for any other
+       failure.
 
 The concrete members are the constructor,
 :meth:`~opus_import.importdb.super.ImportDBSuper.open_sibling_connection`,
@@ -406,11 +423,54 @@ The concrete members are the constructor,
 :meth:`~opus_import.importdb.super.ImportDBSuper.read_rows`,
 :meth:`~opus_import.importdb.super.ImportDBSuper.transaction`,
 :meth:`~opus_import.importdb.super.ImportDBSuper.retrying`,
-:meth:`~opus_import.importdb.super.ImportDBSuper.failures_expected`, ``_execute``,
-``_simulated_count``, the warning collector ``_make_warning_handler``, the failure logger
-``_log_failure``, ``_commit`` and ``_rollback``, ``_restoring``, which puts back what its
-body changed however the body ends, and ``_operation`` with the ``_enter``/``_exit`` pair
-it runs.
+:meth:`~opus_import.importdb.super.ImportDBSuper.failures_expected`,
+``_simulated_count``, the warning collector ``_make_warning_handler``, ``_restoring``,
+which puts back what its body changed however the body ends, and ``_operation`` with the
+``_enter``/``_exit`` pair it runs, together with the statement members
+:ref:`dev_guide_import_db_statements` describes.
+
+.. _dev_guide_import_db_statements:
+
+Sending a statement
+~~~~~~~~~~~~~~~~~~~
+
+:class:`~opus_import.importdb.statements.StatementRunner`, the base class of
+:class:`~opus_import.importdb.super.ImportDBSuper`, is the one place a statement is sent.
+It owns the control flow every statement shares, and a brand supplies only the two parts
+that are its driver's: ``_run_statement``, how the driver runs one statement on a cursor,
+and ``_translate_error``, which of the driver's errors become an
+:exc:`~opus_import.importdb.super.ImportDBError`.
+
+``_execute`` sends one statement. It logs the statement when ``log_sql`` asks for it, and
+in a read-only run skips one the caller marks as mutating. Given a cursor, it runs the
+statement on it; given none, it opens one and commits once the statement has run, unless
+a transaction holds the statement. Its driver's failure comes out of it untranslated, so
+every caller goes through one of two helpers around it:
+
+- ``_run`` sends one statement as a unit of its own. Its ``failure`` names what failed
+  for the fatal log line, or is None when the caller reads the error and decides what to
+  log, as the schema's ``USE`` and the lock-waiting ``RENAME`` do. ``commit=False`` sends
+  a session setting without a commit, so that setting it never ends a transaction the
+  caller holds open.
+- ``_statements`` is a context manager around a unit of several statements, or of one
+  whose cursor the caller reads -- a row count, the server's report of an ``UPDATE``, a
+  streamed result. The unit commits once its body returns, unless a transaction holds it
+  or ``commit=False``; ``rollback=True`` rolls it back when it fails outside a
+  transaction, for a unit that must not stay half applied, such as repointing the cart,
+  carrying sessions over and a bulk load.
+
+Either way a failure of the driver is logged as fatal, as ``<failure>: <driver's error>``,
+unless failures are expected (:ref:`dev_guide_import_db_transactions`), and raised as an
+``ImportDBError`` from the driver's error, which is where ``retrying`` reads its code. A
+failure that is not the driver's is raised as it is, unlogged.
+``_execute_and_fetchall``, ``_commit`` and ``_rollback`` are units of their own; a failed
+rollback is raised unlogged, because its caller reports the failure that called for it.
+
+A connection constructed without a logger gets
+:data:`~opus_import.importdb.statements.NULL_LOGGER`, which discards what it is given, so
+no caller tests for a logger before it logs. What a connection given no logger does
+differently is only one thing: it leaves the process-wide warning handler alone
+(:ref:`dev_guide_import_db_siblings`).
 
 .. _dev_guide_import_db_transactions:
 

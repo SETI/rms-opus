@@ -400,95 +400,37 @@ class ImportDBMySQL(ImportDBSuper):
 
             if not MYSQLDB_AVAILABLE:
                 self.read_only = True
-                if self.logger:
-                    self.logger.log(
-                        'warning',
-                        'Python package MySQLdb not available - simulating all '
-                        + 'database accesses!',
-                    )
+                self.logger.log(
+                    'warning',
+                    'Python package MySQLdb not available - simulating all database accesses!',
+                )
 
             self.default_engine = 'INNODB'
 
             if not MYSQLDB_AVAILABLE:
                 self.conn = None
-                if self.logger:
-                    self.logger.log(
-                        'info',
-                        f'[SIM] Connected to MySQL server "{self.db_hostname}" '
-                        + f'as "{self.settings.user}"',
-                    )
+                self.logger.log(
+                    'info',
+                    f'[SIM] Connected to MySQL server "{self.db_hostname}" '
+                    + f'as "{self.settings.user}"',
+                )
             else:
-                try:
+                with self._statements(
+                    f'Unable to connect to MySQL server "{self.db_hostname}"', commit=False
+                ):
                     self.conn = MySQLdb.connect(
                         host=self.db_hostname,
                         user=self.settings.user,
                         passwd=self.settings.password,
                         local_infile=self.bulk_load,
                     )
-                except MySQLdb.Error as e:
-                    if self.logger:
-                        self.logger.log(
-                            'fatal',
-                            'Unable to connect to MySQL server ' + f'"{self.db_hostname}": {e}',
-                        )
-                    raise ImportDBError(e) from e
+                self.logger.log(
+                    'info',
+                    f'Connected to MySQL server "{self.db_hostname}" as "{self.settings.user}"',
+                )
+                self._use_schema()
 
-                if self.logger:
-                    self.logger.log(
-                        'info',
-                        f'Connected to MySQL server "{self.db_hostname}" '
-                        + f'as "{self.settings.user}"',
-                    )
-
-                try:
-                    cmd = f'USE {self.quote_identifier(self.db_schema)}'
-                    self._execute(cmd)
-                except MySQLdb.Error as e:
-                    err_code = e.args[0] if e.args else None
-                    if err_code == ERR_UNKNOWN_DATABASE and self.read_only:
-                        message = (
-                            f'Database "{self.db_schema}" does not exist, and a read-only '
-                            'run does not create it'
-                        )
-                        if self.logger:
-                            self.logger.log('fatal', message)
-                        raise ImportDBError(message) from e
-                    if err_code == ERR_UNKNOWN_DATABASE:
-                        try:
-                            cmd = f'CREATE DATABASE {self.quote_identifier(self.db_schema)}'
-                            self._execute(cmd)
-                        except MySQLdb.Error as create_err:
-                            if self.logger:
-                                self.logger.log(
-                                    'fatal',
-                                    f'Unable to create new database "{self.db_schema}"'
-                                    + f': {create_err}',
-                                )
-                            raise ImportDBError(create_err) from create_err
-                        if self.logger:
-                            self.logger.log('warning', f'  Created new database "{self.db_schema}"')
-
-                        try:
-                            cmd = f'USE {self.quote_identifier(self.db_schema)}'
-                            self._execute(cmd)
-                        except MySQLdb.Error as use_err:
-                            if self.logger:
-                                self.logger.log(
-                                    'fatal',
-                                    'Unable to use new database '
-                                    + f'"{self.db_schema}": {use_err}',
-                                )
-                            raise ImportDBError(use_err) from use_err
-                    else:
-                        if self.logger:
-                            self.logger.log(
-                                'fatal',
-                                'Unable to use existing database ' + f'"{self.db_schema}": {e}',
-                            )
-                        raise ImportDBError(e) from e
-
-            if self.logger:
-                self.logger.log('info', f'  Using database "{self.db_schema}"')
+            self.logger.log('info', f'  Using database "{self.db_schema}"')
 
             # We keep a cached list of table names so we don't have to keep doing
             # SQL queries - go ahead and populate it now
@@ -502,32 +444,57 @@ class ImportDBMySQL(ImportDBSuper):
                 cmd = 'SELECT VERSION()'
                 res = self._execute_and_fetchall(cmd, '__init__')
                 self.mysql_version = res[0][0]
-                if self.logger:
-                    self.logger.log('info', f'  MySQL version: {self.mysql_version}')
+                self.logger.log('info', f'  MySQL version: {self.mysql_version}')
 
-                try:
-                    cmd = (
-                        "set sql_mode = 'NO_ZERO_DATE,NO_ZERO_IN_DATE,"
-                        'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,'
-                        'STRICT_ALL_TABLES'
-                    )
-                    if self.mysql_version[0] == '5':
-                        cmd += ',NO_AUTO_CREATE_USER'
-                    cmd += "'"
-                    self._execute(cmd)
-                except MySQLdb.Error as e:
-                    self._log_failure(f'Failed to set STRICT_ALL_TABLES mode: {e}')
-                    raise ImportDBError(e) from e
+                cmd = (
+                    "set sql_mode = 'NO_ZERO_DATE,NO_ZERO_IN_DATE,"
+                    'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,'
+                    'STRICT_ALL_TABLES'
+                )
+                if self.mysql_version[0] == '5':
+                    cmd += ',NO_AUTO_CREATE_USER'
+                cmd += "'"
+                self._run(cmd, failure='Failed to set STRICT_ALL_TABLES mode')
 
-                try:
-                    # Several import processes write one schema at once, so a locking
-                    # read locks only the rows it returns and takes no gap locks.
-                    self._execute('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED')
-                except MySQLdb.Error as e:
-                    self._log_failure(f'Failed to set the READ COMMITTED isolation level: {e}')
-                    raise ImportDBError(e) from e
+                # Several import processes write one schema at once, so a locking read
+                # locks only the rows it returns and takes no gap locks.
+                self._run(
+                    'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED',
+                    failure='Failed to set the READ COMMITTED isolation level',
+                )
 
                 self._prepare_import_session()
+
+    def _use_schema(self) -> None:
+        """Make the schema the connection's default, creating it first if it is absent.
+
+        A read-only connection never creates it: an absent schema is an error.
+
+        Raises:
+            ImportDBError: If the schema can be neither used nor created, or is absent on
+                a read-only connection.
+        """
+        use = f'USE {self.quote_identifier(self.db_schema)}'
+        try:
+            # The server's refusal is read here, to tell an absent schema from any other.
+            self._run(use, failure=None)
+        except ImportDBError as e:
+            if self._error_code(e) != ERR_UNKNOWN_DATABASE:
+                self._log_failure(f'Unable to use existing database "{self.db_schema}": {e}')
+                raise
+            if self.read_only:
+                message = (
+                    f'Database "{self.db_schema}" does not exist, and a read-only run does '
+                    'not create it'
+                )
+                self._log_failure(message)
+                raise ImportDBError(message) from e.__cause__
+            self._run(
+                f'CREATE DATABASE {self.quote_identifier(self.db_schema)}',
+                failure=f'Unable to create new database "{self.db_schema}"',
+            )
+            self.logger.log('warning', f'  Created new database "{self.db_schema}"')
+            self._run(use, failure=f'Unable to use new database "{self.db_schema}"')
 
     def _prepare_import_session(self) -> None:
         """Choose the bulk-load path, and keep the import's writes out of the binary log.
@@ -551,34 +518,32 @@ class ImportDBMySQL(ImportDBSuper):
             self.bulk_load_path = BULK_LOAD_PATH_FILE
             self._log_bulk_load_path()
         else:
+            # A refusal is the server's configuration, reported below and not fatal.
             try:
-                self._execute('SET GLOBAL local_infile = ON')
-            except MySQLdb.Error as e:
+                self._run('SET GLOBAL local_infile = ON', failure=None)
+            except ImportDBError as e:
                 self._log_bulk_load_path(
                     'the server refuses local files and this account may not change that '
                     f'({e}); an administrator can run "SET GLOBAL local_infile = ON", or set '
                     "local_infile = ON in the server's configuration"
                 )
             else:
-                if self.logger:
-                    self.logger.log('info', "  Turned on the server's local_infile")
+                self.logger.log('info', "  Turned on the server's local_infile")
                 self.bulk_load_path = BULK_LOAD_PATH_FILE
                 self._log_bulk_load_path()
         if log_bin:
             try:
-                self._execute('SET sql_log_bin = 0')
-            except MySQLdb.Error as e:
-                if self.logger:
-                    self.logger.log(
-                        'info',
-                        '  The server writes a binary log and this account may not turn it '
-                        f'off for the import ({e}); starting the server with --skip-log-bin, '
-                        'or granting the account SESSION_VARIABLES_ADMIN, saves writing '
-                        'every imported row to it',
-                    )
+                self._run('SET sql_log_bin = 0', failure=None)
+            except ImportDBError as e:
+                self.logger.log(
+                    'info',
+                    '  The server writes a binary log and this account may not turn it '
+                    f'off for the import ({e}); starting the server with --skip-log-bin, '
+                    'or granting the account SESSION_VARIABLES_ADMIN, saves writing '
+                    'every imported row to it',
+                )
             else:
-                if self.logger:
-                    self.logger.log('info', "  The import's writes skip the binary log")
+                self.logger.log('info', "  The import's writes skip the binary log")
 
     def _log_bulk_load_path(self, reason: str | None = None) -> None:
         """Log which path `bulk_load_rows` writes rows by, on the line the harness reads.
@@ -586,9 +551,8 @@ class ImportDBMySQL(ImportDBSuper):
         Parameters:
             reason: Why the path is `BULK_LOAD_PATH_INSERT`, or None for no reason.
         """
-        if self.logger:
-            because = '' if reason is None else f' ({reason})'
-            self.logger.log('info', f'  {BULK_LOAD_PATH_PREFIX}{self.bulk_load_path}{because}')
+        because = '' if reason is None else f' ({reason})'
+        self.logger.log('info', f'  {BULK_LOAD_PATH_PREFIX}{self.bulk_load_path}{because}')
 
     def _execute(
         self,
@@ -600,7 +564,7 @@ class ImportDBMySQL(ImportDBSuper):
         """Execute one statement, or do nothing at all when the driver is absent.
 
         Parameters:
-            cmd: The statement, parameterized as `ImportDBSuper._execute` requires.
+            cmd: The statement, parameterized as `StatementRunner._execute` requires.
             param_list: The parameters its placeholders consume, or None.
             cur: An open cursor to run on, or None to open one and commit afterwards.
             mutates: True if the statement changes the database.
@@ -609,13 +573,40 @@ class ImportDBMySQL(ImportDBSuper):
             return
         super()._execute(cmd, param_list, cur=cur, mutates=mutates)
 
+    def _run_statement(self, cur: Any, cmd: str, param_list: Sequence[Any] | None) -> None:
+        """Run one statement on a MySQLdb cursor.
+
+        Parameters:
+            cur: An open cursor.
+            cmd: The statement.
+            param_list: The parameters its placeholders consume, or None.
+
+        Raises:
+            MySQLdb.Error: If the server rejects it.
+        """
+        cur.execute(cmd, param_list)
+
+    def _translate_error(self, error: Exception) -> ImportDBError | None:
+        """Return an `ImportDBError` for a MySQLdb error, which it is raised from.
+
+        Parameters:
+            error: A failure raised while statements ran.
+
+        Returns:
+            The import's error, whose text is the driver's, for a `MySQLdb.Error`; None
+            for any other failure.
+        """
+        if MYSQLDB_AVAILABLE and isinstance(error, MySQLdb.Error):
+            return ImportDBError(error)
+        return None
+
     def _execute_and_fetchall(
         self, cmd: str, func_name: str, param_list: Sequence[Any] | None = None
     ) -> Sequence[ResultRow]:
         """Execute one query and return every row of its result.
 
         Parameters:
-            cmd: The query, parameterized as `ImportDBSuper._execute` requires.
+            cmd: The query, parameterized as `StatementRunner._execute` requires.
             func_name: The calling method's name, used in the failure message.
             param_list: The parameters its placeholders consume, or None.
 
@@ -628,17 +619,7 @@ class ImportDBMySQL(ImportDBSuper):
         """
         if not MYSQLDB_AVAILABLE:
             return []
-
-        try:
-            with self.conn.cursor() as cur:
-                self._execute(cmd, param_list, cur=cur)
-                if not self._in_transaction:
-                    self.conn.commit()
-                rows: Sequence[ResultRow] = cur.fetchall()
-                return rows
-        except MySQLdb.Error as e:
-            self._log_failure(f'Failed in {func_name}: {e}')
-            raise ImportDBError(e) from e
+        return super()._execute_and_fetchall(cmd, func_name, param_list)
 
     def quote_identifier(self, s: str) -> str:
         """Return `s` backtick-quoted for use as an identifier.
@@ -854,27 +835,19 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
             # table_exists caches the table names, which we need below for read_only
             if not self.table_exists(table_name):
                 if ignore_if_not_exists:
-                    if self.logger:
-                        self.logger.log('debug', f'drop_table "{table_name}" - no table found')
+                    self.logger.log('debug', f'drop_table "{table_name}" - no table found')
                 else:
                     self._log_failure(f'Attempted to drop table "{table_name}" that doesn\'t exist')
                     raise ImportDBError()
             else:
-                try:
-                    if table_name == generations.OBS_GENERAL_VIEW:
-                        cmd = self._drop_obs_general_statement()
-                    else:
-                        cmd = f'DROP TABLE {self.quote_identifier(table_name)}'
-                    self._execute(cmd, mutates=True)
-                except MySQLdb.Error as e:
-                    self._log_failure(f'Failed in drop_table on "{table_name}": {e}')
-                    raise ImportDBError(e) from e
+                if table_name == generations.OBS_GENERAL_VIEW:
+                    cmd = self._drop_obs_general_statement()
+                else:
+                    cmd = f'DROP TABLE {self.quote_identifier(table_name)}'
+                self._run(cmd, failure=f'Failed in drop_table on "{table_name}"', mutates=True)
 
-                if self.logger:
-                    if self.read_only:
-                        self.logger.log('debug', f'[SIM] Dropped table "{table_name}"')
-                    else:
-                        self.logger.log('debug', f'Dropped table "{table_name}"')
+                simulated = '[SIM] ' if self.read_only else ''
+                self.logger.log('debug', f'{simulated}Dropped table "{table_name}"')
 
                 # __init__ populates the cache and `forget_table_names` refills it at once,
                 # so it is a set from the moment the instance exists; the None is only the
@@ -922,16 +895,14 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
             cmd = 'RENAME TABLE ' + ', '.join(f'{q(old)} TO {q(new)}' for old, new in renames)
             if self.read_only:
                 self._execute(cmd, mutates=True)
-                if self.logger:
-                    self.logger.log('debug', f'[SIM] Renamed tables: {cmd}')
+                self.logger.log('debug', f'[SIM] Renamed tables: {cmd}')
                 return
 
             self._execute_waiting_for_locks(
                 cmd, 'RENAME TABLE', lock_wait_timeout_s=lock_wait_timeout_s, attempts=attempts
             )
 
-            if self.logger:
-                self.logger.log('debug', f'Renamed tables: {cmd}')
+            self.logger.log('debug', f'Renamed tables: {cmd}')
             assert self._table_names is not None
             for old, new in renames:
                 if old in self._table_names:
@@ -1051,17 +1022,10 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
             )
             cmd += f' ENGINE={self.default_engine} STATS_SAMPLE_PAGES={STATS_SAMPLE_PAGES}\n'
 
-            try:
-                self._execute(cmd, mutates=True)
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to create table "{table_name}": {e}')
-                raise ImportDBError(e) from e
+            self._run(cmd, failure=f'Failed to create table "{table_name}"', mutates=True)
 
-            if self.logger:
-                if self.read_only:
-                    self.logger.log('debug', f'[SIM] Created table "{table_name}"')
-                else:
-                    self.logger.log('debug', f'Created table "{table_name}"')
+            simulated = '[SIM] ' if self.read_only else ''
+            self.logger.log('debug', f'{simulated}Created table "{table_name}"')
             if not self.read_only:
                 # A read-only run created nothing, so the cache does not claim it did:
                 # a later read of the table would expect it to be there.
@@ -1099,17 +1063,17 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
         with self._restoring(lambda: self._set_lock_wait_timeout(previous, what)):
             for attempt in range(1, attempts + 1):
                 try:
-                    self._execute(cmd, mutates=True)
+                    # A timed-out attempt is read here, and logged by what comes of it.
+                    self._run(cmd, failure=None, mutates=True)
                     return
-                except MySQLdb.Error as e:
-                    timed_out = bool(e.args) and e.args[0] == ERR_LOCK_WAIT_TIMEOUT
+                except ImportDBError as e:
+                    timed_out = self._error_code(e) == ERR_LOCK_WAIT_TIMEOUT
                     if timed_out and attempt < attempts:
-                        if self.logger:
-                            self.logger.log(
-                                'info',
-                                f'  {what} waited {lock_wait_timeout_s} s for a lock '
-                                f'(attempt {attempt} of {attempts}); trying again',
-                            )
+                        self.logger.log(
+                            'info',
+                            f'  {what} waited {lock_wait_timeout_s} s for a lock '
+                            f'(attempt {attempt} of {attempts}); trying again',
+                        )
                         continue
                     if timed_out:
                         self._log_failure(
@@ -1119,7 +1083,7 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
                         )
                     else:
                         self._log_failure(f'Failed in {what}: {e}')
-                    raise ImportDBError(e) from e
+                    raise
 
     def _set_lock_wait_timeout(self, seconds: object, what: str) -> None:
         """Set the session's ``lock_wait_timeout``.
@@ -1131,11 +1095,11 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
         Raises:
             ImportDBError: If the server rejects it.
         """
-        try:
-            self._execute('SET SESSION lock_wait_timeout = %s', [seconds])
-        except MySQLdb.Error as e:
-            self._log_failure(f'Failed setting lock_wait_timeout for {what}: {e}')
-            raise ImportDBError(e) from e
+        self._run(
+            'SET SESSION lock_wait_timeout = %s',
+            [seconds],
+            failure=f'Failed setting lock_wait_timeout for {what}',
+        )
 
     def create_obs_general_view(
         self,
@@ -1195,11 +1159,7 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
                     attempts=attempts,
                 )
                 return
-            try:
-                self._execute(cmd, mutates=True)
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to create the view "obs_general": {e}')
-                raise ImportDBError(e) from e
+            self._run(cmd, failure='Failed to create the view "obs_general"', mutates=True)
 
     def drop_obs_general_view(self) -> None:
         """Drop the ``obs_general`` view, if the schema has it.
@@ -1212,11 +1172,11 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
         """
         if self._obs_general_type() != _VIEW_TABLE_TYPE:
             return
-        try:
-            self._execute(f'DROP VIEW `{generations.OBS_GENERAL_VIEW}`', mutates=True)
-        except MySQLdb.Error as e:
-            self._log_failure(f'Failed to drop the view "obs_general": {e}')
-            raise ImportDBError(e) from e
+        self._run(
+            f'DROP VIEW `{generations.OBS_GENERAL_VIEW}`',
+            failure='Failed to drop the view "obs_general"',
+            mutates=True,
+        )
 
     def _obs_general_type(self) -> str | None:
         """Return what ``obs_general`` is: ``VIEW``, ``BASE TABLE``, or None when absent.
@@ -1502,11 +1462,11 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
             self._ddl_buffer_bounds = (current, share, threads)
             self._ddl_buffer_size = current
         if server_tmpdir is not None:
-            try:
-                self._execute('SET SESSION innodb_tmpdir = %s', [server_tmpdir])
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to prepare the session for index builds: {e}')
-                raise ImportDBError(e) from e
+            self._run(
+                'SET SESSION innodb_tmpdir = %s',
+                [server_tmpdir],
+                failure='Failed to prepare the session for index builds',
+            )
 
     def _size_index_sort(self, sort_bytes: int, key_count: int) -> None:
         """Size this session's ``innodb_ddl_buffer_size`` for the next index build.
@@ -1535,11 +1495,11 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
         size = min(ceiling, max(current, sort_bytes))
         if size == self._ddl_buffer_size:
             return
-        try:
-            self._execute('SET SESSION innodb_ddl_buffer_size = %s', [size])
-        except MySQLdb.Error as e:
-            self._log_failure(f'Failed to size the sort for an index build: {e}')
-            raise ImportDBError(e) from e
+        self._run(
+            'SET SESSION innodb_ddl_buffer_size = %s',
+            [size],
+            failure='Failed to size the sort for an index build',
+        )
         self._ddl_buffer_size = size
 
     def run_ddl(self, cmd: str) -> None:
@@ -1552,11 +1512,7 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
             ImportDBError: If the server rejects it.
         """
         with self._operation('run_ddl'):
-            try:
-                self._execute(cmd, mutates=True)
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed in "{cmd}": {e}')
-                raise ImportDBError(e) from e
+            self._run(cmd, failure=f'Failed in "{cmd}"', mutates=True)
             self._table_info_cache.clear()
 
     def repoint_cart(self, generation: int) -> tuple[int, int]:
@@ -1598,19 +1554,16 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                 self._execute(update, [generation] * 4, mutates=True)
                 self._execute(delete, [generation] * 2, mutates=True)
                 return 0, 0
-            try:
-                with self.conn.cursor() as cur:
-                    self._execute(update, [generation] * 4, cur=cur, mutates=True)
-                    pointed = int(cur.rowcount)
-                    self._execute(delete, [generation] * 2, cur=cur, mutates=True)
-                    deleted = int(cur.rowcount)
-                if not self._in_transaction:
-                    self.conn.commit()
-            except MySQLdb.Error as e:
-                if not self._in_transaction:
-                    self.conn.rollback()
-                self._log_failure(f'Failed to point the cart at generation {generation}: {e}')
-                raise ImportDBError(e) from e
+            with (
+                self._statements(
+                    f'Failed to point the cart at generation {generation}', rollback=True
+                ),
+                self.conn.cursor() as cur,
+            ):
+                self._execute(update, [generation] * 4, cur=cur, mutates=True)
+                pointed = int(cur.rowcount)
+                self._execute(delete, [generation] * 2, cur=cur, mutates=True)
+                deleted = int(cur.rowcount)
         return pointed, deleted
 
     def carry_over_sessions(self, source_schema: str) -> CarriedOver:
@@ -1682,21 +1635,20 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                 'JOIN `obs_general` AS `n` ON `n`.`opus_id` = `c`.`opus_id` '
                 'JOIN `django_session` AS `s` ON `s`.`session_key` = `c`.`session_id`',
             )
-            try:
-                with self.conn.cursor() as cur:
-                    for cmd in reads:
-                        self._execute(cmd, cur=cur)
-                        rows = cur.fetchall()
-                    source_cart_rows = rows[0][0]
-                    counts = []
-                    for cmd in writes:
-                        self._execute(cmd, cur=cur, mutates=True)
-                        counts.append(cur.rowcount)
-                self.conn.commit()
-            except MySQLdb.Error as e:
-                self._rollback()
-                self._log_failure(f'Failed to carry sessions and carts over from {source}: {e}')
-                raise ImportDBError(e) from e
+            with (
+                self._statements(
+                    f'Failed to carry sessions and carts over from {source}', rollback=True
+                ),
+                self.conn.cursor() as cur,
+            ):
+                for cmd in reads:
+                    self._execute(cmd, cur=cur)
+                    rows = cur.fetchall()
+                source_cart_rows = rows[0][0]
+                counts = []
+                for cmd in writes:
+                    self._execute(cmd, cur=cur, mutates=True)
+                    counts.append(cur.rowcount)
         return CarriedOver(
             sessions=int(counts[2]),
             cart_rows=int(counts[3]),
@@ -1752,11 +1704,10 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
         Raises:
             ImportDBError: If the server rejects it.
         """
-        try:
-            self._execute(f'SET SESSION foreign_key_checks = {1 if enabled else 0}')
-        except MySQLdb.Error as e:
-            self._log_failure(f'Failed setting foreign_key_checks: {e}')
-            raise ImportDBError(e) from e
+        self._run(
+            f'SET SESSION foreign_key_checks = {1 if enabled else 0}',
+            failure='Failed setting foreign_key_checks',
+        )
 
     def close(self) -> None:
         """Close the connection; an instance without the driver has none to close."""
@@ -1786,18 +1737,10 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
         """
         with self._operation('analyze_table'):
             cmd = f'ANALYZE TABLE {self.quote_identifier(table_name)}'
+            self._run(cmd, failure=f'Failed to analyze table "{table_name}"', mutates=True)
 
-            try:
-                self._execute(cmd, mutates=True)
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to analyze table "{table_name}": {e}')
-                raise ImportDBError(e) from e
-
-            if self.logger:
-                if self.read_only:
-                    self.logger.log('debug', f'[SIM] Analyzed table "{table_name}"')
-                else:
-                    self.logger.log('debug', f'Analyzed table "{table_name}"')
+            simulated = '[SIM] ' if self.read_only else ''
+            self.logger.log('debug', f'{simulated}Analyzed table "{table_name}"')
 
     def insert_row(self, table_name: str, row: DBRow) -> None:
         """Insert one row.
@@ -1820,12 +1763,9 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                 f'({self._quoted_column_list(sorted_column_names)}) '
                 f'VALUES({placeholders})'
             )
-
-            try:
-                self._execute(cmd, param_list, mutates=True)
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to insert row into "{table_name}": {e}')
-                raise ImportDBError(e) from e
+            self._run(
+                cmd, param_list, failure=f'Failed to insert row into "{table_name}"', mutates=True
+            )
 
     def insert_rows(self, table_name: str, rows: Sequence[DBRow]) -> None:
         """Insert multiple rows, a thousand at a time.
@@ -1866,12 +1806,12 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                     f'({self._quoted_column_list(sorted_column_names)}) VALUES'
                     + ','.join(value_tuples)
                 )
-
-                try:
-                    self._execute(cmd, param_list, mutates=True)
-                except MySQLdb.Error as e:
-                    self._log_failure(f'Failed to insert row into "{table_name}": {e}')
-                    raise ImportDBError(e) from e
+                self._run(
+                    cmd,
+                    param_list,
+                    failure=f'Failed to insert row into "{table_name}"',
+                    mutates=True,
+                )
 
     def bulk_load_rows(
         self, table_name: str, rows: Sequence[DBRow], guard: LoadGuard | None = None
@@ -2037,24 +1977,21 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
             "CHARACTER SET utf8mb4 FIELDS TERMINATED BY '\\t' ESCAPED BY '\\\\' "
             f"LINES TERMINATED BY '\\n' ({self._quoted_column_list(column_names)})"
         )
-        try:
-            with self.conn.cursor() as cur:
+        with (
+            self._statements(f'Failed to bulk load into "{table_name}"', rollback=True),
+            self.conn.cursor() as cur,
+        ):
+            try:
                 self._execute(cmd, [path], cur=cur, mutates=True)
-                problem = self._check_load(cur, row_count)
-                if problem is not None:
-                    if not self._in_transaction:
-                        self.conn.rollback()
-                    self._log_failure(f'Bulk load into "{table_name}": {problem}')
-                    raise ImportDBError(f'Bulk load into "{table_name}": {problem}')
-                if not self._in_transaction:
-                    self.conn.commit()
-        except MySQLdb.Error as e:
-            if not self._in_transaction:
-                self.conn.rollback()
-            if e.args and e.args[0] in ERRS_LOCAL_INFILE_REFUSED:
-                raise _LocalInfileRefusedError(e) from e
-            self._log_failure(f'Failed to bulk load into "{table_name}": {e}')
-            raise ImportDBError(e) from e
+            except MySQLdb.Error as e:
+                # A refusal is not a failure: the caller writes the rows another way.
+                if self._error_code(e) in ERRS_LOCAL_INFILE_REFUSED:
+                    raise _LocalInfileRefusedError(e) from e
+                raise
+            problem = self._check_load(cur, row_count)
+            if problem is not None:
+                self._log_failure(f'Bulk load into "{table_name}": {problem}')
+                raise ImportDBError(f'Bulk load into "{table_name}": {problem}')
 
     def _check_load(self, cur: Any, row_count: int) -> str | None:
         """Return what went wrong with the load just run on a cursor, or None.
@@ -2136,16 +2073,13 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
             if not MYSQLDB_AVAILABLE or self.read_only:
                 self._execute(cmd, param_list, mutates=True)
                 return 0
-            try:
-                with self.conn.cursor() as cur:
-                    self._execute(cmd, param_list, cur=cur, mutates=True)
-                    # Read before the commit, which replaces the connection's report.
-                    match = _UPDATE_INFO_RE.search(self.conn.info() or '')
-                if not self._in_transaction:
-                    self.conn.commit()
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to update row in "{table_name}": {e}')
-                raise ImportDBError(e) from e
+            with (
+                self._statements(f'Failed to update row in "{table_name}"'),
+                self.conn.cursor() as cur,
+            ):
+                self._execute(cmd, param_list, cur=cur, mutates=True)
+                # Read before the commit, which replaces the connection's report.
+                match = _UPDATE_INFO_RE.search(self.conn.info() or '')
             return int(match['matched']) if match is not None else 0
 
     def conditional_update(
@@ -2180,16 +2114,13 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
         if not MYSQLDB_AVAILABLE or self.read_only:
             self._execute(cmd, params, mutates=True)
             return -1
-        with self._operation('conditional_update'):
-            try:
-                with self.conn.cursor() as cur:
-                    self._execute(cmd, params, cur=cur, mutates=True)
-                    changed = int(cur.rowcount)
-                if not self._in_transaction:
-                    self.conn.commit()
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to update rows in "{table_name}": {e}')
-                raise ImportDBError(e) from e
+        with (
+            self._operation('conditional_update'),
+            self._statements(f'Failed to update rows in "{table_name}"'),
+            self.conn.cursor() as cur,
+        ):
+            self._execute(cmd, params, cur=cur, mutates=True)
+            changed = int(cur.rowcount)
         return changed
 
     def upsert_row(self, table_name: str, key_name: str, row: DBRow) -> None:
@@ -2231,12 +2162,12 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                 # here carries a single row, so each new value is already at hand as a
                 # bound parameter.
                 cmd += ' ON DUPLICATE KEY UPDATE ' + ','.join(assign_list)
-
-            try:
-                self._execute(cmd, param_list + dup_param_list, mutates=True)
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to insert row into "{table_name}": {e}')
-                raise ImportDBError(e) from e
+            self._run(
+                cmd,
+                param_list + dup_param_list,
+                failure=f'Failed to insert row into "{table_name}"',
+                mutates=True,
+            )
 
     def upsert_rows(self, table_name: str, key_name: str, rows: Sequence[DBRow]) -> None:
         """Insert or update multiple rows, a packet of rows per statement.
@@ -2309,12 +2240,12 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                         # no ON DUPLICATE KEY UPDATE after it would name a row nothing
                         # refers to.
                         cmd += f' AS {row_alias} ON DUPLICATE KEY UPDATE ' + assign_list
-
-                    try:
-                        self._execute(cmd, param_list, mutates=True)
-                    except MySQLdb.Error as e:
-                        self._log_failure(f'Failed to insert row into "{table_name}": {e}')
-                        raise ImportDBError(e) from e
+                    self._run(
+                        cmd,
+                        param_list,
+                        failure=f'Failed to insert row into "{table_name}"',
+                        mutates=True,
+                    )
 
     def delete_rows(
         self,
@@ -2352,12 +2283,12 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
             cmd = f'DELETE FROM {self.quote_identifier(table_name)}'  # nosec B608
             if where:
                 cmd += f' WHERE {where}'
-
-            try:
-                self._execute(cmd, list(where_params) if where_params else None, mutates=True)
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to delete rows from "{table_name}": {e}')
-                raise ImportDBError(e) from e
+            self._run(
+                cmd,
+                list(where_params) if where_params else None,
+                failure=f'Failed to delete rows from "{table_name}"',
+                mutates=True,
+            )
 
     def delete_joined_rows(
         self,
@@ -2396,11 +2327,12 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                 f'JOIN {q(parent_table)} AS {parent} '
                 f'ON {parent}.{q(parent_column)} = {child}.{q(join_column)} WHERE {where}'
             )
-            try:
-                self._execute(cmd, list(where_params), mutates=True)
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to delete rows from "{table_name}": {e}')
-                raise ImportDBError(e) from e
+            self._run(
+                cmd,
+                list(where_params),
+                failure=f'Failed to delete rows from "{table_name}"',
+                mutates=True,
+            )
 
     def general_select(
         self, cmd: str, param_list: Sequence[Any] | None = None
@@ -2447,19 +2379,17 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
         """
         if not MYSQLDB_AVAILABLE:
             return
-        with self._operation('stream_select'):
-            try:
-                with self.conn.cursor(MySQLdb.cursors.SSCursor) as cur:
-                    self._execute('SELECT ' + cmd, param_list, cur=cur)
-                    while True:
-                        rows = cur.fetchmany(STREAM_FETCH_ROWS)
-                        if not rows:
-                            break
-                        yield from rows
-                self.conn.commit()
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed in stream_select: {e}')
-                raise ImportDBError(e) from e
+        with (
+            self._operation('stream_select'),
+            self._statements('Failed in stream_select'),
+            self.conn.cursor(MySQLdb.cursors.SSCursor) as cur,
+        ):
+            self._execute('SELECT ' + cmd, param_list, cur=cur)
+            while True:
+                rows = cur.fetchmany(STREAM_FETCH_ROWS)
+                if not rows:
+                    break
+                yield from rows
 
     def list_junction_mismatches(
         self,
@@ -2556,11 +2486,7 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                 error, so that `ImportDBSuper.retrying` reads its code.
         """
         if MYSQLDB_AVAILABLE:
-            try:
-                self.conn.commit()
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed committing a transaction: {e}')
-                raise ImportDBError(e) from e
+            super()._commit()
 
     def _rollback(self) -> None:
         """Roll back the connection's open transaction; nothing when the driver is absent.
@@ -2570,10 +2496,7 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                 error.
         """
         if MYSQLDB_AVAILABLE:
-            try:
-                self.conn.rollback()
-            except MySQLdb.Error as e:
-                raise ImportDBError(e) from e
+            super()._rollback()
 
     @staticmethod
     def _error_code(exc: BaseException) -> int | None:
@@ -2679,20 +2602,17 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
             if not MYSQLDB_AVAILABLE or self.read_only:
                 self._execute(cmd, [key], mutates=True)
                 return self._simulated_count(table_name, column, key_column, key)
-            try:
-                with self.conn.cursor() as cur:
-                    self._execute(cmd, [key], cur=cur, mutates=True)
-                    if cur.rowcount != 1:
-                        raise ImportDBError(
-                            f'"{table_name}" has no row whose {key_column} is {key!r} to count in'
-                        )
-                    self._execute('SELECT LAST_INSERT_ID()', cur=cur)
-                    value = cur.fetchall()[0][0]
-                if not self._in_transaction:
-                    self.conn.commit()
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to count in "{table_name}": {e}')
-                raise ImportDBError(e) from e
+            with (
+                self._statements(f'Failed to count in "{table_name}"'),
+                self.conn.cursor() as cur,
+            ):
+                self._execute(cmd, [key], cur=cur, mutates=True)
+                if cur.rowcount != 1:
+                    raise ImportDBError(
+                        f'"{table_name}" has no row whose {key_column} is {key!r} to count in'
+                    )
+                self._execute('SELECT LAST_INSERT_ID()', cur=cur)
+                value = cur.fetchall()[0][0]
         return int(value)
 
     def insert_rows_keeping_existing(
@@ -2725,11 +2645,9 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                 + ','.join(value_tuples)
                 + f' ON DUPLICATE KEY UPDATE {q(key_name)} = {q(key_name)}'
             )
-            try:
-                self._execute(cmd, param_list, mutates=True)
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to insert row into "{table_name}": {e}')
-                raise ImportDBError(e) from e
+            self._run(
+                cmd, param_list, failure=f'Failed to insert row into "{table_name}"', mutates=True
+            )
 
     def lock_first_row(
         self,
@@ -2810,13 +2728,13 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
         if not MYSQLDB_AVAILABLE:
             return
         with self._operation('set_idle_timeout'):
-            try:
-                # A session setting, not a change to commit: run without a commit.
-                with self.conn.cursor() as cur:
-                    self._execute('SET SESSION wait_timeout = %s', [seconds], cur=cur)
-            except MySQLdb.Error as e:
-                self._log_failure(f'Failed to set wait_timeout: {e}')
-                raise ImportDBError(e) from e
+            # A session setting, not a change to commit: run without a commit.
+            self._run(
+                'SET SESSION wait_timeout = %s',
+                [seconds],
+                failure='Failed to set wait_timeout',
+                commit=False,
+            )
 
     def last_insert_id(self) -> int:
         """Return ``LAST_INSERT_ID()``, the key this connection's last insert generated.

@@ -234,3 +234,23 @@ wrote it.
   (`importdb/settings.py`); `get_db`'s signature is unchanged.
 - `super.py` and `mysql.py` are both over the 1000-line limit, as they were before; I3
   splits the first.
+
+### I2
+
+- Every statement goes through `importdb/statements.py`'s `StatementRunner`, the base of
+  `ImportDBSuper`: `_run` for one statement, `_statements` for a unit a site reads a
+  cursor in. A brand supplies `_run_statement` and `_translate_error` and nothing else of
+  the control flow. I3 leaves the module where it is: it is already out of `super.py`.
+- The arguments are the deliberate differences: `failure=None` where the caller reads
+  the error (`USE`, the lock-waiting `RENAME`, the tolerated `local_infile` and
+  `sql_log_bin`); `commit=False` for `wait_timeout`; `rollback=True` for the cart
+  repoint, the session carry-over and a bulk load.
+- `stream_select` and `carry_over_sessions` commit only outside a transaction now, as
+  every other unit does; neither is ever called inside one, and the capture is equal.
+- A connection given no logger has `NULL_LOGGER`. The one test of a logger left is
+  `_has_logger()` in `_enter`, which keeps a logger-less sibling from swapping
+  `warnings.showwarning`.
+- The import suite's server never sends `SET GLOBAL local_infile`, `SET sql_log_bin` or
+  `SET SESSION innodb_tmpdir`, and refuses a schema only as absent; those sites are
+  pinned by `tests/opus_import/test_importdb_mysql_statements.py` instead of the
+  capture.
