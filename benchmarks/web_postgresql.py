@@ -8,14 +8,16 @@ them are the ones a MySQL run makes; what differs is the server and the copy, an
 here (`PostgresWeb`):
 
 - **The copy.** A schema whose load left no completion record of the application layout
-  is refused (`PostgresWeb.require_copy`).
+  is refused, as is one that is not the load a clean ``brand_copy verify`` recorded, on
+  this server (`PostgresWeb.require_copy`, `require_verified_server`,
+  `require_verified_load`).
 - **The configuration.** The application connects through the server's socket directory,
   as the account running the harness (the database user of its name, admitted by
   ``peer`` with no password), to the copy's database, with the copy's schema on its
   search path (`PostgresWeb.database_section`, `PostgresWeb.client_environment`). A
-  measured side whose application connects anywhere else under that configuration, or
-  cannot connect at all, is refused before anything is saved or timed
-  (`PostgresWeb.require_served`).
+  measured side whose application connects anywhere else under that configuration (to
+  another server too, told by its identity), or cannot connect at all, is refused before
+  anything is saved or timed (`PostgresWeb.require_served`).
 - **The search tables.** The import refuses PostgreSQL, so the side's own reset option
   cannot empty them. One ``TRUNCATE`` empties ``user_searches`` and ``search_results``
   and leaves each identity where it was, so a new search's id is above every id the
@@ -53,11 +55,14 @@ from benchmarks.brand_copy import (
     APPLICATION_LAYOUT,
     SAVED_MARK,
     SAVED_SUFFIX,
+    CopyError,
+    completion_problems,
     read_postgres_completion,
 )
 from benchmarks.opus_config_file import DatabaseSection
 from benchmarks.pg_dialect import quote_identifier
 from benchmarks.pg_server import PORT, os_user
+from benchmarks.side_probe import SERVER_IDENTITY_QUERY
 from benchmarks.sides import SideError
 
 #: The directory each process of the machine is listed under.
@@ -67,6 +72,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from benchmarks.bench_server import MysqlServer
+    from benchmarks.brand_copy import VerifiedCopy
     from benchmarks.memory_scope import ScopeMemory
     from benchmarks.pg_server import PostgresServer
 
@@ -172,6 +178,49 @@ def saved_schema_name(schema: str) -> str:
             f'serve a copy with a shorter name'
         )
     return name
+
+
+def require_verified_server(copy: VerifiedCopy, datadir: Path) -> None:
+    """Refuse a PostgreSQL server other than the one a copy was verified on.
+
+    Parameters:
+        copy: The verified copy.
+        datadir: The data directory of the server about to be used.
+
+    Raises:
+        CopyError: Naming both data directories, if they differ.
+    """
+    if datadir.resolve() != copy.data_directory.resolve():
+        raise CopyError(
+            f'database {copy.database} was verified on the PostgreSQL server of '
+            f'{copy.data_directory}, not on the one of {datadir}'
+        )
+
+
+def require_verified_load(copy: VerifiedCopy, name: str, live: dict[str, Any] | None) -> None:
+    """Refuse a live copy that is not the load a copy's verification read.
+
+    A load deletes only its own dump directory's verifications, so a copy loaded again
+    from another dump keeps an older directory's; the completion record the live copy
+    holds says which load it is.
+
+    Parameters:
+        copy: The verified copy.
+        name: The copy read: ``postgresql`` or ``reload``.
+        live: The completion record the live copy holds now, or None.
+
+    Raises:
+        CopyError: Naming each difference and the ``verify`` command to run, if the live
+            record is not the one the verification recorded.
+    """
+    problems = completion_problems(name, live, copy.loads[name] or {})
+    if len(problems) > 0:
+        raise CopyError(
+            'the copy is not the load that was verified: '
+            + '; '.join(problems)
+            + f'; run python -m benchmarks.brand_copy verify --dir {copy.directory} '
+            f'--database {copy.database}'
+        )
 
 
 def require_alone(mysql: MysqlServer) -> None:
@@ -331,12 +380,20 @@ class PostgresWeb:
         database: The database holding the copy.
         schema: The copy's schema, which the application puts on its search path.
         cold_start_limit: The most `COLD_FIGURE` a cold start may leave.
+        verified: The copy's clean verification (`benchmarks.brand_copy.read_verified_copy`),
+            whose load the live copy must still be.
         saved_schema: The schema `save_rows` saves the copy's rows into.
         restore_pending: Whether the saved schema holds rows not yet put back.
     """
 
     def __init__(
-        self, server: PostgresServer, *, database: str, schema: str, cold_start_limit: int
+        self,
+        server: PostgresServer,
+        *,
+        database: str,
+        schema: str,
+        cold_start_limit: int,
+        verified: VerifiedCopy,
     ) -> None:
         """Describe the server and the copy; nothing is connected.
 
@@ -345,6 +402,7 @@ class PostgresWeb:
             database: The database holding the copy.
             schema: The copy's schema.
             cold_start_limit: The most `COLD_FIGURE` a cold start may leave.
+            verified: The copy's clean verification.
 
         Raises:
             ServerError: If the saved schema's name would be cut short.
@@ -353,6 +411,7 @@ class PostgresWeb:
         self.database = database
         self.schema = schema
         self.cold_start_limit = cold_start_limit
+        self.verified = verified
         self.saved_schema = saved_schema_name(schema)
         self.restore_pending = False
         self._saved_made = False
@@ -464,8 +523,10 @@ class PostgresWeb:
             its layout, its dump's fingerprint and when its load finished.
 
         Raises:
-            ServerError: If the schema has no completion record, or its load gave it one
-                text collation rather than the application layout.
+            ServerError: If the schema has no completion record, its load gave it one
+                text collation rather than the application layout, or the server or the
+                load is not the one `verified` names (`require_verified_server`,
+                `require_verified_load`).
         """
         record = read_postgres_completion(connection, self.schema)
         load = (
@@ -483,6 +544,11 @@ class PostgresWeb:
                 f'collation, not in the application layout the web application runs on: '
                 f'load it again with `{load} --replace`'
             )
+        try:
+            require_verified_server(self.verified, self.server.config.datadir)
+            require_verified_load(self.verified, 'postgresql', record)
+        except CopyError as err:
+            raise ServerError(str(err)) from err
         return {
             'database': self.database,
             'schema': self.schema,
@@ -491,19 +557,38 @@ class PostgresWeb:
             'finished': record.get('finished'),
         }
 
-    def require_served(self, ask: Callable[[], Mapping[str, Any]]) -> None:
+    @staticmethod
+    def server_identity(connection: psycopg.Connection[Any]) -> list[str]:
+        """Return the identity of the server a connection reaches, as the side probe reads it.
+
+        Parameters:
+            connection: The harness's own connection to the copy's database.
+
+        Returns:
+            The server's system identifier and the time its postmaster started, in
+            seconds since the epoch, both as text (`benchmarks.side_probe.SERVER_IDENTITY_QUERY`).
+        """
+        return [str(value) for value in rows(connection, SERVER_IDENTITY_QUERY)[0]]
+
+    def require_served(
+        self, ask: Callable[[], Mapping[str, Any]], connection: psycopg.Connection[Any]
+    ) -> None:
         """Refuse a measured side whose application would not serve the copy.
 
         Parameters:
             ask: Asks the side's application, under the configuration written for it,
                 which server, database and schema it connects to (``side_probe
                 database``); raises `benchmarks.sides.SideError` when it cannot say.
+            connection: The harness's own connection to the copy's database, whose server
+                identity (`server_identity`) the application's must equal.
 
         Raises:
             ServerError: Saying what it connected to instead, unless it connected to
-                PostgreSQL, to the copy's database, resolving unqualified names in the
-                copy's schema; or naming the failure, when it could not connect, as an
-                application that predates PostgreSQL cannot.
+                PostgreSQL, on the server the harness's connection reaches (the same
+                system identifier and postmaster start time), to the copy's database,
+                resolving unqualified names in the copy's schema; or naming the failure,
+                when it could not connect, as an application that predates PostgreSQL
+                cannot.
         """
         heading = (
             f"the measured side's application does not serve the copy, schema {self.schema} "
@@ -517,10 +602,17 @@ class PostgresWeb:
                 f'which database it connects to: {err}'
             ) from err
         vendor = connected.get('vendor')
+        identity = self.server_identity(connection)
         served = (vendor, connected.get('database'), connected.get('schema'))
-        if served == (BRAND, self.database, self.schema):
+        if served == (BRAND, self.database, self.schema) and connected.get('server') == identity:
             return
-        if vendor == BRAND:
+        if served == (BRAND, self.database, self.schema):
+            instead = (
+                f'PostgreSQL database {self.database} on a server identified as '
+                f"{connected.get('server')}, not the harness's, identified as {identity} "
+                '(system identifier, postmaster start)'
+            )
+        elif vendor == BRAND:
             schema = connected.get('schema')
             instead = f'PostgreSQL database {connected.get("database")}, resolving unqualified ' + (
                 'names in no schema' if schema is None else f'names in schema {schema}'
@@ -760,7 +852,8 @@ class PostgresWeb:
     def save_rows(self, connection: psycopg.Connection[Any]) -> list[str]:
         """Save the rows of the copy's `SAVED_TABLES` into `saved_schema`.
 
-        The schema is made holding the empty, transactional `SAVED_MARK` table, a
+        The schema is made, in one transaction with the empty, transactional `SAVED_MARK`
+        table, so that a schema of its name without the mark is never the harness's; then a
         `SAVED_SEQUENCES` table, and a table like each of the copy's `SAVED_TABLES` (same
         columns in the same order, and nothing else). Then, in one transaction, each
         table's rows are copied into its like, each identity sequence's state into
@@ -775,13 +868,14 @@ class PostgresWeb:
         """
         saved = quote_identifier(self.saved_schema)
         tables = self._tables_present(connection, self.schema)
-        rows(connection, f'CREATE SCHEMA {saved}')
+        with connection.transaction():
+            rows(connection, f'CREATE SCHEMA {saved}')
+            rows(
+                connection,
+                f'CREATE TABLE {self._qualified(SAVED_MARK, self.saved_schema)} (id integer)',
+            )
         # Named as soon as it exists, so that a failure below still has it dropped.
         self._saved_made = True
-        rows(
-            connection,
-            f'CREATE TABLE {self._qualified(SAVED_MARK, self.saved_schema)} (id integer)',
-        )
         sequences_table = self._qualified(SAVED_SEQUENCES, self.saved_schema)
         rows(
             connection,
@@ -854,6 +948,11 @@ class PostgresWeb:
 
         Parameters:
             connection: A connection to the copy's database.
+
+        Raises:
+            psycopg.Error: If the transaction failed; the rows are where they were.
+            ServerError: If the rows were put back and analyzing a table failed; the
+                saved schema's mark is empty, so the next web run on the copy drops it.
         """
         tables = self._tables_present(connection, self.saved_schema)
         sequences_table = self._qualified(SAVED_SEQUENCES, self.saved_schema)
@@ -875,4 +974,12 @@ class PostgresWeb:
             rows(connection, f'DELETE FROM {self._qualified(SAVED_MARK, self.saved_schema)}')  # nosec B608 - quoted identifier
         self.restore_pending = False
         for table in tables:
-            rows(connection, f'ANALYZE {self._qualified(table)}')
+            try:
+                rows(connection, f'ANALYZE {self._qualified(table)}')
+            except psycopg.Error as err:
+                raise ServerError(
+                    f'the rows of schema {self.schema} were put back from schema '
+                    f'{self.saved_schema}, but analyzing {table} failed ({err}); the saved '
+                    'schema holds nothing left to put back, and the next web run on the copy '
+                    'drops it'
+                ) from err

@@ -56,7 +56,9 @@ the worker warm-up and every check on a scenario are the same; the copy's search
 are emptied by the harness, each db-cold reset is the server's cold restart checked
 against ``scenarios/brand_probe.toml``'s limit, the rows the runs write are put back when
 the command ends, and what only MySQL records is left out and named in the result
-(`benchmarks.web_postgresql`). The command refuses ``--promotion-carts`` and
+(`benchmarks.web_postgresql`). ``--copy`` names the copy's dump directory, whose clean
+verification of the database (``python -m benchmarks.brand_copy verify``) the copy served
+must still be, on this server. The command refuses ``--promotion-carts`` and
 ``--app-cold-only`` there, and refuses to run while the harness's MySQL server runs.
 ``--server-file`` names a file of ``server.toml``'s form to read the PostgreSQL server
 from, a second installation's, and every step on PostgreSQL goes to that server.
@@ -105,7 +107,7 @@ from benchmarks.bench_server import (
     query,
     reexec_with_socket,
 )
-from benchmarks.brand_copy import DEFAULT_DATABASE
+from benchmarks.brand_copy import DEFAULT_DATABASE, CopyError, read_verified_copy
 from benchmarks.brand_probe import load_cold_start_limits
 from benchmarks.memory_scope import ScopeMemory, ScopePeak
 from benchmarks.monitor import read_kb
@@ -814,6 +816,14 @@ def _parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         help=f'PostgreSQL: the database holding the copy (default {DEFAULT_DATABASE})',
     )
     parser.add_argument(
+        '--copy',
+        type=Path,
+        default=None,
+        metavar='DIR',
+        help="PostgreSQL: the copy's dump directory, holding a clean verification of the "
+        'database by python -m benchmarks.brand_copy verify',
+    )
+    parser.add_argument(
         '--memory-scope',
         action='store_true',
         help='MySQL: serve from a server held to the memory budget in its scope, as '
@@ -836,22 +846,40 @@ def postgres_web(args: argparse.Namespace, schema: str) -> PostgresWeb:
     """Describe the PostgreSQL server and copy a PostgreSQL run serves.
 
     Parameters:
-        args: The command line, whose ``--server-file`` names the server and whose
-            ``--database`` the copy's database.
+        args: The command line, whose ``--server-file`` names the server, whose
+            ``--database`` the copy's database, and whose ``--copy`` the dump directory
+            holding the copy's verification.
         schema: The copy's schema.
 
     Returns:
         The server and copy; nothing is connected.
 
     Raises:
-        ServerError: If the server file cannot be used, or the schema's saved name would
-            be cut short.
+        ServerError: If the server file cannot be read or used, the dump directory holds
+            no clean verification of the database
+            (`benchmarks.brand_copy.read_verified_copy`) or one of another schema, or the
+            schema's saved name would be cut short.
     """
+    database = DEFAULT_DATABASE if args.database is None else args.database
+    try:
+        config = load_postgres_config(path=args.server_file)
+    except OSError as err:
+        raise ServerError(f'cannot read the server file {args.server_file}: {err}') from err
+    try:
+        verified = read_verified_copy(args.copy, database)
+    except CopyError as err:
+        raise ServerError(str(err)) from err
+    if verified.source_schema != schema:
+        raise ServerError(
+            f'the verification in {args.copy} is of a copy of schema '
+            f'{verified.source_schema}, not of {schema}, the schema served'
+        )
     return PostgresWeb(
-        PostgresServer(load_postgres_config(path=args.server_file)),
-        database=DEFAULT_DATABASE if args.database is None else args.database,
+        PostgresServer(config),
+        database=database,
         schema=schema,
         cold_start_limit=web_postgresql.cold_start_limit(load_cold_start_limits()),
+        verified=verified,
     )
 
 
@@ -934,7 +962,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         bench.write_configuration()
         if postgres is not None:
             try:
-                postgres.require_served(lambda: side.probe(['database'], env=bench.env))
+                postgres.require_served(
+                    lambda: side.probe(['database'], env=bench.env), bench.connection
+                )
             except ServerError as e:
                 sys.exit(str(e))
         try:

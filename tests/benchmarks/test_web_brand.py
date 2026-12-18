@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from benchmarks import bench_web, pg_server, results, web_command, web_postgresql
+from benchmarks import bench_web, brand_copy, pg_server, results, web_command, web_postgresql
 from benchmarks.app_servers import ServerError
 from benchmarks.bench_server import GIB, SERVER_TOML
 from benchmarks.bench_web import WebBench
@@ -24,6 +24,7 @@ from benchmarks.memory_scope import ScopeMemory
 from benchmarks.results import make_label
 from benchmarks.web_postgresql import PostgresWeb
 from benchmarks.web_requests import WebRunError
+from tests.benchmarks.conftest import verified_copy
 
 #: A command line every test's starts from: a MySQL run of the test scale.
 _BASE = [
@@ -58,12 +59,28 @@ def test_a_mysql_run_refuses_a_postgresql_database() -> None:
     assert _refusals('--database', 'opus_probe') == [
         '--database names a PostgreSQL database; a MySQL run serves --schema'
     ]
+    assert _refusals('--copy', '/dump') == ['--copy names the dump directory of a PostgreSQL copy']
+
+
+def test_a_postgresql_run_needs_the_copy_s_verification() -> None:
+    """Without it nothing says the copy served is the load a verification read."""
+    assert _refusals('--brand', 'postgresql', '--database', 'opus_x') == [
+        "--brand postgresql needs --copy DIR, the copy's dump directory holding its "
+        'verification by python -m benchmarks.brand_copy verify'
+    ]
 
 
 def test_a_postgresql_run_refuses_the_steps_only_mysql_has() -> None:
     """Each refusal says why, and none is dropped silently."""
     refused = _refusals(
-        '--brand', 'postgresql', '--promotion-carts', '10', '--app-cold-only', '--memory-scope'
+        '--brand',
+        'postgresql',
+        '--copy',
+        '/dump',
+        '--promotion-carts',
+        '10',
+        '--app-cold-only',
+        '--memory-scope',
     )
     assert [line.split(' ', 1)[0] for line in refused] == [
         '--promotion-carts',
@@ -71,7 +88,7 @@ def test_a_postgresql_run_refuses_the_steps_only_mysql_has() -> None:
         '--memory-scope',
     ]
     assert 'opus_import' in refused[0]
-    assert _refusals('--brand', 'postgresql', '--database', 'opus_port_r5') == []
+    assert _refusals('--brand', 'postgresql', '--database', 'opus_port_r5', '--copy', '/d') == []
 
 
 def _second_server_file(tmp_path: Path) -> Path:
@@ -98,11 +115,30 @@ def test_a_postgresql_run_serves_the_server_its_server_file_names(
     """The copy, the scope, the libraries and the application's host are that server's."""
     monkeypatch.setenv('HOME', str(tmp_path))
     _second_server_file(tmp_path)
+    read: list[tuple[Path, str]] = []
+
+    def read_verified_copy(directory: Path, database: str) -> brand_copy.VerifiedCopy:
+        read.append((directory, database))
+        return verified_copy('bench_x', database=database)
+
+    monkeypatch.setattr(bench_web, 'read_verified_copy', read_verified_copy)
     args = bench_web._parse_arguments(
-        [*_BASE, '--brand', 'postgresql', '--database', 'opus_x', '--server-file', '~/pg16.toml']
+        [
+            *_BASE,
+            '--brand',
+            'postgresql',
+            '--database',
+            'opus_x',
+            '--copy',
+            str(tmp_path / 'dump'),
+            '--server-file',
+            '~/pg16.toml',
+        ]
     )
     assert args.server_file == tmp_path / 'pg16.toml'
     web = bench_web.postgres_web(args, 'bench_x')
+    assert read == [(tmp_path / 'dump', 'opus_x')]
+    assert web.verified.source_schema == 'bench_x'
     config = web.server.config
     root = tmp_path.resolve()
     assert (config.basedir, config.data_root) == (root / 'pgsql16', root / 'pg16')
@@ -391,6 +427,7 @@ def _real_bench(tmp_path: Path, database: str) -> WebBench:
         database=database,
         schema='bench_test_before_a_1',
         cold_start_limit=256,
+        verified=verified_copy('bench_test_before_a_1', database=database),
     )
     return WebBench(
         server=SimpleNamespace(),  # type: ignore[arg-type]
@@ -511,7 +548,7 @@ def test_a_mysql_run_records_its_web_measurement(
     facts = web_command.served_server_facts(bench, server)  # type: ignore[arg-type]
     assert facts['web_measurement'] == {
         'server_scope_memory_max_bytes': 24 * GIB if memory_scope else None,
-        'served_schema': 'bench_s' if memory_scope else None,
+        'served_schema': 'bench_s',
         'copy': None,
     }
 
@@ -538,3 +575,59 @@ def test_a_postgresql_run_records_its_copy_in_its_web_measurement(
         'served_schema': 'bench_s',
         'copy': copy,
     }
+
+
+def test_memcached_that_fails_to_start_is_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A process started but never ready is stopped with the rest, as after any failure."""
+    calls: list[str] = []
+    monkeypatch.setattr(web_command, 'drop_promotion_source', lambda _bench: calls.append('drop'))
+
+    def start() -> None:
+        calls.append('start')
+        raise ServerError('memcached did not answer')
+
+    bench = SimpleNamespace(
+        stamp_schema_version=lambda: calls.append('stamp'),
+        memcached=SimpleNamespace(start=start, stop=lambda: calls.append('memcached stop')),
+        gunicorn=SimpleNamespace(stop=lambda: calls.append('gunicorn stop')),
+    )
+    with pytest.raises(WebRunError, match='memcached did not answer'):
+        web_command.make_runs(bench, {}, SimpleNamespace(), 1)  # type: ignore[arg-type]
+    assert calls == ['stamp', 'start', 'gunicorn stop', 'memcached stop', 'drop']
+
+
+def _postgres_args(tmp_path: Path, *extra: str) -> Any:
+    """Return a PostgreSQL run's command line on a copy whose dump directory is under `tmp_path`."""
+    return bench_web._parse_arguments(
+        [*_BASE, '--brand', 'postgresql', '--copy', str(tmp_path / 'dump'), *extra]
+    )
+
+
+def test_a_server_file_that_cannot_be_read_is_named(tmp_path: Path) -> None:
+    """The refusal names the file, not a traceback of the open."""
+    args = _postgres_args(tmp_path, '--server-file', str(tmp_path / 'missing.toml'))
+    with pytest.raises(ServerError, match=r'cannot read the server file .*missing\.toml'):
+        bench_web.postgres_web(args, 'bench_x')
+
+
+@pytest.mark.parametrize(
+    ('verified', 'refused'),
+    [
+        (None, 'holds no verification of database opus_probe'),
+        ('bench_other', 'is of a copy of schema bench_other, not of bench_x, the schema served'),
+    ],
+    ids=['unverified', 'another-schema'],
+)
+def test_a_copy_without_a_clean_verification_of_the_schema_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, verified: str | None, refused: str
+) -> None:
+    """The runs serve only a copy that ``brand_copy verify`` found equal to its source."""
+
+    def read_verified_copy(directory: Path, database: str) -> brand_copy.VerifiedCopy:
+        if verified is None:
+            raise brand_copy.CopyError(f'{directory} holds no verification of database {database}')
+        return verified_copy(verified, database=database)
+
+    monkeypatch.setattr(bench_web, 'read_verified_copy', read_verified_copy)
+    with pytest.raises(ServerError, match=refused):
+        bench_web.postgres_web(_postgres_args(tmp_path), 'bench_x')

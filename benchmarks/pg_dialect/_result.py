@@ -68,6 +68,9 @@ REFUSALS = {
     'sort_key_unknown_column': 'a sort key on a column the text profile does not list',
     'sort_key_ordinal_star': 'an ordinal sort key in a block whose select list holds * or x.*',
     'distinct_sort_key': 'an upper() key on a SELECT DISTINCT that cannot become GROUP BY',
+    'like_escape_letter': (
+        'a LIKE on an upper() column whose ESCAPE character is a letter, which upper() would change'
+    ),
     'enum_order_comparison': (
         'an enum column compared by <, <=, >, >= or BETWEEN, which MySQL does by its string '
         'and PostgreSQL by member position'
@@ -75,6 +78,10 @@ REFUSALS = {
     'enum_min_max': (
         'MIN or MAX of an enum column, which MySQL takes by its string and PostgreSQL by '
         'member position'
+    ),
+    'enum_order_unresolved': (
+        "a derived table's expression compared by <, <=, >, >= or BETWEEN, or inside MIN "
+        'or MAX, which may carry an enum whose order the two servers take differently'
     ),
 }
 

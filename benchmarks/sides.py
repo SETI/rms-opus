@@ -181,8 +181,21 @@ class Side:
 
         Raises:
             SideError: If the interpreter finds a package outside ``<repo_root>/src``, or
-                not at all, naming where it finds each.
+                not at all, naming where it finds each; or if the checkout's root holds a
+                module or package of a measured package's name, which a command run as
+                ``python -m`` from the root would import instead.
         """
+        shadowing = [
+            name
+            for name in MEASURED_PACKAGES
+            if (self.repo_root / f'{name}.py').exists()
+            or (self.repo_root / name / '__init__.py').exists()
+        ]
+        if len(shadowing) > 0:
+            raise SideError(
+                f"{self.repo_root} holds {', '.join(shadowing)} at its root, which the side's "
+                'commands, run from there, would import in place of its src: remove it'
+            )
         origins: dict[str, str | None] = self.probe(
             ['origins', *MEASURED_PACKAGES], env=os.environ if env is None else env
         )

@@ -179,24 +179,27 @@ def _expect_word(tokens: list[Token], position: int, word: str) -> int:
     return position + 1
 
 
-def view_select(view: View) -> str:
+def view_select(view: View, schema: str) -> str:
     """Rewrite a MySQL view's ``SELECT`` for PostgreSQL.
 
     The copy carries a view only when its ``SELECT``, as MySQL prints it, is plain
     columns of one table, each under its own name (``select `t`.`a` AS `a`, ... from
     `t```, names qualified or not), since that is the one form whose meaning is the same
     on both servers once its identifiers are requoted, and in which each of the view's
-    columns is the table's column of the same name, as the text profile takes it.
+    columns is the table's column of the same name, as the text profile takes it. The
+    table must be the copied schema's own, and is named qualified by that schema, so that
+    no search path decides which table the view reads.
 
     Parameters:
         view: The view.
+        schema: The copied schema, which is the copy's PostgreSQL schema too.
 
     Returns:
-        The ``SELECT``, every identifier double-quoted.
+        The ``SELECT``, every identifier double-quoted, the table qualified by the schema.
 
     Raises:
-        CopyError: If the ``SELECT`` has any other form, naming the view and what was
-            found.
+        CopyError: If the ``SELECT`` has any other form, or reads a table of another
+            schema, naming the view and what was found.
     """
     try:
         tokens = [token for token in tokenize(view.select) if token.kind is not TokenKind.SPACE]
@@ -213,6 +216,8 @@ def view_select(view: View) -> str:
         table, position = _view_reference(tokens, _expect_word(tokens, position, 'FROM'))
         if position != len(tokens):
             raise CopyError(f'{tokens[position].text} after the table')
+        if table[:-1] not in ((), (schema,)):
+            raise CopyError(f'{".".join(table)} is not a table of schema {schema}')
         for column, alias in items:
             if alias != column[-1:]:
                 raise CopyError(f'{".".join(column)} renamed {".".join(alias)}')
@@ -229,7 +234,7 @@ def view_select(view: View) -> str:
         return '.'.join(quote_identifier(name) for name in names)
 
     columns = ', '.join(f'{dotted(column)} AS {dotted(alias)}' for column, alias in items)
-    return f'select {columns} from {dotted(table)}'  # nosec B608 - quoted identifiers
+    return f'select {columns} from {dotted((schema, table[-1]))}'  # nosec B608 - quoted identifiers
 
 
 def view_statement(schema: str, view: View) -> str:
@@ -243,7 +248,7 @@ def view_statement(schema: str, view: View) -> str:
         ``CREATE VIEW``, with ``security_invoker`` where MySQL's view runs as its invoker.
     """
     options = ' WITH (security_invoker = true)' if view.security_invoker else ''
-    return f'CREATE VIEW {qualified(schema, view.name)}{options} AS {view_select(view)}'
+    return f'CREATE VIEW {qualified(schema, view.name)}{options} AS {view_select(view, schema)}'
 
 
 def sequence_statement(schema: str, table: Table) -> str | None:

@@ -49,6 +49,7 @@ from benchmarks.brand_copy._timings import LoadTimings
 from benchmarks.schema_copy import portable_view_definition, split_secondary_keys
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from benchmarks.bench_server import MysqlServer
@@ -64,6 +65,9 @@ _KEY_NAME = re.compile(r'\s*(?:UNIQUE\s+)?KEY\s+`((?:[^`]|``)*)`', re.IGNORECASE
 
 #: The warnings shown when a load is refused for having any.
 _WARNINGS_SHOWN = 5
+
+#: The characters of a table's definition shown when it is refused.
+_STATEMENT_SHOWN = 80
 
 
 def reload_schema(source: str) -> str:
@@ -157,6 +161,29 @@ def key_clauses(table: Table) -> dict[str, str]:
     if set(clauses) != {key.name for key in table.keys}:
         raise CopyError(f'{table.name}: SHOW CREATE TABLE and the catalog list different keys')
     return clauses
+
+
+def table_statement(table: Table) -> str:
+    """Return the ``CREATE TABLE`` that makes a table without its secondary and foreign keys.
+
+    Parameters:
+        table: The table.
+
+    Returns:
+        Its ``SHOW CREATE TABLE`` statement with those keys set apart
+        (`split_secondary_keys`).
+
+    Raises:
+        CopyError: If the statement does not begin as ``SHOW CREATE TABLE`` begins a
+            ``CREATE TABLE`` of the table's own name.
+    """
+    statement = split_secondary_keys(table.create_statement).definition
+    if not statement.startswith(f'CREATE TABLE {quote_identifier(table.name)} (\n'):
+        raise CopyError(
+            f'{table.name}: its definition in the dump is not a CREATE TABLE of {table.name}: '
+            f'{statement[:_STATEMENT_SHOWN]!r}'
+        )
+    return statement
 
 
 @dataclass(frozen=True)
@@ -284,15 +311,25 @@ def schema_exists(connection: Any, schema: str) -> bool:
 
 
 def load_mysql(
-    server: MysqlServer, directory: Path, definition: SchemaDefinition, *, replace: bool = False
+    server: MysqlServer,
+    directory: Path,
+    definition: SchemaDefinition,
+    *,
+    replace: bool = False,
+    before_change: Callable[[], None] | None = None,
 ) -> MysqlLoad:
     """Load a dump into a new schema on the MySQL server, timing every step on one connection.
+
+    Every check that can refuse the load runs before the reload schema is dropped or
+    created.
 
     Parameters:
         server: The owned MySQL server, running.
         directory: The dump directory.
         definition: Its definition.
         replace: Whether to drop the reload schema first if it exists.
+        before_change: Called once every check has passed, just before the reload
+            schema is dropped or created; None to call nothing.
 
     Returns:
         The load's record.
@@ -300,7 +337,8 @@ def load_mysql(
     Raises:
         CopyError: If the reload schema exists and ``replace`` is false, the server's
             index-build variables differ from those the dump recorded (which PostgreSQL's
-            load is sized from), or a step fails.
+            load is sized from), a table's definition is not a ``CREATE TABLE`` of that
+            table (`table_statement`), or a step fails.
     """
     started = time.perf_counter()
     target = reload_schema(definition.schema)
@@ -308,6 +346,7 @@ def load_mysql(
     if COMPLETION_VIEW in names:
         raise CopyError(f'the schema has its own {COMPLETION_VIEW}, the completion record name')
     fingerprint = dump_fingerprint(directory, definition)
+    statements = {table.name: table_statement(table) for table in definition.tables}
     load = MysqlLoad(schema=target)
     timings = load.timings
     with contextlib.closing(connect_local_infile(server)) as connection:
@@ -322,9 +361,12 @@ def load_mysql(
             live['innodb_buffer_pool_size'],
             live['innodb_ddl_threads'],
         )
-        if schema_exists(connection, target):
-            if not replace:
-                raise CopyError(f'schema {target!r} exists; pass --replace or drop-reload it')
+        exists = schema_exists(connection, target)
+        if exists and not replace:
+            raise CopyError(f'schema {target!r} exists; pass --replace or drop-reload it')
+        if before_change is not None:
+            before_change()
+        if exists:
             query(connection, f'DROP DATABASE {quote_identifier(target)}')
         query(
             connection,
@@ -336,7 +378,7 @@ def load_mysql(
         query(connection, UTC_SESSION)
         for table in definition.tables:
             with timings.timed(table.name, 'create'):
-                query(connection, split_secondary_keys(table.create_statement).definition)
+                query(connection, statements[table.name])
             with timings.timed(table.name, 'rows'):
                 _load_rows(connection, target, table, rows_file(directory, table.name))
         buffer = bounds.current

@@ -131,8 +131,6 @@ def _float_text(value: float) -> str:
         return 'Infinity' if value > 0 else '-Infinity'
     if value == 0:
         return '0'
-    if value.is_integer():
-        return str(int(value))
     return _decimal_text(decimal.Decimal(repr(value)))
 
 

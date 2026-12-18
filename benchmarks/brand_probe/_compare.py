@@ -1,9 +1,10 @@
 """Set sessions of the two brands side by side and judge each statement's rows.
 
-**Sessions.** Only sessions of one capture, one copy directory, one text profile, one way
-of connecting and one memory limit read from the servers' scopes are compared, and among
-them PostgreSQL sessions of one database and text collation and MySQL sessions of one
-MySQL copy (`check_sessions`).
+**Sessions.** Only sessions of one capture, one copy directory, one verified dump, one
+text profile, one way of connecting and one memory limit read from the servers' scopes
+are compared, and among them PostgreSQL sessions of one database and text collation,
+whose planner variants of one name set the same settings, and MySQL sessions of one MySQL
+copy (`check_sessions`).
 
 **Verdicts.** A statement's rows are judged per part (a read's rows, or a build's
 ``SELECT`` alone) and per PostgreSQL variant, over every successful execution of every
@@ -19,7 +20,8 @@ variant):
   limit on an order that is not total may pick different rows;
 - ``error`` or ``timeout``: an execution failed on one side or both, in some pass; in a
   pass where none failed the verdict is the rows' (`Verdict.verdict_in`);
-- ``missing``: one brand has no successful execution of it at all.
+- ``missing``: one brand has no successful execution of it at all, or, in one pass, one
+  brand executed it there and the other did not.
 
 A brand whose own executions disagree is named as ``unstable``. A build is compared when
 its ``SELECT`` is, its executions succeeded, and both brands inserted the same number of
@@ -30,6 +32,7 @@ verdict in each pass and variant. Which statements are timed, and how, is
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -60,6 +63,11 @@ REQUIRED_DETAILS = (
 
 #: The details every session of a comparison must share.
 SHARED_DETAILS = ('capture_sha256', 'copy', 'profile_sha256', 'warm_connection')
+
+#: The detail naming the loads of the verified copy a session timed: their completion
+#: records, by copy, as the copy's verification recorded them
+#: (`benchmarks.brand_copy.VerifiedCopy.loads`). Each names the dump it loaded.
+VERIFIED_LOADS = 'verified_loads'
 
 #: The details the PostgreSQL sessions of a comparison must share, with their names in a
 #: refusal: the database timed and how its text sorts. A MySQL session records the
@@ -156,8 +164,10 @@ def check_sessions(sessions: Sequence[SessionRun]) -> None:
         ResultError: If either brand has no session; a session lacks a detail of
             `REQUIRED_DETAILS`; the sessions name two captures, two copy directories,
             two profiles, two ways of connecting in a warm pass, or two memory limits;
-            the PostgreSQL sessions timed two databases or two text collations; or the
-            MySQL sessions timed two MySQL copies.
+            the PostgreSQL sessions timed two databases or two text collations, or name
+            two settings of one planner variant; the MySQL sessions timed two MySQL
+            copies; or the sessions timed two verified dumps (`dump_identity`), or some
+            record which dump they timed and others do not.
     """
     for brand in (MYSQL, POSTGRESQL):
         if not any(session.brand == brand for session in sessions):
@@ -180,6 +190,39 @@ def check_sessions(sessions: Sequence[SessionRun]) -> None:
     )
     mysql = [session for session in sessions if session.brand == MYSQL]
     _one(mysql, lambda session: session.details.get('mysql_copy'), 'the MySQL copy timed')
+    names = {name for session in postgresql for name in session.details.get('variants', {})}
+    for name in sorted(names):
+        holding = [s for s in postgresql if name in s.details.get('variants', {})]
+        _one(
+            holding,
+            lambda session, name=name: sorted(session.details['variants'][name].items()),
+            f'the settings of variant {name}',
+        )
+    unrecorded = [session.name for session in sessions if dump_identity(session) is None]
+    if 0 < len(unrecorded) < len(sessions):
+        raise ResultError(
+            f'{", ".join(unrecorded)} record no {VERIFIED_LOADS}, so which verified dump '
+            'they timed is unknown, while the other sessions record theirs; compare '
+            'sessions that all record it, or that all predate it'
+        )
+    _one(sessions, dump_identity, 'the verified dump timed (dump fingerprint)')
+
+
+def dump_identity(session: SessionRun) -> str | None:
+    """Return the dump a session's verified copy was loaded from.
+
+    Parameters:
+        session: The session.
+
+    Returns:
+        The dump fingerprints the completion records of `VERIFIED_LOADS` name, joined,
+        which a clean verification makes one; None for a session that records none.
+    """
+    if VERIFIED_LOADS not in session.details:
+        return None
+    loads = session.details[VERIFIED_LOADS].values()
+    dumps = {json.dumps(load.get('dump'), sort_keys=True) for load in loads if load is not None}
+    return ','.join(sorted(dumps))
 
 
 @dataclass(frozen=True)
@@ -328,6 +371,7 @@ class Verdict:
         rows: The row counts (for a build, the rows inserted) each brand had, by brand.
         unstable: The brands whose own executions disagreed in order or rows.
         failure: The failed executions, or None.
+        one_sided: The passes in which one brand executed it and the other did not.
     """
 
     rows_verdict: str
@@ -335,6 +379,7 @@ class Verdict:
     rows: Mapping[str, tuple[int, ...]]
     unstable: tuple[str, ...] = ()
     failure: Failure | None = None
+    one_sided: tuple[str, ...] = ()
 
     @property
     def verdict(self) -> str:
@@ -348,11 +393,14 @@ class Verdict:
             pass_name: The pass.
 
         Returns:
-            The kind of the failures in that pass where an execution failed in it, else
-            the rows' verdict.
+            The kind of the failures in that pass where an execution failed in it;
+            ``missing`` where one brand executed it in that pass and the other did not;
+            else the rows' verdict.
         """
         if self.failure is not None and pass_name in self.failure.kinds:
             return self.failure.kinds[pass_name]
+        if pass_name in self.one_sided:
+            return 'missing'
         return self.rows_verdict
 
     @property
@@ -421,7 +469,13 @@ def rows_verdict(
         verdict, reason = 'equal_unordered', _order_reason(entry)
     else:
         verdict, reason = 'different', 'limit' if entry.get('limit', False) else 'no_limit'
-    return Verdict(verdict, reason, rows, unstable, failure)
+    return Verdict(verdict, reason, rows, unstable, failure, _one_sided(mysql, postgresql))
+
+
+def _one_sided(mysql: Sequence[Observation], postgresql: Sequence[Observation]) -> tuple[str, ...]:
+    """Return the passes in which one brand has executions of a unit and the other none."""
+    ran = [{o.pass_name for o in found} for found in (mysql, postgresql)]
+    return tuple(sorted(ran[0] ^ ran[1]))
 
 
 def build_verdict(
@@ -446,7 +500,8 @@ def build_verdict(
     if verdict in COMPARABLE and len({*inserted[MYSQL], *inserted[POSTGRESQL]}) > 1:
         verdict, reason = 'different', 'inserted rows differ'
     failure = merge_failures(select.failure, failure_of([*mysql, *postgresql]))
-    return Verdict(verdict, reason, inserted, select.unstable, failure)
+    one_sided = tuple(sorted({*select.one_sided, *_one_sided(mysql, postgresql)}))
+    return Verdict(verdict, reason, inserted, select.unstable, failure, one_sided)
 
 
 @dataclass

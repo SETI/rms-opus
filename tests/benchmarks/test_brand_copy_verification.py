@@ -499,7 +499,12 @@ def test_a_definition_of_another_name_is_a_difference() -> None:
 def test_verify_reads_every_copy_and_names_its_database() -> None:
     """There is no choice of copies; the database defaults to the probe's."""
     args = _cli._parse_arguments(['verify', '--dir', 'copy', '--database', 'opus_probe_coll'])
-    assert (args.database, 'copies' in vars(args)) == ('opus_probe_coll', False)
+    default = _cli._parse_arguments(['verify', '--dir', 'copy'])
+    assert (args.database, default.database, 'copies' in vars(args)) == (
+        'opus_probe_coll',
+        'opus_probe',
+        False,
+    )
 
 
 def test_the_postgresql_server_is_read_from_server_toml_unless_another_file_is_named(

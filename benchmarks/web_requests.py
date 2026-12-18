@@ -11,6 +11,7 @@ error of every step of a web run (`benchmarks.bench_web`).
 from __future__ import annotations
 
 import concurrent.futures
+import http.client
 import http.cookiejar
 import json
 import math
@@ -114,7 +115,7 @@ class Client:
         except urllib.error.HTTPError as err:
             body = err.read()
             status = err.code
-        except (urllib.error.URLError, OSError):
+        except (urllib.error.URLError, http.client.HTTPException, OSError):
             status = 0
         return RequestTiming(name, url, started, time.perf_counter() - started, status, body)
 

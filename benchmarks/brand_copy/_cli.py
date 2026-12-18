@@ -12,7 +12,12 @@ from typing import TYPE_CHECKING, Any
 from benchmarks.app_servers import ServerError
 from benchmarks.bench_server import SERVER_TOML, MysqlServer, load_server_config
 from benchmarks.bench_server import server_environment as mysql_environment
-from benchmarks.brand_copy._definition import CopyError, SchemaDefinition
+from benchmarks.brand_copy._definition import (
+    DEFINITION_FILE,
+    ROWS_DIR,
+    CopyError,
+    SchemaDefinition,
+)
 from benchmarks.brand_copy._dump import dump_schema
 from benchmarks.brand_copy._layout import (
     APPLICATION_LAYOUT,
@@ -46,6 +51,7 @@ from benchmarks.brand_copy._profile import (
     write_profile,
 )
 from benchmarks.brand_copy._record import (
+    VERIFIED_DIR,
     completion_problems,
     dump_fingerprint,
     file_digest,
@@ -78,10 +84,12 @@ from benchmarks.results import (
     SCALES,
     SIDES,
     Label,
+    ResultError,
     append_runs,
     host_environment,
     make_label,
     new_run,
+    require_appendable,
 )
 
 if TYPE_CHECKING:
@@ -128,6 +136,25 @@ def _label(args: argparse.Namespace, brand: str) -> Label:
     return dataclasses.replace(label, brand=brand)
 
 
+def _environment(label: Label, server_environment: dict[str, Any]) -> dict[str, Any]:
+    """Return the environment a load's run records, refusing a label that cannot take it.
+
+    Parameters:
+        label: The load's result label.
+        server_environment: The server's facts.
+
+    Returns:
+        The host's facts and the server's.
+
+    Raises:
+        ResultError: If the label's result file exists and would refuse the run
+            (`require_appendable`), which is checked before the load changes anything.
+    """
+    environment = {**host_environment(), **server_environment}
+    require_appendable(label, environment)
+    return environment
+
+
 def _record(
     label: Label,
     environment: dict[str, Any],
@@ -136,14 +163,14 @@ def _record(
     wall_seconds: float,
     details: dict[str, Any],
 ) -> Path:
-    """Append one load's run to its label's result file."""
+    """Append one load's run to its label's result file, with its `_environment`."""
     run = new_run(RUN_KIND)
     run['metrics'].update(timings.metrics())
     run['metrics'].update(size_metrics(sizes))
     run['metrics'][f'{METRIC_PREFIX}.wall_s'] = wall_seconds
     run['details'].update(details)
     run['details']['index_builds'] = timings.index_settings
-    return append_runs(label, {**host_environment(), **environment}, [run])
+    return append_runs(label, environment, [run])
 
 
 def _summary(timings: LoadTimings, sizes: dict[str, TableSize], wall_seconds: float) -> str:
@@ -159,11 +186,30 @@ def _dump(args: argparse.Namespace) -> str:
     return f'dumped {len(definition.tables)} tables, {rows} rows, {len(definition.views)} views to {args.dir}'
 
 
+def _profile_path(args: argparse.Namespace) -> Path:
+    """Return where the ``profile`` action writes the profile.
+
+    Raises:
+        CopyError: If that is a file the dump directory holds for another purpose: the
+            definition, the facts file, a row file or a verification record.
+    """
+    path: Path = args.profile or args.dir / PROFILE_FILE
+    resolved = path.expanduser().resolve()
+    taken = {args.dir / DEFINITION_FILE, args.dir / FACTS_FILE}
+    folders = (args.dir / ROWS_DIR, args.dir / VERIFIED_DIR)
+    if resolved in taken or any(resolved.is_relative_to(folder) for folder in folders):
+        raise CopyError(
+            f'--profile {path} names a file of the dump in {args.dir}, which the profile '
+            'would overwrite; name a file of its own'
+        )
+    return path
+
+
 def _profile(args: argparse.Namespace) -> str:
     """Run the ``profile`` action."""
     definition = SchemaDefinition.load(args.dir)
+    path = _profile_path(args)
     profile = measure_profile(_mysql_server(), args.dir, definition)
-    path = args.profile or args.dir / PROFILE_FILE
     write_profile(profile, path, args.dir / FACTS_FILE)
     TextProfile.load(path)
     counts: dict[str, int] = {}
@@ -179,12 +225,16 @@ def _text_profile(
     """Return the text profile the command names, and its path.
 
     Raises:
-        CopyError: If it does not exist, or profiles another schema than the dump's.
+        CopyError: If it does not exist, is not a text profile, or profiles another
+            schema than the dump's.
     """
     path: Path = args.profile or args.dir / PROFILE_FILE
     if not path.exists():
         raise CopyError(f'{path} does not exist: run the profile action first')
-    profile = TextProfile.load(path)
+    try:
+        profile = TextProfile.load(path)
+    except ValueError as error:
+        raise CopyError(f'{path} is not a text profile: {error}') from error
     if profile.schema != definition.schema:
         raise CopyError(
             f'{path} profiles schema {profile.schema}, not {definition.schema}, the schema '
@@ -241,11 +291,17 @@ def _load_postgresql(args: argparse.Namespace) -> str:
         layout=layout,
     )
     server = _postgres_server(args.server_file)
-    forget_verifications(args.dir, args.database)
     with server.held():
-        load = load_postgresql(server, args.dir, definition, profile, options)
+        environment = _environment(label, postgres_environment(server))
+        load = load_postgresql(
+            server,
+            args.dir,
+            definition,
+            profile,
+            options,
+            before_change=lambda: forget_verifications(args.dir, args.database),
+        )
         sizes = postgres_sizes(server, args.database, definition)
-        environment = postgres_environment(server)
     details: dict[str, Any] = {
         'source_schema': definition.schema,
         'database': args.database,
@@ -324,12 +380,20 @@ def _load_mysql(args: argparse.Namespace) -> str:
     definition = SchemaDefinition.load(args.dir)
     label = _label(args, 'mysql')
     server = _mysql_server()
-    forget_verifications(args.dir)
-    load = load_mysql(server, args.dir, definition, replace=args.replace)
-    sizes = mysql_sizes(server, load.schema)
+    # Held exclusive, as a probe session holds it, so that none reads the reload meanwhile.
+    with server.web_runs_held(exclusive=True):
+        environment = _environment(label, mysql_environment(server))
+        load = load_mysql(
+            server,
+            args.dir,
+            definition,
+            replace=args.replace,
+            before_change=lambda: forget_verifications(args.dir),
+        )
+        sizes = mysql_sizes(server, load.schema)
     path = _record(
         label,
-        mysql_environment(server),
+        environment,
         load.timings,
         sizes,
         load.wall_seconds,
@@ -342,8 +406,9 @@ def _drop_reload(args: argparse.Namespace) -> str:
     """Run the ``drop-reload`` action."""
     definition = SchemaDefinition.load(args.dir)
     server = _mysql_server()
-    forget_verifications(args.dir)
-    existed = drop_reload(server, definition.schema)
+    with server.web_runs_held(exclusive=True):
+        forget_verifications(args.dir)
+        existed = drop_reload(server, definition.schema)
     target = reload_schema(definition.schema)
     return f'dropped {target}' if existed else f'{target} did not exist'
 
@@ -373,12 +438,38 @@ def _absent(mysql: MysqlServer, postgres: PostgresServer, schema: str, database:
 
 
 def _verify(args: argparse.Namespace) -> str:
-    """Run the ``verify`` action; a difference is an error naming the copy and what differs."""
+    """Run the ``verify`` action; a difference is an error naming the copy and what differs.
+
+    It holds MySQL's web-runs lock exclusive and PostgreSQL's harness lock from before it
+    deletes the old verification record until it has written the new one, so that no load
+    or drop changes a copy while it is read.
+    """
     definition = SchemaDefinition.load(args.dir)
     profile_path, profile = _text_profile(args, definition)
-    forget_verifications(args.dir, args.database)
     mysql = _mysql_server()
     postgres = _postgres_server(args.server_file)
+    with mysql.web_runs_held(exclusive=True), postgres.held():
+        return _verify_held(
+            args=args,
+            definition=definition,
+            profile_path=profile_path,
+            profile=profile,
+            mysql=mysql,
+            postgres=postgres,
+        )
+
+
+def _verify_held(
+    *,
+    args: argparse.Namespace,
+    definition: SchemaDefinition,
+    profile_path: Path,
+    profile: TextProfile,
+    mysql: MysqlServer,
+    postgres: PostgresServer,
+) -> str:
+    """Run ``verify`` once it holds both servers' locks (`_verify`)."""
+    forget_verifications(args.dir, args.database)
     schema = definition.schema
     reload = reload_schema(schema)
     absent = _absent(mysql, postgres, schema, args.database)
@@ -620,6 +711,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = _parse_arguments(argv)
     try:
         output = _ACTIONS[args.action](args)
-    except (CopyError, ServerError) as error:
+    except (CopyError, ResultError, ServerError) as error:
         raise SystemExit(f'{args.action}: {error}') from error
     sys.stdout.write(output + '\n')

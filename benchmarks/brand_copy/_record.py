@@ -16,9 +16,9 @@ records, in place of the one collation, the layout (``layout``), each column's c
 
 ``verify`` writes one **verification record** per PostgreSQL database, under
 `VERIFIED_DIR` in the dump directory (`verification_path`). Each load deletes the
-records its copy is part of before it changes anything, and ``verify`` deletes its own
-before it reads anything, so a record exists only for copies that have not changed
-since they were verified. `read_verified_copy` is how a run learns that a copy may be
+records its copy is part of once its checks pass and before it changes anything, and
+``verify`` deletes its own before it reads anything, so a record exists only for copies
+that no load has changed since they were verified. `read_verified_copy` is how a run learns that a copy may be
 used.
 """
 
@@ -185,7 +185,10 @@ def forget_verifications(directory: Path, database: str | None = None) -> None:
 
 
 def write_verification(directory: Path, database: str, record: dict[str, Any]) -> Path:
-    """Write a database's verification record.
+    """Write a database's verification record, whole or not at all.
+
+    The record is written to a file beside it and renamed into place, so that a reader
+    never finds a part of one; the partial file of a failed write is removed.
 
     Parameters:
         directory: The dump directory.
@@ -197,7 +200,13 @@ def write_verification(directory: Path, database: str, record: dict[str, Any]) -
     """
     path = verification_path(directory, database)
     path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps(record, indent=1, sort_keys=True) + '\n', encoding='utf-8')
+    partial = path.with_name(f'.{path.name}.partial')
+    try:
+        partial.write_text(json.dumps(record, indent=1, sort_keys=True) + '\n', encoding='utf-8')
+        partial.replace(path)
+    except OSError:
+        partial.unlink(missing_ok=True)
+        raise
     return path
 
 

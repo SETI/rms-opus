@@ -20,7 +20,7 @@ from benchmarks.brand_copy._definition import (
 )
 from benchmarks.brand_copy._dump import rows_file
 from benchmarks.brand_copy._layout import (
-    ICU_LEVEL1_PAD_FAILURE,
+    ICU_LEVEL1_COLLATION_FAILURE,
     MULT_ID_FAILURE,
     ApplicationLayout,
     ColumnClass,
@@ -87,7 +87,14 @@ _OBS_ROWS = _table(
     (_ID, _text('opus_id', charset='ascii'), _text('note', 255)),
     keys=(Key('opus_id', False, (KeyPart('opus_id'),)),),
 )
-_OBS_GENERAL = View('obs_general', (), '', False, '', ('obs_general_rows',))
+_OBS_GENERAL = View(
+    'obs_general',
+    (),
+    'select `s`.`obs_general_rows`.`id` AS `id` from `s`.`obs_general_rows`',
+    False,
+    '',
+    ('obs_general_rows',),
+)
 _CASSINI = _table(
     'obs_mission_cassini',
     (
@@ -265,29 +272,32 @@ def _collated(name: str, collation: str) -> Column:
     return dataclasses.replace(_text(name), collation=collation)
 
 
-@pytest.mark.parametrize('collation', ['utf8mb4_0900_ai_ci', 'utf8mb4_0900_as_cs'])
-def test_an_icu_level1_column_of_a_no_pad_collation_is_classed(collation: str) -> None:
-    """MySQL compares a trailing space under it as the ICU collation does."""
-    table = _table('notes', (_text('id'), _collated('remark', collation)))
+def test_an_icu_level1_column_of_the_case_and_accent_blind_no_pad_collation_is_classed() -> None:
+    """MySQL compares case, accents and a trailing space under it as the ICU collation does."""
+    table = _table('notes', (_text('id'), _collated('remark', 'utf8mb4_0900_ai_ci')))
     layout = ApplicationLayout.build(_definition(table), frozenset())
     assert layout.classes['notes.remark'] is ColumnClass.ICU_LEVEL1
 
 
-def test_an_icu_level1_column_of_a_pad_space_collation_is_refused_by_name() -> None:
-    """MySQL would compare ``'a'`` and ``'a '`` equal, and the copy would not."""
+def test_an_icu_level1_column_of_another_collation_is_refused_by_name() -> None:
+    """A ``PAD SPACE``, case- or accent-telling, or binary collation compares unlike ICU's."""
     table = _table(
         'notes',
         (
             _text('id'),
             _collated('remark', 'utf8mb4_general_ci'),
             _collated('label', 'utf8mb4_bin'),
+            _collated('cased', 'utf8mb4_0900_as_cs'),
+            _collated('accented', 'utf8mb4_0900_as_ci'),
             _collated('fine', 'utf8mb4_0900_ai_ci'),
         ),
     )
     with pytest.raises(CopyError) as raised:
         ApplicationLayout.build(_definition(table), frozenset())
     assert str(raised.value) == (
-        f'{ICU_LEVEL1_PAD_FAILURE}: notes.remark (utf8mb4_general_ci), notes.label (utf8mb4_bin)'
+        f'{ICU_LEVEL1_COLLATION_FAILURE}: notes.remark (utf8mb4_general_ci), '
+        'notes.label (utf8mb4_bin), notes.cased (utf8mb4_0900_as_cs), '
+        'notes.accented (utf8mb4_0900_as_ci)'
     )
 
 

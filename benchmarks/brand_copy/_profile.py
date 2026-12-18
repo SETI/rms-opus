@@ -19,6 +19,11 @@ column is ``not_text``. A view's column takes the class of the column of that na
 the table the view reads, which the copy carries only as plain columns under their own
 names (`benchmarks.brand_copy._pg_schema.view_select`).
 
+The order is measured on the source schema, not on the dump's files, so each of the
+source's tables must still hold as many rows as the dump wrote of it
+(`require_dumped_rows`): a source in which any table's row count differs from the dump's
+is refused before anything is measured. A change that keeps every count is not seen.
+
 A second file of facts records what explains each class, and the answers to the plan's
 open questions: per text column its character set and collation and which kinds of
 character its stored values hold; each unsigned integer column's largest value; and
@@ -36,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 import MySQLdb.cursors
 
 from benchmarks.bench_server import query, quote_identifier
+from benchmarks.brand_copy._definition import CopyError
 from benchmarks.brand_copy._dump import rows_file
 from benchmarks.brand_copy._pg_types import integer_type
 from benchmarks.brand_copy._values import unescape_field
@@ -369,6 +375,30 @@ class Profile:
     facts: dict[str, Any]
 
 
+def require_dumped_rows(connection: Any, definition: SchemaDefinition) -> None:
+    """Refuse a source schema whose tables no longer hold the rows the dump wrote of them.
+
+    Parameters:
+        connection: An open connection.
+        definition: The dump's definition, with each table's row count.
+
+    Raises:
+        CopyError: Naming each table whose row count differs, and both counts.
+    """
+    changed = []
+    for table in definition.tables:
+        source = f'{quote_identifier(definition.schema)}.{quote_identifier(table.name)}'
+        counted = int(query(connection, f'SELECT COUNT(*) FROM {source}')[0][0])  # nosec B608 - quoted identifiers
+        if counted != table.rows:
+            changed.append(f'{table.name} ({counted} rows, the dump {table.rows})')
+    if len(changed) > 0:
+        raise CopyError(
+            f'schema {definition.schema} no longer holds the rows that were dumped, so the '
+            f'order measured on it would not be that of the dump; dump it again: '
+            f'{", ".join(changed)}'
+        )
+
+
 def measure_profile(server: MysqlServer, directory: Path, definition: SchemaDefinition) -> Profile:
     """Measure the text profile of a dumped schema.
 
@@ -379,6 +409,10 @@ def measure_profile(server: MysqlServer, directory: Path, definition: SchemaDefi
 
     Returns:
         The profile and its facts.
+
+    Raises:
+        CopyError: If a table of the source schema holds another number of rows than the
+            dump wrote of it (`require_dumped_rows`).
     """
     schema = definition.schema
     tables: dict[str, dict[str, dict[str, Any]]] = {}
@@ -386,6 +420,7 @@ def measure_profile(server: MysqlServer, directory: Path, definition: SchemaDefi
     unique_keys: list[dict[str, Any]] = []
     unsigned: dict[str, dict[str, Any]] = {}
     with contextlib.closing(server.connect()) as connection:
+        require_dumped_rows(connection, definition)
         max_sort_length = int(query(connection, 'SELECT @@max_sort_length')[0][0])
         for table in definition.tables:
             classes, duplicates = file_facts(directory, table)

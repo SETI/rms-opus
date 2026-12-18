@@ -112,6 +112,12 @@ PINNED_ENVIRONMENT_DEFAULTS: dict[str, Any] = {
     'generation_update': None,
 }
 
+#: Pinned entries that only runs of one kind record, by that kind. A file whose earlier
+#: runs include runs of the kind and record no such entry held runs that recorded none, so
+#: the entry is compared as None there: a web run recording a ``web_measurement`` is
+#: refused beside web runs that recorded none, and accepted beside import runs alone.
+PINNED_BY_RUN_KIND = {'web_measurement': 'web'}
+
 _RESULT_NAME = re.compile(
     r'^(?P<date>\d{4}-\d{2}-\d{2})_(?P<pr>PR-[0-9A-Za-z]+)_(?P<side>before|after)_'
     r'(?P<scale>fixture|test|complete)_(?P<brand>mysql|postgresql)_(?P<session>[0-9A-Za-z]+)\.json$'
@@ -299,7 +305,7 @@ def _is_finite_number(value: object) -> bool:
 
 
 def merge_environment(
-    existing: dict[str, Any], update: dict[str, Any], source: str, *, earlier_runs: bool
+    existing: dict[str, Any], update: dict[str, Any], source: str, *, earlier_kinds: set[str]
 ) -> None:
     """Add entries to a result's environment, refusing to change a pinned one.
 
@@ -307,20 +313,23 @@ def merge_environment(
         existing: The environment already in the file; updated in place.
         update: The entries this command measured.
         source: What to call the file in an error.
-        earlier_runs: Whether the file already holds runs.
+        earlier_kinds: The kinds of the runs the file already holds; empty for none.
 
     Raises:
         ResultError: If a `PINNED_ENVIRONMENT_KEYS` entry would change, which means the
             command ran against a different commit, interpreter or server from the one
             the file's earlier runs did. An entry a file with earlier runs lacks is
-            compared as its `PINNED_ENVIRONMENT_DEFAULTS` value, where it has one.
+            compared as None where `PINNED_BY_RUN_KIND` names one of their kinds for it,
+            else as its `PINNED_ENVIRONMENT_DEFAULTS` value, where it has one.
     """
     for key in PINNED_ENVIRONMENT_KEYS:
         if key not in update:
             continue
         if key in existing:
             was = existing[key]
-        elif earlier_runs and key in PINNED_ENVIRONMENT_DEFAULTS:
+        elif key in PINNED_BY_RUN_KIND and PINNED_BY_RUN_KIND[key] in earlier_kinds:
+            was = None
+        elif len(earlier_kinds) > 0 and key in PINNED_ENVIRONMENT_DEFAULTS:
             was = PINNED_ENVIRONMENT_DEFAULTS[key]
         else:
             continue
@@ -354,7 +363,7 @@ def require_appendable(label: Label, environment: dict[str, Any]) -> None:
         dict(content['environment']),
         portable(environment),
         str(path),
-        earlier_runs=bool(content['runs']),
+        earlier_kinds={str(run['kind']) for run in content['runs']},
     )
 
 
@@ -382,7 +391,7 @@ def append_runs(label: Label, environment: dict[str, Any], runs: Sequence[dict[s
         content['environment'],
         portable(environment),
         str(path),
-        earlier_runs=bool(content['runs']),
+        earlier_kinds={str(run['kind']) for run in content['runs']},
     )
     for run in portable(list(runs)):
         kind = run['kind']
