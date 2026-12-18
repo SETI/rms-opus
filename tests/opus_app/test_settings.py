@@ -201,6 +201,105 @@ def test_database_engine_follows_the_configured_brand(
     assert databases['default']['ENGINE'] == engine
 
 
+def _database_settings(tmp_path: Path, brand: str) -> dict[str, Any]:
+    """Return ``DATABASES['default']`` as the settings publish it for a brand."""
+    path = tmp_path / 'opus.toml'
+    path.write_text(DISTINCT_CONFIG.replace('brand = "MySQL"', f'brand = "{brand}"'))
+    result = _import_settings(path, tmp_path, 'DATABASES')
+    assert result.returncode == 0, result.stderr
+    default: dict[str, Any] = json.loads(result.stdout)['DATABASES']['default']
+    return default
+
+
+def test_mysql_connects_to_the_schema(tmp_path: Path) -> None:
+    """MySQL's database is the schema; the configuration's database key is not read."""
+    default = _database_settings(tmp_path, 'MySQL')
+    assert default['NAME'] == 'database-schema'
+    assert default['TEST'] == {'NAME': 'database-schema'}
+    assert 'OPTIONS' not in default
+
+
+def test_postgresql_connects_to_the_database_and_searches_the_schema(tmp_path: Path) -> None:
+    """PostgreSQL connects to the database and finds the tables in the schema.
+
+    The test database is the served one, as on MySQL, so nothing names a database a
+    test run could create or destroy.
+    """
+    default = _database_settings(tmp_path, 'PostgreSQL')
+    assert default['NAME'] == 'database-database'
+    assert default['OPTIONS'] == {'options': '-c search_path="database-schema"'}
+    assert default['TEST'] == {'NAME': 'database-database'}
+
+
+def _settings_for(tmp_path: Path, brand: str, *names: str, **database: str) -> dict[str, Any]:
+    """Return settings as published for a brand, with ``[database]`` keys given new values.
+
+    Parameters:
+        tmp_path: The test's directory.
+        brand: The configured brand.
+        names: The settings to return.
+        database: Each ``[database]`` key to change, and its value, written as a TOML
+            string.
+
+    Returns:
+        The settings, by name.
+    """
+    text = DISTINCT_CONFIG.replace('brand = "MySQL"', f'brand = "{brand}"')
+    for key, value in database.items():
+        text = text.replace(f'{key} = "database-{key}"', f'{key} = {json.dumps(value)}')
+    path = tmp_path / 'opus.toml'
+    path.write_text(text)
+    result = _import_settings(path, tmp_path, *names)
+    assert result.returncode == 0, result.stderr
+    loaded: dict[str, Any] = json.loads(result.stdout)
+    return loaded
+
+
+@pytest.mark.parametrize(
+    ('schema', 'option'),
+    [
+        ('MixedCase', '-c search_path="MixedCase"'),
+        ('two words', '-c search_path="two\\ words"'),
+        ('a"quote', '-c search_path="a""quote"'),
+        ('back\\slash', '-c search_path="back\\\\slash"'),
+        ('tab\tline\nfeed', '-c search_path="tab\\\tline\\\nfeed"'),
+        ('comma,dot.', '-c search_path="comma,dot."'),
+    ],
+    ids=['case', 'space', 'double-quote', 'backslash', 'tab-and-newline', 'punctuation'],
+)
+def test_postgresql_search_path_is_quoted_and_escaped(
+    tmp_path: Path, schema: str, option: str
+) -> None:
+    """The schema is one quoted identifier, escaped for libpq's ``options`` string.
+
+    The server splits ``options`` at unescaped white space and reads a backslash as an
+    escape; the identifier doubles an embedded double quote and keeps the name's case.
+    """
+    loaded = _settings_for(tmp_path, 'PostgreSQL', 'DATABASES', schema=schema)
+    assert loaded['DATABASES']['default']['OPTIONS'] == {'options': option}
+
+
+@pytest.mark.parametrize(
+    ('brand', 'database', 'prefix'),
+    [
+        ('MySQL', 'database-database', 'opus:database-schema'),
+        ('PostgreSQL', 'database-database', 'opus:database-database:database-schema'),
+        ('PostgreSQL', 'a:b', 'opus:a%3Ab:database-schema'),
+    ],
+    ids=['mysql-schema', 'postgresql-database-and-schema', 'postgresql-database-with-colon'],
+)
+def test_cache_key_prefix_names_the_data(
+    tmp_path: Path, brand: str, database: str, prefix: str
+) -> None:
+    """MySQL's schema is its database; PostgreSQL's prefix names the database as well.
+
+    Two PostgreSQL databases on one server may each hold a schema of the same name, so
+    the schema alone would let two installations read each other's cached values.
+    """
+    loaded = _settings_for(tmp_path, brand, 'CACHE_KEY_PREFIX', database=database)
+    assert loaded['CACHE_KEY_PREFIX'] == prefix
+
+
 def test_settings_omit_static_root_when_the_file_does(tmp_path: Path) -> None:
     """A configuration without static_root leaves Django's own default in place.
 

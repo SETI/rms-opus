@@ -258,9 +258,12 @@ a matter of filling it in.
    and every identifier must be validated before it is quoted, because quoting alone
    does not escape the quote character.
 2. **Add the branch** to :func:`opus_import.importdb.get_db`.
-3. **Add the engine** to the ``_db_engines`` map in :mod:`opus_app.settings`, so that
-   the web application follows the same configured brand. The placeholder is already
-   there.
+3. **Check the web application's side.** :mod:`opus_app.settings` maps both
+   brands :data:`~opus_config.config.DATABASE_BRANDS` accepts to an engine and a
+   connection, and the application's SQL is rendered for either through
+   :mod:`opus_app.apps.tools.sql_dialect`, on PostgreSQL against the schema of
+   :ref:`the application layout <dev_guide_benchmarks_application_layout>`. A
+   PostgreSQL import has to write that schema for the application to run on it.
 4. **Check the schema translation.**
    :meth:`~opus_import.importdb.super.ImportDBSuper.create_table` and
    :meth:`~opus_import.importdb.super.ImportDBSuper.table_info` are a matched pair: the

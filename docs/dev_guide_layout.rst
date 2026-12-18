@@ -130,11 +130,16 @@ directory has a chapter of its own, it is named beside it.
     ├── integration_tests/        # the suites that need an imported database and the
     │   │                         #   holdings behind it; run them by naming this directory
     │   ├── .coveragerc           # the 100% gate's coverage configuration
+    │   ├── brand.py              # what the suites do differently on MySQL and PostgreSQL
     │   ├── test_api/             # the golden-response API suite
     │   ├── apps_db_tests/        # the per-app database tests
     │   └── test_db_data/, test_perf/
     ├── benchmarks/               # the benchmark harness: import, database and web
     │   │                         #   measurements on servers it starts itself
+    │   ├── brand_copy/           # copies a MySQL import into PostgreSQL, value for value
+    │   ├── pg_dialect/           # translates captured MySQL statements for PostgreSQL
+    │   ├── brand_probe/          # times captured statements on both servers, and
+    │   │                         #   compares those whose rows are equal
     │   ├── scenarios/            # what is measured, and the owned servers' settings
     │   └── scratch/              # each session's raw logs and captures; not committed
     ├── scripts/

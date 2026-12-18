@@ -28,7 +28,7 @@ from unittest import TestCase, mock
 from django.conf import settings
 from django.core.cache import cache
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, connections
 from django.http import QueryDict
 from django.test import Client, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -40,6 +40,8 @@ from opus_app.apps.search.views import (
     search_number_cache_key,
     url_to_search_params,
 )
+
+from ..brand import INSERT_SEARCH_RESULTS, ON_MYSQL, quote
 
 _DUMMY_CACHE = {'default': {'BACKEND': 'django.core.cache.backends.dummy.DummyCache'}}
 
@@ -56,6 +58,11 @@ _LOCMEM_CACHE = {
 #: The API root the command is told to warm; the client below answers for it.
 _SITE = 'http://localhost/opus/'
 
+#: The beginnings of the statements that store a search and its results, in capitals
+#: because the tests compare them with the capitalized statements the connection ran.
+_INSERT_USER_SEARCHES = f'INSERT INTO {quote("user_searches")}'.upper()
+_INSERT_SEARCH_RESULTS = INSERT_SEARCH_RESULTS.upper()
+
 #: The query string the user interface sends, as ``o_hash.getHash()`` builds it from its
 #: preferences, without its ``reqno``.
 _LANDING = (
@@ -70,13 +77,27 @@ def _host() -> str:
     return next((host for host in settings.ALLOWED_HOSTS if host != '*'), 'localhost')
 
 
+def _stored_searches() -> int:
+    """Return how many searches are stored."""
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT COUNT(*) FROM user_searches')
+        return int(cursor.fetchone()[0])
+
+
 def _warm() -> str:
     """Run the command one request at a time, answered by this process; return its output."""
     client = Client(HTTP_HOST=_host(), raise_request_exception=False)
 
     def fetch(_session: object, url: str) -> tuple[int, bytes]:
-        response = client.get('/' + url.removeprefix('http://localhost/'))
-        return response.status_code, response.content
+        # The command calls this from a pool's worker threads, whose connections nothing
+        # else closes (an unclosed psycopg connection is a ResourceWarning when collected),
+        # and once from the main thread, whose connection this closes too; Django opens
+        # it again on the next query.
+        try:
+            response = client.get('/' + url.removeprefix('http://localhost/'))
+            return response.status_code, response.content
+        finally:
+            connections.close_all()
 
     output = io.StringIO()
     with mock.patch.object(warm_search, 'fetch', fetch):
@@ -111,13 +132,19 @@ class WarmSearchTests(TestCase):
             search = QueryDict(mutable=True)
             search['planet'] = planet
             query = f'{search.urlencode()}&{_LANDING}'
+            searches_before = _stored_searches()
             with CaptureQueriesContext(connection) as queries:
                 count = client.get(f'/__api/meta/result_count.json?{query}&reqno=9')
         assert count.status_code == 200
         assert json.loads(count.content)['data'][0]['result_count'] > 0
+        assert _stored_searches() == searches_before
         statements = ' '.join(captured['sql'] for captured in queries.captured_queries).upper()
-        assert 'INSERT INTO `USER_SEARCHES`' not in statements
-        assert 'INSERT INTO `SEARCH_RESULTS`' not in statements
+        # The request tries to register the search, which the warm-up registered already,
+        # and the duplicate insert fails. MySQL's query log omits that failed statement;
+        # PostgreSQL's records it, so the statement is checked on MySQL only.
+        if ON_MYSQL:
+            assert _INSERT_USER_SEARCHES not in statements
+        assert _INSERT_SEARCH_RESULTS not in statements
 
     def test_the_landing_pages_requests_find_the_warm_up_cached(self) -> None:
         """The search's number and a default widget's counts are cached before the view
@@ -148,5 +175,5 @@ class WarmSearchTests(TestCase):
         assert count.status_code == 200
         statements = ' '.join(captured['sql'] for captured in queries.captured_queries).upper()
         assert 'GROUP BY' not in statements
-        assert 'INSERT INTO `USER_SEARCHES`' not in statements
-        assert 'INSERT INTO `SEARCH_RESULTS`' not in statements
+        assert _INSERT_USER_SEARCHES not in statements
+        assert _INSERT_SEARCH_RESULTS not in statements

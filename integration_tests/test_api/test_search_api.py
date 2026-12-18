@@ -2,14 +2,14 @@
 
 import json
 import logging
-from collections.abc import Callable
 from typing import Any
-from unittest import TestCase
+from unittest import TestCase, mock
 
 import requests
 from django.conf import settings
 from django.core.cache import cache
-from django.db import OperationalError, connection
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import RequestsClient
 
 from opus_app.apps.tools.app_utils import (
@@ -18,21 +18,17 @@ from opus_app.apps.tools.app_utils import (
     http400_search_params_invalid,
     http400_unknown_slug,
 )
-from opus_app.apps.tools.db_utils import MYSQL_EXECUTION_TIME_EXCEEDED
+from opus_app.apps.tools.sql_dialect import postgresql as postgresql_dialect
 
+from ..brand import TimeLimitInterrupter
 from .api_test_helper import ApiTestHelper, go_live_target
 
 #: The execution-time limit, in milliseconds, the string-choices time-out cases give the
 #: statement joined to the search's results. It marks that statement for
 #: `ApiSearchTests._run_stringsearchchoices_timed_out`, which interrupts it as the server
 #: does when a statement outlasts its limit; the setUp's limit on the other statement,
-#: 1000000, is a different hint.
+#: 1000000, is a different one.
 _JOINED_TIME_LIMIT_MS = 1
-
-#: The server's message for a statement interrupted at its execution-time limit.
-_EXECUTION_TIME_EXCEEDED_MESSAGE = (
-    'Query execution was interrupted, maximum statement execution time exceeded'
-)
 
 
 class ApiSearchTests(ApiTestHelper, TestCase):
@@ -129,23 +125,10 @@ class ApiSearchTests(ApiTestHelper, TestCase):
         if go_live_target():  # pragma: no cover - remote server
             self.skipTest('the time-out is made inside the application in this process')
         settings.STRINGCHOICE_FULL_SEARCH_TIME_THRESHOLD = _JOINED_TIME_LIMIT_MS
-        hint = f'MAX_EXECUTION_TIME({_JOINED_TIME_LIMIT_MS})'
-        interrupted: list[str] = []
-
-        def interrupt_joined_statement(
-            execute: Callable[..., Any], sql: str, params: Any, many: bool, context: Any
-        ) -> Any:
-            """Interrupt the joined statement, and run every other one."""
-            if hint in sql:
-                interrupted.append(sql)
-                raise OperationalError(
-                    MYSQL_EXECUTION_TIME_EXCEEDED, _EXECUTION_TIME_EXCEEDED_MESSAGE
-                )
-            return execute(sql, params, many, context)
-
-        with connection.execute_wrapper(interrupt_joined_statement):
+        interrupter = TimeLimitInterrupter(_JOINED_TIME_LIMIT_MS)
+        with connection.execute_wrapper(interrupter):
             self._run_stringsearchchoices_subset(url, expected)
-        self.assertEqual(len(interrupted), 1)
+        self.assertEqual(len(interrupter.interrupted), 1)
 
         ###################################################
         ######### /__api/normalizeinput API TESTS #########
@@ -1162,6 +1145,71 @@ class ApiSearchTests(ApiTestHelper, TestCase):
             'reqno': 123,
         }
         self._run_stringsearchchoices_subset(url, expected)
+
+    def test__api_stringsearchchoices_bundleid_contains_every_observation_both_ways(self) -> None:
+        "[test_search_api.py] /api/stringsearchchoices: bundleid s_ contains, stepped or read"
+        # Every observation answers. PostgreSQL steps through the column's distinct values
+        # when there are fewer than its cap, and reads the matching rows when there are
+        # more; a cap of 2 makes it read them. MySQL has no cap. The choices are the same.
+        settings.STRINGCHOICE_FULL_SEARCH_COUNT_THRESHOLD = 1
+        url = '/__api/stringsearchchoices/bundleid.json?bundleid=s_&reqno=123'
+        bundles = [
+            'cassini_uvi<b>s_</b>solarocc_beckerjarmak2023',
+            'COCIR<b>S_</b>0406',
+            'COCIR<b>S_</b>1003',
+            'COCIR<b>S_</b>5408',
+            'COIS<b>S_</b>2002',
+            'COIS<b>S_</b>2008',
+            'COIS<b>S_</b>2111',
+            'CORS<b>S_</b>8001',
+            'COUVI<b>S_</b>0002',
+            'COUVI<b>S_</b>8001',
+            'COVIM<b>S_</b>0006',
+            'COVIM<b>S_</b>8001',
+            'uranu<b>s_</b>occ_u0_kao_91cm',
+            'VGIS<b>S_</b>6210',
+            'VGIS<b>S_</b>8201',
+        ]
+        expected = {
+            'choices': bundles,
+            'full_search': True,
+            'truncated_results': False,
+            'reqno': 123,
+        }
+        self._run_json_equal(url, expected)
+        cache.clear()
+        with mock.patch.object(postgresql_dialect, '_DISTINCT_VALUES_STEP_CAP', 2):
+            self._run_json_equal(url, expected)
+
+    def test__api_stringsearchchoices_sequenceid_without_an_index_contains_and_begins(
+        self,
+    ) -> None:
+        "[test_search_api.py] /api/stringsearchchoices: CASSINIsequenceid, a column no index leads"
+        # Every observation answers. No index leads with the column, so its rows are read
+        # whatever the match; the choices are the same on every brand.
+        settings.STRINGCHOICE_FULL_SEARCH_COUNT_THRESHOLD = 1
+        choices = [
+            '<b>S1</b>00',
+            '<b>S1</b>01',
+            '<b>S1</b>1',
+            '<b>S1</b>2',
+            '<b>S1</b>3',
+        ]
+        expected = {
+            'choices': choices,
+            'full_search': True,
+            'truncated_results': False,
+            'reqno': 123,
+        }
+        for value, qtype in [('S1', 'contains'), ('s1', 'begins')]:
+            cache.clear()
+            url = (
+                f'/__api/stringsearchchoices/CASSINIsequenceid.json?CASSINIsequenceid={value}'
+                f'&qtype-CASSINIsequenceid={qtype}&reqno=123'
+            )
+            with CaptureQueriesContext(connection) as queries:
+                self._run_json_equal(url, expected)
+            assert not any('WITH RECURSIVE' in q['sql'] for q in queries.captured_queries)
 
     def test__api_stringsearchchoices_bundleid_002_coiss_timeout(self) -> None:
         "[test_search_api.py] /api/stringsearchchoices: bundleid 002 instrumentid COISS timeout"

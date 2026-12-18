@@ -35,7 +35,22 @@ from opus_app.apps.search.views import (
 )
 from opus_app.apps.tools.import_constants import mult_field_id
 
+from ..brand import ON_MYSQL, restart_user_searches_ids, transaction_isolation
 from ._broken_requests import request_without_get, request_without_meta
+
+
+def _longitude_params(expected: list[float]) -> list[float]:
+    """Return the parameters of a longitude clause as the connection's brand binds them.
+
+    The clause's parameters are pairs, the longitude searched and its half-width. MySQL
+    binds each pair once; PostgreSQL's expression for the angular distance uses its
+    target twice, so each pair is bound as the target, the target again and the half-width.
+    """
+    if ON_MYSQL:
+        return expected
+    return [
+        value for i in range(0, len(expected), 2) for value in (expected[i], *expected[i : i + 2])
+    ]
 
 
 def _mult_id(param_qualified_name: str, value: str) -> int:
@@ -69,7 +84,7 @@ class SearchTests(TestCase):
         if int(results[0][0]) != 0:
             cursor.execute('DELETE FROM search_results')
             cursor.execute('DELETE FROM user_searches')
-            cursor.execute('ALTER TABLE user_searches AUTO_INCREMENT = 1')
+            restart_user_searches_ids(cursor)
         cache.clear()
         self.factory = RequestFactory()
 
@@ -89,6 +104,20 @@ class SearchTests(TestCase):
         self._empty_user_searches()
         self.maxDiff = None
         logging.disable(logging.ERROR)
+
+    def _assert_sql(self, sql: str | None, expected: str | None) -> None:
+        """Assert the SQL text a builder returned.
+
+        MySQL's text is the one `expected` is written in, so it is compared whole. The
+        text of PostgreSQL's quoting and operators is pinned by the unit tests in
+        `tests/`, so there it is only required to be a statement fragment when MySQL's
+        is, and to be None when MySQL's is.
+        """
+        if ON_MYSQL or expected is None:
+            self.assertEqual(sql, expected)
+        else:
+            self.assertIsInstance(sql, str)
+            self.assertTrue(sql)
 
     def tearDown(self) -> None:
         """Restore logging after one test."""
@@ -1793,7 +1822,7 @@ class SearchTests(TestCase):
         expected_params = [20.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_single_col_range_right_side(self) -> None:
@@ -1806,7 +1835,7 @@ class SearchTests(TestCase):
         expected_params = [180.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_single_col_range_both_side(self) -> None:
@@ -1819,7 +1848,7 @@ class SearchTests(TestCase):
         expected_params = [20.0, 180.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_single_col_range_all(self) -> None:
@@ -1845,7 +1874,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_any_left_side(self) -> None:
@@ -1862,7 +1891,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_any_right_side(self) -> None:
@@ -1879,7 +1908,7 @@ class SearchTests(TestCase):
         expected_params = [40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_any_both_side(self) -> None:
@@ -1898,7 +1927,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_all_left_side(self) -> None:
@@ -1915,7 +1944,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_all_right_side(self) -> None:
@@ -1932,7 +1961,7 @@ class SearchTests(TestCase):
         expected_params = [40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_all_both_side(self) -> None:
@@ -1951,7 +1980,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_only_left_side(self) -> None:
@@ -1968,7 +1997,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_only_right_side(self) -> None:
@@ -1985,7 +2014,7 @@ class SearchTests(TestCase):
         expected_params = [40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_only_both_side(self) -> None:
@@ -2004,7 +2033,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_clause_1(self) -> None:
@@ -2025,7 +2054,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_clause_2(self) -> None:
@@ -2044,7 +2073,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0, 50000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_clause_3(self) -> None:
@@ -2063,7 +2092,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0, 50000.0, 60000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_clause_4(self) -> None:
@@ -2081,7 +2110,7 @@ class SearchTests(TestCase):
         expected_params = None
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_clause_5(self) -> None:
@@ -2102,7 +2131,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_clause_6(self) -> None:
@@ -2123,7 +2152,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_clause_7(self) -> None:
@@ -2144,7 +2173,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_any_left_side_units_default(self) -> None:
@@ -2161,7 +2190,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_any_right_side_units_default(self) -> None:
@@ -2178,7 +2207,7 @@ class SearchTests(TestCase):
         expected_params = [40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_any_both_side_units_default(self) -> None:
@@ -2197,7 +2226,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_any_left_side_units_m(self) -> None:
@@ -2214,7 +2243,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_any_left_side_unit_overflow(self) -> None:
@@ -2245,7 +2274,7 @@ class SearchTests(TestCase):
         expected_params = [40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_any_right_side_unit_overflow(self) -> None:
@@ -2278,7 +2307,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_clause_3_units_default(self) -> None:
@@ -2297,7 +2326,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0, 50000.0, 60000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_clause_3_units_various(self) -> None:
@@ -2317,7 +2346,7 @@ class SearchTests(TestCase):
         expected_params = [10000.0, 40000.0, 50000.0, 80000.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__range_query_bad_none(self) -> None:
@@ -2435,7 +2464,7 @@ class SearchTests(TestCase):
         expected_params = None
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_single_col_range_left_side(self) -> None:
@@ -2448,7 +2477,7 @@ class SearchTests(TestCase):
         expected_params = [20.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_single_col_range_right_side(self) -> None:
@@ -2461,7 +2490,7 @@ class SearchTests(TestCase):
         expected_params = [180.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_single_col_range_both_side(self) -> None:
@@ -2474,7 +2503,7 @@ class SearchTests(TestCase):
         expected_params = [20.0, 180.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_single_col_range_all(self) -> None:
@@ -2501,7 +2530,7 @@ class SearchTests(TestCase):
         expected_params = [20.0, 180.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_single_col_range_clause_2(self) -> None:
@@ -2519,7 +2548,7 @@ class SearchTests(TestCase):
         expected_params = [20.0, 180.0, 30.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_single_col_range_clause_3(self) -> None:
@@ -2537,7 +2566,7 @@ class SearchTests(TestCase):
         expected_params = [20.0, 180.0, 220.0, 280.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_any_left_side_no_right(self) -> None:
@@ -2552,7 +2581,7 @@ class SearchTests(TestCase):
         expected_params = None
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_any_left_side(self) -> None:
@@ -2570,7 +2599,7 @@ class SearchTests(TestCase):
         expected_params = [240.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_any_right_side(self) -> None:
@@ -2588,7 +2617,7 @@ class SearchTests(TestCase):
         expected_params = [310.5]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_any_both_side(self) -> None:
@@ -2607,8 +2636,8 @@ class SearchTests(TestCase):
         expected_params = [275.25, 35.25]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
-        self.assertEqual(params, expected_params)
+        self._assert_sql(sql, expected)
+        self.assertEqual(params, _longitude_params(expected_params))
 
     def test__longitude_query_all_left_side(self) -> None:
         "[test_search.py] longitude_query: long range with qtype=all, min only"
@@ -2625,7 +2654,7 @@ class SearchTests(TestCase):
         expected_params = [240.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_all_right_side(self) -> None:
@@ -2643,7 +2672,7 @@ class SearchTests(TestCase):
         expected_params = [310.5]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_all_both_side(self) -> None:
@@ -2662,8 +2691,8 @@ class SearchTests(TestCase):
         expected_params = [275.25, 35.25]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
-        self.assertEqual(params, expected_params)
+        self._assert_sql(sql, expected)
+        self.assertEqual(params, _longitude_params(expected_params))
 
     def test__longitude_query_only_left_side(self) -> None:
         "[test_search.py] longitude_query: long range with qtype=only, min only"
@@ -2680,7 +2709,7 @@ class SearchTests(TestCase):
         expected_params = [240.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_only_right_side(self) -> None:
@@ -2698,7 +2727,7 @@ class SearchTests(TestCase):
         expected_params = [310.5]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_only_both_side(self) -> None:
@@ -2717,8 +2746,8 @@ class SearchTests(TestCase):
         expected_params = [275.25, 35.25]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
-        self.assertEqual(params, expected_params)
+        self._assert_sql(sql, expected)
+        self.assertEqual(params, _longitude_params(expected_params))
 
     def test__longitude_query_single_col_range_both_side_wrap(self) -> None:
         "[test_search.py] longitude_query: single column long range with both min and max"
@@ -2730,7 +2759,7 @@ class SearchTests(TestCase):
         expected_params = [180.0, 20.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_any_both_side_wrap(self) -> None:
@@ -2749,8 +2778,8 @@ class SearchTests(TestCase):
         expected_params = [315.25, 75.25]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
-        self.assertEqual(params, expected_params)
+        self._assert_sql(sql, expected)
+        self.assertEqual(params, _longitude_params(expected_params))
 
     def test__longitude_query_all_both_side_wrap(self) -> None:
         "[test_search.py] longitude_query: long range with qtype=all, both min and max"
@@ -2768,8 +2797,8 @@ class SearchTests(TestCase):
         expected_params = [315.25, 75.25]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
-        self.assertEqual(params, expected_params)
+        self._assert_sql(sql, expected)
+        self.assertEqual(params, _longitude_params(expected_params))
 
     def test__longitude_query_only_both_side_wrap(self) -> None:
         "[test_search.py] longitude_query: long range with qtype=only, both min and max"
@@ -2787,8 +2816,8 @@ class SearchTests(TestCase):
         expected_params = [315.25, 75.25]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
-        self.assertEqual(params, expected_params)
+        self._assert_sql(sql, expected)
+        self.assertEqual(params, _longitude_params(expected_params))
 
     def test__longitude_query_all_clause_1(self) -> None:
         "[test_search.py] longitude_query: long range with qtype=all, clause 1 second both None"
@@ -2806,8 +2835,8 @@ class SearchTests(TestCase):
         expected_params = [275.25, 35.25]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
-        self.assertEqual(params, expected_params)
+        self._assert_sql(sql, expected)
+        self.assertEqual(params, _longitude_params(expected_params))
 
     def test__longitude_query_all_clause_2(self) -> None:
         "[test_search.py] longitude_query: long range with qtype=all, clause 2 second one None"
@@ -2824,7 +2853,7 @@ class SearchTests(TestCase):
         expected_params = None
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_only_all_both_side_clause_3(self) -> None:
@@ -2843,8 +2872,8 @@ class SearchTests(TestCase):
         expected_params = [315.25, 75.25, 325.25, 75.25]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
-        self.assertEqual(params, expected_params)
+        self._assert_sql(sql, expected)
+        self.assertEqual(params, _longitude_params(expected_params))
 
     def test__longitude_query_all_clause_4(self) -> None:
         "[test_search.py] longitude_query: long range with qtype=all, clause 4 wrote qtype len"
@@ -2862,7 +2891,7 @@ class SearchTests(TestCase):
         expected_params = None
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_single_col_range_left_side_units_default(self) -> None:
@@ -2875,7 +2904,7 @@ class SearchTests(TestCase):
         expected_params = [20.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_single_col_range_right_side_units_default(self) -> None:
@@ -2888,7 +2917,7 @@ class SearchTests(TestCase):
         expected_params = [180.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_single_col_range_both_side_units_default(self) -> None:
@@ -2901,7 +2930,7 @@ class SearchTests(TestCase):
         expected_params = [20.0, 180.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__longitude_query_bad_none_single(self) -> None:
@@ -3145,7 +3174,7 @@ class SearchTests(TestCase):
         expected_params = ['%ISS%']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__string_query_contains(self) -> None:
@@ -3158,7 +3187,7 @@ class SearchTests(TestCase):
         expected_params = ['%ISS%']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__string_query_begins(self) -> None:
@@ -3171,7 +3200,7 @@ class SearchTests(TestCase):
         expected_params = ['ISS%']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__string_query_ends(self) -> None:
@@ -3184,7 +3213,7 @@ class SearchTests(TestCase):
         expected_params = ['%ISS']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__string_query_matches(self) -> None:
@@ -3197,7 +3226,7 @@ class SearchTests(TestCase):
         expected_params = ['ISS']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__string_query_excludes(self) -> None:
@@ -3210,7 +3239,7 @@ class SearchTests(TestCase):
         expected_params = ['%ISS%']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__string_query_regex(self) -> None:
@@ -3220,10 +3249,31 @@ class SearchTests(TestCase):
         print(sql)
         print(params)
         expected = '`obs_pds`.`bundle_id` RLIKE %s'
-        expected_params = [r'^COISS.\d\d\d\d$']
+        # PostgreSQL's regular expressions have no `.` that stops at a line break and `$`
+        # that allows one, so the application writes each out.
+        expected_params = (
+            [r'^COISS.\d\d\d\d$']
+            if ON_MYSQL
+            else [
+                r'^COISS[^\n\v\f\r\u0085\u2028\u2029]\d\d\d\d(?=(?:\r\n|[\n\v\f\r\u0085\u2028\u2029])?\Z)'
+            ]
+        )
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
+        self.assertEqual(params, expected_params)
+
+    def test__string_query_regex_on_a_column_not_held_in_ascii(self) -> None:
+        "[test_search.py] string_query: a regex on a column not held in ASCII is bound as given"
+        selections = {'obs_pds.note': [r'^Images of [A-Z]']}
+        sql, params = get_string_query(selections, 'obs_pds.note', ['regex'])
+        print(sql)
+        print(params)
+        expected = '`obs_pds`.`note` RLIKE %s'
+        expected_params = [r'^Images of [A-Z]']
+        print(expected)
+        print(expected_params)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__string_query_regex_bad(self) -> None:
@@ -3245,7 +3295,7 @@ class SearchTests(TestCase):
         expected_params = ['%ISS\\_\\\\\\%\\\\X\\\\']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__string_query_matches_special_chars(self) -> None:
@@ -3258,7 +3308,7 @@ class SearchTests(TestCase):
         expected_params = ['ISS_\\\\%\\\\X\\\\']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__string_query_clause(self) -> None:
@@ -3271,7 +3321,7 @@ class SearchTests(TestCase):
         expected_params = ['%ISS%', 'COUVIS']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__string_query_bad_none(self) -> None:
@@ -3353,7 +3403,7 @@ class SearchTests(TestCase):
         expected_params = None
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_bad_paraminfo_2(self) -> None:
@@ -3367,7 +3417,7 @@ class SearchTests(TestCase):
         expected_params = None
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_bad_paraminfo_3(self) -> None:
@@ -3381,7 +3431,7 @@ class SearchTests(TestCase):
         expected_params = None
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_bad_paraminfo_4(self) -> None:
@@ -3395,7 +3445,7 @@ class SearchTests(TestCase):
         expected_params = None
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_regex_bad(self) -> None:
@@ -3422,7 +3472,7 @@ class SearchTests(TestCase):
         expected_params = [20]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_nojoin_unit_overflow(self) -> None:
@@ -3449,7 +3499,7 @@ class SearchTests(TestCase):
         expected_params = ['%C11399XX%']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_single_column_range(self) -> None:
@@ -3463,7 +3513,7 @@ class SearchTests(TestCase):
         expected_params = [20.0, 180.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_single_column_range_unit_overflow(self) -> None:
@@ -3491,8 +3541,8 @@ class SearchTests(TestCase):
         expected_params = [275.25, 35.25]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
-        self.assertEqual(params, expected_params)
+        self._assert_sql(sql, expected)
+        self.assertEqual(params, _longitude_params(expected_params))
 
     def test__construct_query_string_longitude_range_bad_qtype(self) -> None:
         "[test_search.py] construct_query_string: a single column range"
@@ -3541,7 +3591,7 @@ class SearchTests(TestCase):
         expected_params = [20.0, 180.0, 200.0, 300.0]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_string_with_qtype(self) -> None:
@@ -3555,7 +3605,7 @@ class SearchTests(TestCase):
         expected_params = ['C11399XX%']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_string_with_qtype_clause(self) -> None:
@@ -3569,7 +3619,7 @@ class SearchTests(TestCase):
         expected_params = ['C11399XX%', '%C11399YY']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_mults_planet(self) -> None:
@@ -3585,7 +3635,7 @@ class SearchTests(TestCase):
         expected_params = [4]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_mults_planet_uc(self) -> None:
@@ -3601,7 +3651,7 @@ class SearchTests(TestCase):
         expected_params = [4]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_mults_empty(self) -> None:
@@ -3615,7 +3665,7 @@ class SearchTests(TestCase):
         expected_params: list[Any] = []
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_mults_planet_bad(self) -> None:
@@ -3629,7 +3679,7 @@ class SearchTests(TestCase):
         expected_params = None
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_mults_planet_instrument_coiss(self) -> None:
@@ -3643,7 +3693,7 @@ class SearchTests(TestCase):
         expected_params = [1, 4]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_mults_with_join(self) -> None:
@@ -3660,7 +3710,7 @@ class SearchTests(TestCase):
         expected_params = [4, 1]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_mults_with_3_table_join(self) -> None:
@@ -3683,7 +3733,7 @@ class SearchTests(TestCase):
         ]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_order_existing_table(self) -> None:
@@ -3700,7 +3750,7 @@ class SearchTests(TestCase):
         expected_params = [20]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_order_existing_table_2(self) -> None:
@@ -3721,7 +3771,7 @@ class SearchTests(TestCase):
         expected_params = [20, 'COISS%']
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_order_existing_table_multi(self) -> None:
@@ -3738,7 +3788,7 @@ class SearchTests(TestCase):
         expected_params = [20]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_order_new_table(self) -> None:
@@ -3755,7 +3805,7 @@ class SearchTests(TestCase):
         expected_params = [20]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_order_new_table_2(self) -> None:
@@ -3772,7 +3822,7 @@ class SearchTests(TestCase):
         expected_params = [mult_field_id('obs_instrument_coiss.data_conversion_type'), 20]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_order_bad(self) -> None:
@@ -3799,7 +3849,7 @@ class SearchTests(TestCase):
         expected_params = [_mult_id('obs_general.target_name', 'SATURN')]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_mults_multigroup_target_dual(self) -> None:
@@ -3816,7 +3866,7 @@ class SearchTests(TestCase):
         ]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__construct_query_string_mults_multigroup_target_order(self) -> None:
@@ -3830,7 +3880,7 @@ class SearchTests(TestCase):
         expected_params: list[Any] = [mult_field_id('obs_general.target_name')]
         print(expected)
         print(expected_params)
-        self.assertEqual(sql, expected)
+        self._assert_sql(sql, expected)
         self.assertEqual(params, expected_params)
 
     def test__results_sorted_by_a_mult_column_follow_its_labels_not_its_ranks(self) -> None:
@@ -3855,8 +3905,7 @@ class SearchTests(TestCase):
     def test__the_server_runs_djangos_connection_at_read_committed(self) -> None:
         "[test_search.py] the search build's isolation level, as the server reports it"
         with connection.cursor() as cursor:
-            cursor.execute('SELECT @@transaction_isolation')
-            self.assertEqual(cursor.fetchone()[0], 'READ-COMMITTED')
+            self.assertEqual(transaction_isolation(cursor), 'READ-COMMITTED')
 
         #####################################################
         ######### set_user_search_number UNIT TESTS #########

@@ -4,8 +4,9 @@ The Shared Machinery: the ``tools`` App
 =======================================
 
 :mod:`opus_app.apps.tools` is what every other app shares. It is a Django app so
-that its two dictionary models are registered, but it routes no URLs and serves no
-pages: everything in it is called from somewhere else.
+that its two dictionary models are registered and so that its app configuration has
+each database connection prepared as Django opens it, but it routes no URLs and serves
+no pages: everything else in it is called from somewhere else.
 
 Each of its modules is covered in full below.
 
@@ -20,8 +21,19 @@ Each of its modules is covered in full below.
        every error message the API can return.
    * - :mod:`~opus_app.apps.tools.sql_builder`
      - Assembling raw SQL from structure instead of from string concatenation.
+   * - :mod:`~opus_app.apps.tools.sql_text`
+     - Comparing and sorting a column's text as MySQL does, and listing a column's
+       distinct values.
+   * - :mod:`~opus_app.apps.tools.sql_dialect`
+     - The SQL that differs between MySQL and PostgreSQL, one object per brand.
+   * - :mod:`~opus_app.apps.tools.icu_regex`
+     - A string search's regular expression, written in ICU's syntax, translated to
+       PostgreSQL's or refused.
+   * - :mod:`~opus_app.apps.tools.apps`
+     - The app configuration, which has the brand's dialect prepare each connection.
    * - :mod:`~opus_app.apps.tools.db_utils`
-     - Finding a model by table name, and the labels behind the mult ids.
+     - Finding a model by table name, the ORM's case-blind text comparisons, and the
+       labels behind the mult ids.
    * - :mod:`~opus_app.apps.tools.import_constants`
      - Each worker's copy of the tables only an import changes.
    * - :mod:`~opus_app.apps.tools.file_utils`
@@ -199,23 +211,33 @@ which gives three properties uniformly:
 
 **Identifiers are quoted and validated.**
 :func:`~opus_app.apps.tools.sql_builder.quote_identifier` rejects anything outside
-``[A-Za-z0-9_]`` before handing the name to the backend's quoting. Django's ``quote_name``
-wraps a name in backticks but does not escape a backtick *inside* one, so validation, not
-quoting, is what closes that hole -- and it matters because several identifiers are
-computed at run time: the column names that come out of ``param_info``.
+``[A-Za-z0-9_]`` before handing the name to the dialect's quoting
+(:ref:`dev_guide_webapp_tools_sql_dialect`): backticks on MySQL, double quotes on
+PostgreSQL. Neither brand's quoting escapes a quote character *inside* a name, so
+validation, not quoting, is what closes that hole -- and it matters because several
+identifiers are computed at run time: the column names that come out of ``param_info``.
 
 **Values are always parameters.** Anything that is data is rendered as a placeholder and
 collected into a parameter list. There are exactly **two** exceptions, and both are
 numbers that shape the statement rather than data it operates on, so both are checked
 with an ``isinstance`` test against :class:`int` before being rendered literally:
-``LIMIT``/``OFFSET``, and the ``MAX_EXECUTION_TIME`` optimizer hint. The hint is a
-*comment*, and a server never scans a comment for placeholders; ``LIMIT`` would take a
-placeholder, but the driver interpolates client-side and would quote a non-numeric value
-into ``LIMIT '1'``, so the type check is the actual guarantee.
+``LIMIT``/``OFFSET``, and the statement time limit given to
+:class:`~opus_app.apps.tools.sql_builder.Select`, which MySQL's ``MAX_EXECUTION_TIME``
+optimizer hint carries (PostgreSQL renders no hint). The hint is a *comment*, and a
+server never scans a comment for placeholders; ``LIMIT`` would take a placeholder, but
+the driver interpolates client-side and would quote a non-numeric value into
+``LIMIT '1'``, so the type check is the actual guarantee.
 
 **Parameters come out in placeholder order.** A statement is rendered in a fixed clause
 order and each clause contributes its parameters at the point its placeholders appear, so
 a caller cannot get the ordering wrong by appending to the wrong list.
+
+Each construct whose text depends on the database brand is rendered by the dialect of
+the connection's brand (:mod:`~opus_app.apps.tools.sql_dialect`); the module docstring
+names them. A statement has the same structure, and so the same parameter order, on
+every brand. How text compares, and the listing of a column's distinct values, are built
+from these expressions in :mod:`~opus_app.apps.tools.sql_text`
+(:ref:`dev_guide_webapp_tools_sql_text`).
 
 The shape of it
 ~~~~~~~~~~~~~~~
@@ -235,6 +257,7 @@ The shape of it
             +add_from_source()
             +add_where()
             +add_group_by()
+            +add_selected_group_by()
             +add_order_by()
             +limit()
             +offset()
@@ -322,7 +345,8 @@ A statement joined to a search's results needs no join: the search was built fro
 view. The autocomplete from every observation takes no join at any time: like the mult
 choices, it suggests every stored value, so a value only a pending generation holds is
 offered before the switch and one only a retired generation holds until the purge, and
-the field's index answers it as it would without generations.
+the statement reads the field's table alone, since a join would cost it its way through
+the field's index (:func:`~opus_app.apps.tools.sql_text.distinct_values`).
 
 **The statement.** :class:`~opus_app.apps.tools.sql_builder.Select` owns the clause
 order. It and :class:`~opus_app.apps.tools.sql_builder.FromSource` are the two mutable
@@ -363,15 +387,19 @@ parameters its placeholders consume. Everything below returns one.
        work.**
    * - :func:`~opus_app.apps.tools.sql_builder.binary_op`
      - A comparison, restricted to a fixed operator set so it cannot be handed arbitrary
-       SQL text.
+       SQL text. On PostgreSQL it refuses the operators that compare text by pattern,
+       ``LIKE``, ``NOT LIKE`` and ``RLIKE``, which the text conditions of
+       :mod:`~opus_app.apps.tools.sql_text` render.
    * - :func:`~opus_app.apps.tools.sql_builder.columns_equal`
      - A join condition. It **takes no parameters at all** and raises if either side
        carries one -- which is the property that makes a join condition safe.
    * - :func:`~opus_app.apps.tools.sql_builder.is_null`,
        :func:`~opus_app.apps.tools.sql_builder.in_values`,
        :func:`~opus_app.apps.tools.sql_builder.in_sequence`
-     - Null and membership tests. The two ``IN`` forms render the same statement; one
-       binds a placeholder per value, the other binds the sequence as a single parameter.
+     - Null and membership tests. The two membership forms select the same rows; one
+       binds a placeholder per value, ``IN (%s,...)``, the other binds the sequence as a
+       single parameter: ``IN %s`` on MySQL, whose driver expands it into a list, and
+       ``= ANY(%s)`` on PostgreSQL, whose driver binds it as an array.
    * - :func:`~opus_app.apps.tools.sql_builder.parenthesize`,
        :func:`~opus_app.apps.tools.sql_builder.join_exprs`,
        :func:`~opus_app.apps.tools.sql_builder.combine_exprs`
@@ -400,11 +428,15 @@ keeps no ASCII form, since that form may be an operator (a full-width ``．`` wo
 ``.``, which matches any character); it becomes DEL and matches only itself. Every
 lookup by a caller's OPUS ID binds it this way, and a string search does for a column
 :func:`~opus_app.apps.tools.db_utils.is_ascii_column` names
-(:ref:`dev_guide_database_schema`). Code that pairs a value read from such a column with
-the caller's text it was found by keys both with
+(:ref:`dev_guide_database_schema`). The folding is the same on both brands: a PostgreSQL
+ASCII column holds the same ASCII text, and the text conditions of
+:mod:`~opus_app.apps.tools.sql_text` compare it ignoring case, as MySQL's collation
+does. Code that pairs a value read from such a column with the caller's text it was
+found by keys both with
 :func:`~opus_app.apps.tools.sql_builder.ascii_collation_key`, the folded text without
 its trailing spaces and in lower case, which two strings share exactly when the column's
-``ascii_general_ci`` collation calls their folded forms equal.
+``ascii_general_ci`` collation calls their folded forms equal, and so exactly when
+PostgreSQL's comparison of their upper case, trailing spaces dropped, does.
 
 The statement layer
 ~~~~~~~~~~~~~~~~~~~
@@ -417,6 +449,12 @@ The statement layer
     that joins hang off the right source; everything else returns the statement for
     chaining. :meth:`~opus_app.apps.tools.sql_builder.Select.build` returns the SQL and
     its parameters.
+    :meth:`~opus_app.apps.tools.sql_builder.Select.add_selected_group_by` names a
+    selected column that holds one value in each group: MySQL reads it ungrouped, and
+    PostgreSQL, which refuses a column it cannot prove has one value per group, groups
+    by it after the other terms. Every ``ORDER BY`` term puts NULL first in ascending
+    order and last in descending order on both brands
+    (:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.order_direction`).
 
 :class:`~opus_app.apps.tools.sql_builder.FromSource` and :class:`~opus_app.apps.tools.sql_builder.Join`
     One table source and the joins hanging off it. A statement may have more than one
@@ -488,16 +526,275 @@ Two invariants in that list are deliberate. **A WHERE clause is required** by
 :func:`~opus_app.apps.tools.sql_builder.delete_from` and
 :func:`~opus_app.apps.tools.sql_builder.update`: there is no call site that empties a
 table, and making it optional would let a caller emit one by leaving an argument out.
-And the cart's writes go through ``REPLACE INTO`` rather than a delete followed by an
-insert, because the cart table's unique key over the session and the observation turns a
-concurrent second write into a replacement instead of a duplicate.
+And the cart's writes replace a row rather than deleting it and inserting another,
+because the cart table's unique key over the session and the observation turns a
+concurrent second write into a replacement instead of a duplicate. The replacing write
+is ``REPLACE INTO`` on MySQL, which finds the conflicting row through every unique key
+of the table, and ``INSERT ... ON CONFLICT (<key>) DO UPDATE`` on PostgreSQL, which
+names the key: a caller passes it as ``unique_key``, and PostgreSQL's form refuses a
+call that names none. On PostgreSQL the replaced row keeps the columns the statement
+does not write, such as an auto-increment id, and the rows a
+:func:`~opus_app.apps.tools.sql_builder.replace_into_select` selects must not hold one
+key twice. :func:`~opus_app.apps.tools.sql_builder.delete_joined` is MySQL's
+multi-table ``DELETE``; PostgreSQL deletes the same rows by the row ids (``ctid``) a
+subquery over the join selects.
+
+.. _dev_guide_webapp_tools_sql_text:
+
+opus_app.apps.tools.sql_text
+----------------------------
+
+:mod:`~opus_app.apps.tools.sql_text` builds, from the expressions of
+:mod:`~opus_app.apps.tools.sql_builder`, the SQL whose text depends on the brand more
+than any other: how a caller's text compares with a column's, how a column's text sorts,
+and the listing of a column's distinct values. MySQL's collations ignore case, and for
+the string-search columns that are not ASCII accents too, while PostgreSQL compares
+through ``upper()`` and folds a caller's text; each function renders through the dialect
+of the connection's brand (:ref:`dev_guide_webapp_tools_sql_dialect`).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Function
+     - Renders
+   * - :func:`~opus_app.apps.tools.sql_text.text_equals`,
+       :func:`~opus_app.apps.tools.sql_text.text_in`,
+       :func:`~opus_app.apps.tools.sql_text.text_like`,
+       :func:`~opus_app.apps.tools.sql_text.regex_match`
+     - The conditions comparing a caller's text with an ASCII or string-search column,
+       each ignoring case: equality; membership, for an ASCII column; and a ``LIKE``
+       pattern or a regular expression, for a string-search column. On MySQL they are
+       ``=``, ``IN``, ``LIKE`` and ``RLIKE``, and the column's collation ignores case. On
+       PostgreSQL they are ``upper(<column>) = upper(%s COLLATE "C")``,
+       ``upper(<column>) = ANY(%s)`` with the texts bound in upper case,
+       ``upper(<column>) LIKE upper(%s COLLATE "C")`` and ``<column> ~* %s``: the
+       caller's text takes the column's collation, so that ``upper()`` changes ASCII
+       letters alone whatever the database's default collation is, and the regular
+       expression is the dialect's translation of the caller's
+       (:ref:`dev_guide_webapp_tools_icu_regex`).
+   * - :func:`~opus_app.apps.tools.sql_text.text_form`
+     - A column that is neither an ASCII nor a string-search column, as text, which the
+       conditions above take as they take a string-search column: the column itself on
+       MySQL, which converts a number, a JSON value or a mult field's column to text
+       where it compares it with text, and ``CAST(<column> AS text) COLLATE "C"`` on
+       PostgreSQL. A string search on such a column compares its text form.
+   * - :func:`~opus_app.apps.tools.sql_text.text_sort_keys`
+     - The ``ORDER BY`` terms that sort an ASCII or string-search column: the column
+       alone on MySQL; ``upper(<column>)`` and then the column on PostgreSQL, whose byte
+       order would put every lower-case letter after every upper-case one. That is
+       MySQL's order for an ASCII column. A string-search column that is not ASCII sorts
+       on MySQL by ``utf8mb4_0900_ai_ci``, which puts punctuation, symbols and digits in
+       an order of its own, so the two brands' orders differ where two values first differ
+       in such a character.
+
+:func:`~opus_app.apps.tools.sql_text.search_comparable` is the value to bind for a
+string-search column that is not ASCII. On MySQL it is the caller's text unchanged,
+since the column's ``utf8mb4_0900_ai_ci`` collation ignores accents and case. On
+PostgreSQL every string-search column holds ASCII text alone
+(:ref:`the application layout <dev_guide_benchmarks_application_layout>`), so the text
+is folded toward the ASCII text MySQL's collation would find equal to it. For equality a
+character is decomposed by compatibility and its combining marks dropped, and what
+remains outside ASCII becomes the ASCII letters MySQL weighs it as (``ø`` as ``o``,
+``æ`` as ``ae``) or else its case folding (``ß`` as ``ss``); for a ``LIKE`` pattern,
+which MySQL compares one character with one character, a character keeps an ASCII form
+only when that form is a single character. A character with no ASCII form becomes the
+replacement character, U+FFFD, which no stored value holds.
+:meth:`PostgreSQLDialect.search_comparable
+<opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect.search_comparable>` states
+the rules in full.
+
+:func:`~opus_app.apps.tools.sql_text.distinct_values` lists a column's distinct values,
+sorted, for a string field's autocomplete (:ref:`dev_guide_webapp_search`). On MySQL it
+is ``SELECT DISTINCT <column> ... ORDER BY <column> LIMIT <limit>`` with the
+``MAX_EXECUTION_TIME`` hint, and MySQL reads the distinct values by skipping through the
+column's index. On PostgreSQL its shape depends on the column and the match. A text
+column's values come in the order of
+:func:`~opus_app.apps.tools.sql_text.text_sort_keys`: over a join, or from a table no
+index of which leads with ``upper(<column>)``, from ``SELECT DISTINCT ON
+(upper(<column>))``, which reads every row the conditions and the match leave; over one
+table with such an index, with no match or a prefix, from a recursive statement that
+steps through the ``upper(<column>)`` index from one distinct value to the next, so it
+costs one index probe for each value it returns. Its first step asks for ``upper(<column>)
+IS NOT NULL``, a bound the index seeks to, so a column with many NULL rows costs it no
+more than one without. Over one table with a match that is not a
+prefix, such as the default "contains", the same statement steps through the column's
+distinct values, up to a fixed number of steps, and keeps those that meet the match, in
+the order it stepped; when the cap cuts the stepping off, the statement's other branch,
+the ``SELECT DISTINCT ON``, gives the values instead. Each branch is gated by a
+condition PostgreSQL evaluates once, so only one of them reads rows. A column with fewer
+distinct values than the cap is listed in as many index probes as it has values, however
+many rows hold them; a column with more pays for the capped stepping before its rows
+are read. Whether such an index exists is the catalog's answer,
+:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.column_leads_upper_index`,
+asked once per database, table and column for the life of the process: a valid, whole-table
+B-tree index whose first key is ``upper(<column>)``, ascending, in the column's
+collation, with NULL where the statement's ``ORDER BY`` puts it. A view, and a column
+with no such index, get the ``SELECT DISTINCT ON``, which is never wrong, only slower
+where an index would serve. MySQL is asked nothing. Another column's come from a plain ``SELECT
+DISTINCT`` in its type's order; when its model field is text
+(:func:`~opus_app.apps.tools.db_utils.is_text_column`) -- a mult field's column, which
+PostgreSQL holds as an integer -- the statement selects and sorts the column's text form,
+so its values are strings sorted as MySQL sorts their digits. The caller sets
+PostgreSQL's time limit with the dialect's
+:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.time_limit`.
+
+.. _dev_guide_webapp_tools_sql_dialect:
+
+opus_app.apps.tools.sql_dialect
+-------------------------------
+
+The web application runs on MySQL or on PostgreSQL, whichever ``[database] brand``
+names, and **everything in its SQL that differs between the two is asked of one
+object**, the brand's dialect: a
+:class:`~opus_app.apps.tools.sql_dialect.mysql.MySQLDialect` or a
+:class:`~opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect`.
+:func:`~opus_app.apps.tools.sql_dialect.current` returns the dialect of Django's default
+connection, chosen by the connection's vendor without connecting to the server, so it is
+cheap to call while a statement is being assembled. No other code asks which brand it
+runs on: :mod:`~opus_app.apps.tools.sql_builder` and
+:mod:`~opus_app.apps.tools.sql_text` render every brand-specific construct through the
+dialect, and a caller that needs a brand-specific behavior -- a statement's time limit,
+a transaction's lock wait, the time a row is stamped with -- asks the dialect for it.
+
+The package's modules divide the work.
+:class:`~opus_app.apps.tools.sql_dialect.base.SQLDialect`, in
+:mod:`opus_app.apps.tools.sql_dialect.base` with the constants the brands share,
+declares the whole of what differs; :mod:`opus_app.apps.tools.sql_dialect.mysql` and
+:mod:`opus_app.apps.tools.sql_dialect.postgresql` hold each brand's class, which
+documents the brand's forms; and :mod:`opus_app.apps.tools.sql_dialect.folding` holds
+the folding of a caller's text toward ASCII, which
+:func:`~opus_app.apps.tools.sql_builder.ascii_comparable` and the PostgreSQL dialect's
+:meth:`~opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect.search_comparable`
+use, and the reading of a ``real`` described below. The package itself names what
+callers use.
+
+A dialect formats no caller's data into SQL. Names reach it validated by
+:func:`~opus_app.apps.tools.sql_builder.quote_identifier` and text reaches it already
+rendered; what it renders literally is a time limit, a lock wait limit or a row limit,
+each checked to be an :class:`int` that is not a :class:`bool` and is in the range the
+server takes, since PostgreSQL's ``SET`` takes no parameter, and a table name it asks
+the catalog about as a string literal, checked to be an identifier.
+
+**MySQL's text is the reference.** The MySQL dialect renders the text the unit and
+integration suites pin. PostgreSQL has no form of MySQL's optimizer hints, so its dialect
+drops them: ``STRAIGHT_JOIN`` is a plain inner join, which selects the same rows, and
+``IGNORE INDEX FOR GROUP BY`` and ``MAX_EXECUTION_TIME`` render nothing. Where MySQL has
+a statement of its own -- ``REPLACE INTO``, the multi-table ``DELETE``, ``DELETE ...
+LIMIT`` -- PostgreSQL reaches the same rows through standard SQL, and its ``ORDER BY``
+terms carry ``NULLS FIRST`` or ``NULLS LAST`` so that NULL sorts where MySQL sorts it.
+
+**Text compares as it does on MySQL.** On MySQL an ASCII column's collation ignores case
+and trailing spaces, and a string-search column that is not ASCII ignores case and
+accents. On PostgreSQL every such column is ``COLLATE "C"``, holds ASCII text alone with
+no trailing space, and has its index on ``upper(column)``
+(:ref:`the application layout <dev_guide_benchmarks_application_layout>`), so the
+dialect compares through ``upper()`` on both sides, giving the caller's text
+``COLLATE "C"`` so that the database's default collation plays no part, sorts by
+``upper(column)`` before the column, runs a regular expression with ``~*`` after
+translating it (:ref:`dev_guide_webapp_tools_icu_regex`), and folds a caller's text for
+a column that is not ASCII (:func:`~opus_app.apps.tools.sql_text.search_comparable`). A
+number, a JSON value or a mult field's column is matched through its text
+(:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.text_form`), as MySQL converts
+it.
+
+**Time limits and lock waits.**
+:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.time_limit` is a context that
+limits how long its statements may run: on MySQL it does nothing, since the statement's
+hint carries the limit, and on PostgreSQL it runs them in an atomic block that sets
+``statement_timeout`` with ``SET LOCAL``.
+:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.lock_wait_limit` returns a
+:class:`~opus_app.apps.tools.sql_dialect.base.LockWaitLimit`: the caller runs its
+statements in the limit's
+:meth:`~opus_app.apps.tools.sql_dialect.base.LockWaitLimit.transaction` and calls its
+:meth:`~opus_app.apps.tools.sql_dialect.base.LockWaitLimit.restore` once the
+transaction has ended, however it ended. On MySQL the session's
+``innodb_lock_wait_timeout`` is read and set to the limit before the transaction, and
+the restore sets it back; on PostgreSQL the transaction runs ``SET LOCAL lock_timeout``,
+and the restore does nothing. Each PostgreSQL setting ends with its context even inside
+an outer transaction, where the atomic block is a savepoint that would keep a ``SET
+LOCAL`` on release: there the setting's value is read first and set back as the context
+ends.
+
+**Planner statistics.**
+:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.refresh_planner_statistics`
+has the server's planner learn a column's values afresh after many rows were written,
+and never raises a database error. MySQL is sent nothing: InnoDB estimates a key's rows
+from the index as it plans. PostgreSQL plans from what ``ANALYZE`` last sampled, so the
+dialect runs ``ANALYZE <table> (<column>)`` in a transaction whose ``lock_timeout`` is a
+fraction of a second. Another ``ANALYZE`` or a vacuum of the table holds the lock it
+needs, and a session that waits for ``deadlock_timeout`` on an autovacuum worker makes
+the worker cancel itself, so a refresh that cannot have the lock at once is skipped and
+logged at debug level; any other error is logged as an error. A role the server does not
+allow to analyze the table, which on PostgreSQL 16 is any role but the table's owner,
+the database's owner or a superuser, gets the warning ``permission denied to analyze
+"<table>", skipping it``: the statement succeeds and analyzes nothing. The permission is
+checked before the lock is asked for, so such a role never waits.
+
+**Errors.** A dialect recognizes the brand's errors: a statement out of time, a lock wait
+that timed out, a deadlock the server broke, and a statement naming a missing table.
+MySQL's driver puts an error number first in the exception's arguments
+(:data:`~opus_app.apps.tools.sql_dialect.base.MYSQL_EXECUTION_TIME_EXCEEDED`,
+:data:`~opus_app.apps.tools.sql_dialect.base.MYSQL_LOCK_WAIT_TIMEOUT`,
+:data:`~opus_app.apps.tools.sql_dialect.base.MYSQL_DEADLOCK`,
+:data:`~opus_app.apps.tools.sql_dialect.base.MYSQL_TABLE_NOT_EXISTS`); on PostgreSQL, Django
+raises its own exception from psycopg's, which carries a SQLSTATE
+(:data:`~opus_app.apps.tools.sql_dialect.base.POSTGRESQL_QUERY_CANCELED`,
+:data:`~opus_app.apps.tools.sql_dialect.base.POSTGRESQL_LOCK_NOT_AVAILABLE`,
+:data:`~opus_app.apps.tools.sql_dialect.base.POSTGRESQL_DEADLOCK_DETECTED`,
+:data:`~opus_app.apps.tools.sql_dialect.base.POSTGRESQL_UNDEFINED_TABLE`).
+
+**Each connection is prepared** as Django opens it
+(:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.prepare_connection`, called from
+:ref:`dev_guide_webapp_tools_apps`). A MySQL connection is left as it is. A PostgreSQL
+connection reads a ``real`` as MySQL's client reads a ``FLOAT``, rounded to six
+significant digits (:func:`~opus_app.apps.tools.sql_dialect.folding.mysql_float`); a search
+still compares the stored value. psycopg is imported there alone, so an installation
+that serves from MySQL needs no ``postgresql`` extra.
+
+.. _dev_guide_webapp_tools_icu_regex:
+
+opus_app.apps.tools.icu_regex
+-----------------------------
+
+A string search's regular expression is written in the syntax of ICU, the library
+MySQL's ``RLIKE`` runs. PostgreSQL runs its own engine, which reads many of the same
+characters differently -- ``\b`` is a backspace there and a word boundary in ICU -- so
+:func:`~opus_app.apps.tools.icu_regex.to_postgresql` translates a pattern construct by
+construct, from a whitelist of the constructs whose PostgreSQL form selects the same
+values, and raises :exc:`~opus_app.apps.tools.icu_regex.UnsupportedPatternError` for any
+other. The translation is for a case-insensitive comparison, PostgreSQL's ``~*``, of a
+column holding ASCII text alone. **The module docstring is the authority** on what is
+translated, what is passed through as it is, and what is refused. Among the refusals is
+a pattern naming a character outside ASCII whose case mapping reaches ASCII
+(:data:`~opus_app.apps.tools.icu_regex.ASCII_FOLDING_CHARACTERS`): ICU folds the case of
+whole strings, so ``ß`` matches ``ss``, where ``~*`` on a ``COLLATE "C"`` column folds
+ASCII letters alone.
+
+The PostgreSQL dialect's
+:meth:`~opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect.regular_expression` calls it,
+after folding a pattern for an ASCII column as a search folds it; the MySQL dialect's
+returns the pattern unchanged. A refused pattern is the caller's invalid pattern, as one
+the server will not compile is (:ref:`dev_guide_webapp_search`).
+
+.. _dev_guide_webapp_tools_apps:
+
+opus_app.apps.tools.apps
+------------------------
+
+:class:`~opus_app.apps.tools.apps.ToolsConfig` is the ``tools`` app's configuration. Its
+:meth:`~opus_app.apps.tools.apps.ToolsConfig.ready` connects
+:func:`~opus_app.apps.tools.apps.prepare_connection` to Django's ``connection_created``
+signal, so the dialect of each connection's own vendor prepares the connection as Django
+opens it.
 
 .. _dev_guide_webapp_tools_db_utils:
 
 opus_app.apps.tools.db_utils
 ----------------------------
 
-Model lookup by category name, and the labels behind the mult ids.
+Model lookup by category name, the ORM's case-blind text comparisons, and the labels
+behind the mult ids.
 
 :func:`~opus_app.apps.tools.db_utils.table_model_from_name`
     ``obs_pds`` becomes ``ObsPds``, looked up in the ``search`` app. The return has no
@@ -520,6 +817,29 @@ Model lookup by category name, and the labels behind the mult ids.
     says by naming :data:`~opus_support.collation.ASCII_COLLATION` as the field's
     ``db_collation``.
 
+:func:`~opus_app.apps.tools.db_utils.is_text_search_column`
+    Whether a column compares and sorts as MySQL's case-insensitive collations do: a
+    ``STRING`` field's column, or an ASCII column of a field with no form type. Those
+    are the columns a statement compares through the text conditions of
+    :mod:`~opus_app.apps.tools.sql_text`, and sorts by
+    :func:`~opus_app.apps.tools.sql_text.text_sort_keys`; a string search compares any
+    other column through its text form (:func:`~opus_app.apps.tools.sql_text.text_form`).
+
+:func:`~opus_app.apps.tools.db_utils.is_text_column`
+    Whether a table's column holds text, as its generated model declares: a
+    ``CharField`` or a ``TextField``. A mult field's column the model declares as text
+    holds the mult ids as digits, and the choices read from it are strings on both
+    brands.
+
+:func:`~opus_app.apps.tools.db_utils.text_equal_filter`, :func:`~opus_app.apps.tools.db_utils.text_in_filter` and :func:`~opus_app.apps.tools.db_utils.text_order`
+    The ORM's forms of :func:`~opus_app.apps.tools.sql_text.text_equals`,
+    :func:`~opus_app.apps.tools.sql_text.text_in` and
+    :func:`~opus_app.apps.tools.sql_text.text_sort_keys`, for an ASCII column a
+    queryset filters or sorts, such as an OPUS ID or a session key. On MySQL they are a
+    plain filter and the field's name, since the column's collation ignores case. On
+    PostgreSQL they compare ``UPPER(<column>)`` with the caller's text in upper case and
+    without its trailing spaces, and sort by ``UPPER(<column>)`` and then the column.
+
 :func:`~opus_app.apps.tools.db_utils.query_table_for_opus_id`
     One category's rows for one observation, filtering on ``opus_id`` for
     ``obs_general``, which holds it, and on ``obs_general``'s ``opus_id`` through the
@@ -541,18 +861,18 @@ Model lookup by category name, and the labels behind the mult ids.
 :func:`~opus_app.apps.tools.db_utils.unserved_observations_exist`
     Whether the database holds observation rows outside the generation it serves, read
     from ``schema_version`` on every call: true while ``pending_generation`` is set or
-    ``revertible`` is 1, false otherwise and when the table or its row is absent. It
+    ``revertible`` is 1, false otherwise and when the table or its row is absent, which
+    the dialect tells from the error a missing table raises
+    (:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.is_missing_table_error`). It
     decides whether a statement joins the served observations
     (:ref:`dev_guide_webapp_tools_sql_builder`).
 
-The MySQL error numbers declared here for callers to match a database exception against
-are ``MYSQL_TABLE_NOT_EXISTS``, which is how a database with no version table is told;
-``MYSQL_EXECUTION_TIME_EXCEEDED``, which is how the
-autocomplete endpoint learns its restricted query timed out; and
-``MYSQL_LOCK_WAIT_TIMEOUT``, which
-:func:`~opus_app.apps.tools.db_utils.is_lock_timeout_error` matches, and which is how a
-request learns that it waited too long for another request storing the same search's
-results.
+:func:`~opus_app.apps.tools.db_utils.is_lock_timeout_error` and :func:`~opus_app.apps.tools.db_utils.is_deadlock_error`
+    Whether a database exception is a lock wait that timed out -- how a request learns
+    that it waited too long for another request storing the same search's results --
+    or a deadlock the server broke, after which a search's registration tries its
+    insert once more. Each asks the dialect (:ref:`dev_guide_webapp_tools_sql_dialect`),
+    which recognizes MySQL's error number or PostgreSQL's SQLSTATE.
 
 .. _dev_guide_webapp_tools_import_constants:
 
@@ -592,12 +912,14 @@ table, and one of the two equal copies is kept.
 
 :func:`opus_support.collation.collation_key`
     **The server compares strings without regard to case or accent**
-    (``utf8mb4_0900_ai_ci``), and the public API relies on it: ``planet=saturn`` finds
-    the row labeled ``Saturn``. Every lookup here by a string compares the strings'
-    keys. **The key is the collation only for printable ASCII**: it folds case and
-    accents but does not ignore what the collation ignores, such as a soft hyphen or a
-    control character, and it maps some characters onto others the collation keeps apart
-    (``¨`` onto a space). Strings that are printable ASCII
+    (``utf8mb4_0900_ai_ci`` on MySQL, and on PostgreSQL the case- and accent-insensitive
+    ICU collation of :ref:`the application layout
+    <dev_guide_benchmarks_application_layout>`), and the public API relies on it:
+    ``planet=saturn`` finds the row labeled ``Saturn``. Every lookup here by a string
+    compares the strings' keys. **The key is the collation only for printable ASCII**:
+    it folds case and accents but does not ignore what the collation ignores, such as a
+    soft hyphen or a control character, and it maps some characters onto others the
+    collation keeps apart (``¨`` onto a space). Strings that are printable ASCII
     (:func:`~opus_app.apps.tools.import_constants.collates_as_key`) compare the same way
     under both. So a mult lookup goes to the server when a requested name is not printable
     ASCII, finds nothing, or searches a field that is not all printable ASCII; and

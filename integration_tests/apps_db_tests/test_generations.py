@@ -36,6 +36,7 @@ from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 
+from opus_app.apps.tools import sql_dialect
 from opus_import.generations import (
     ADDED_GENERATION_COLUMN,
     OBS_GENERAL_ROWS,
@@ -50,6 +51,8 @@ from opus_import.generations import (
     view_columns,
 )
 from opus_import.schema_version import SCHEMA_VERSION_TABLE
+
+from ..brand import ON_MYSQL, quote, stored_columns, view_statement
 
 #: The OPUS ID the planted observation carries, which no import writes.
 _HIDDEN_OPUS_ID = 'hidden-generation-copy'
@@ -96,12 +99,32 @@ _FILE_PATHS = [
 ]
 
 #: The join to the view, as a statement renders it off a child table or its alias.
-_JOIN = re.compile(r' STRAIGHT_JOIN `obs_general` ON `obs_general`\.`id`=`\w+`\.`obs_general_id`')
+_JOIN = re.compile(
+    re.escape(
+        f' {sql_dialect.current().join_keyword("STRAIGHT")} {quote(OBS_GENERAL_VIEW)}'
+        f' ON {quote(OBS_GENERAL_VIEW)}.{quote("id")}='
+    )
+    + re.escape(quote('NAME')).replace('NAME', r'\w+')
+    + re.escape(f'.{quote("obs_general_id")}')
+)
 
 #: The product types' tie-breaking order, which a statement with the join adds.
 _PRODUCT_TYPE_TIES = ''.join(
-    f',`obs_files`.`{name}`' for name in ('category', 'short_name', 'full_name', 'version_name')
+    f',{quote("obs_files")}.{quote(name)}{sql_dialect.current().order_direction(None)}'
+    for name in ('category', 'short_name', 'full_name', 'version_name')
 )
+
+
+def _joins_view(statement: str) -> bool:
+    """Return whether a statement carries a join to the view, or anything like one.
+
+    On MySQL the join is a ``STRAIGHT_JOIN``, which nothing else in these statements uses,
+    so any statement containing the keyword counts. PostgreSQL has no such keyword: the
+    join is a plain ``INNER JOIN``, so a statement counts if it joins the view by name.
+    """
+    if ON_MYSQL:
+        return 'STRAIGHT_JOIN' in statement
+    return f'JOIN {quote(OBS_GENERAL_VIEW)}' in statement
 
 
 def _set_view(served: int | None) -> None:
@@ -113,14 +136,10 @@ def _set_view(served: int | None) -> None:
     schema = json.loads(
         (files('opus_import') / 'table_schemas' / 'obs_general.json').read_text(encoding='utf-8')
     )
-    columns = ', '.join(f'`{name}`' for name in view_columns(schema))
-    statement = (
-        'CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW '  # nosec B608
-        f'`{OBS_GENERAL_VIEW}` AS SELECT {columns} FROM `{OBS_GENERAL_ROWS}`'
-    )
+    condition = None
     if served is not None:
-        condition = in_generation_condition(lambda name: f'`{name}`', OBS_GENERAL_ROWS)
-        statement += ' WHERE ' + condition.replace('%s', str(served))
+        condition = in_generation_condition(quote, OBS_GENERAL_ROWS).replace('%s', str(served))
+    statement = view_statement(OBS_GENERAL_VIEW, view_columns(schema), OBS_GENERAL_ROWS, condition)
     with connection.cursor() as cursor:
         cursor.execute(statement)
 
@@ -129,9 +148,9 @@ def _set_version_row(pending: int | None, pending_state: str | None, revertible:
     """Write the version row's pending generation, its state and ``revertible``."""
     with connection.cursor() as cursor:
         cursor.execute(
-            f'UPDATE `{SCHEMA_VERSION_TABLE}` '  # nosec B608
-            f'SET `{PENDING_GENERATION_COLUMN}` = %s, '
-            f'`{PENDING_STATE_COLUMN}` = %s, `{REVERTIBLE_COLUMN}` = %s',
+            f'UPDATE {quote(SCHEMA_VERSION_TABLE)} '  # nosec B608
+            f'SET {quote(PENDING_GENERATION_COLUMN)} = %s, '
+            f'{quote(PENDING_STATE_COLUMN)} = %s, {quote(REVERTIBLE_COLUMN)} = %s',
             [pending, pending_state, revertible],
         )
 
@@ -139,12 +158,7 @@ def _set_version_row(pending: int | None, pending_state: str | None, revertible:
 def _stored_columns(table: str) -> list[str]:
     """Return a table's columns that take a value, in order (a generated one does not)."""
     with connection.cursor() as cursor:
-        cursor.execute(
-            'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() '
-            "AND TABLE_NAME = %s AND EXTRA NOT LIKE '%%GENERATED%%' ORDER BY ORDINAL_POSITION",
-            [table],
-        )
-        return [str(row[0]) for row in cursor.fetchall()]
+        return stored_columns(cursor, table)
 
 
 def _copy_rows(table: str, key: str, source: int, values: dict[str, Any]) -> None:
@@ -157,13 +171,13 @@ def _copy_rows(table: str, key: str, source: int, values: dict[str, Any]) -> Non
         values: The columns given new values, by column, the key's among them.
     """
     columns = _stored_columns(table)
-    selected = ', '.join('%s' if name in values else f'`{name}`' for name in columns)
-    listed = ', '.join(f'`{name}`' for name in columns)
+    selected = ', '.join('%s' if name in values else quote(name) for name in columns)
+    listed = ', '.join(quote(name) for name in columns)
     params = [values[name] for name in columns if name in values]
     with connection.cursor() as cursor:
         cursor.execute(
-            f'INSERT INTO `{table}` ({listed}) SELECT {selected} FROM `{table}` '  # nosec B608
-            f'WHERE `{key}` = %s',
+            f'INSERT INTO {quote(table)} ({listed}) SELECT {selected} FROM {quote(table)} '  # nosec B608
+            f'WHERE {quote(key)} = %s',
             [*params, source],
         )
 
@@ -192,12 +206,12 @@ class HiddenGenerationTests(TestCase):
                 'WHERE n.obs_general_id = g.id) ORDER BY g.id LIMIT 1'
             )
             self.source_id, self.source_opus_id = cursor.fetchone()
-            cursor.execute(f'SELECT MAX(id) FROM `{OBS_GENERAL_ROWS}`')  # nosec B608
+            cursor.execute(f'SELECT MAX(id) FROM {quote(OBS_GENERAL_ROWS)}')  # nosec B608
             self.hidden_id = int(cursor.fetchone()[0]) + _ID_OFFSET
             cursor.execute(
-                f'SELECT `{SERVED_GENERATION_COLUMN}`, '  # nosec B608
-                f'`{PENDING_GENERATION_COLUMN}`, '
-                f'`{PENDING_STATE_COLUMN}`, `{REVERTIBLE_COLUMN}` FROM `{SCHEMA_VERSION_TABLE}`'
+                f'SELECT {quote(SERVED_GENERATION_COLUMN)}, '  # nosec B608
+                f'{quote(PENDING_GENERATION_COLUMN)}, '
+                f'{quote(PENDING_STATE_COLUMN)}, {quote(REVERTIBLE_COLUMN)} FROM {quote(SCHEMA_VERSION_TABLE)}'
             )
             served, pending, pending_state, revertible = cursor.fetchone()
             self.served = int(served)
@@ -221,11 +235,11 @@ class HiddenGenerationTests(TestCase):
         with connection.cursor() as cursor:
             for table in _CHILD_TABLES:
                 cursor.execute(
-                    f'DELETE FROM `{table}` WHERE obs_general_id = %s',  # nosec B608
+                    f'DELETE FROM {quote(table)} WHERE obs_general_id = %s',  # nosec B608
                     [self.hidden_id],
                 )
             cursor.execute(
-                f'DELETE FROM `{OBS_GENERAL_ROWS}` WHERE id = %s',  # nosec B608
+                f'DELETE FROM {quote(OBS_GENERAL_ROWS)} WHERE id = %s',  # nosec B608
                 [self.hidden_id],
             )
             cursor.execute('DELETE FROM search_results')
@@ -324,7 +338,7 @@ class HiddenGenerationTests(TestCase):
                     )
                     self.assertEqual(cursor.fetchone()[0], 0)
                     cursor.execute(
-                        f'SELECT COUNT(*) FROM `{OBS_GENERAL_ROWS}` WHERE id = %s',  # nosec B608
+                        f'SELECT COUNT(*) FROM {quote(OBS_GENERAL_ROWS)} WHERE id = %s',  # nosec B608
                         [self.hidden_id],
                     )
                     self.assertEqual(cursor.fetchone()[0], 1)
@@ -368,8 +382,8 @@ class HiddenGenerationTests(TestCase):
         the schema would get with no generations at all; the version row is still read."""
         _set_version_row(None, None, 0)
         statements = self._statements(_COUNT_PATHS + self._file_paths())
-        self.assertEqual([s for s in statements if 'STRAIGHT_JOIN' in s], [])
-        self.assertTrue(any(f'FROM `{SCHEMA_VERSION_TABLE}`' in s for s in statements))
+        self.assertEqual([s for s in statements if _joins_view(s)], [])
+        self.assertTrue(any(f'FROM {quote(SCHEMA_VERSION_TABLE)}' in s for s in statements))
 
     def test_each_child_statement_joins_the_view_while_another_generation_has_rows(
         self,
@@ -384,7 +398,7 @@ class HiddenGenerationTests(TestCase):
             for path in paths:
                 with self.subTest(pending=pending, revertible=revertible, path=path):
                     _set_version_row(pending, state, revertible)
-                    joined = [s for s in self._statements([path]) if 'STRAIGHT_JOIN' in s]
+                    joined = [s for s in self._statements([path]) if _joins_view(s)]
                     # The range's endpoints and its NULL count are two statements.
                     expected = 2 if '/range/endpoints/' in path else 1
                     self.assertEqual(len(joined), expected, joined)

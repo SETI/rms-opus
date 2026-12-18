@@ -69,7 +69,11 @@ from opus_app.apps.tools.app_utils import (
     json_response,
     strip_numeric_suffix,
 )
-from opus_app.apps.tools.db_utils import resolve_category, unserved_observations_exist
+from opus_app.apps.tools.db_utils import (
+    resolve_category,
+    text_equal_filter,
+    unserved_observations_exist,
+)
 from opus_app.apps.tools.import_constants import get_table_name, mult_table
 from opus_import import list_junctions
 from opus_support import (
@@ -862,8 +866,9 @@ def get_cart_count(session_id: str | None) -> tuple[int, int]:
         The number of items in the cart, and the number of items in its recycle
         bin.
     """
-    count = Cart.objects.filter(session_id__exact=session_id).filter(recycled=0).count()
-    recycled_count = Cart.objects.filter(session_id__exact=session_id).filter(recycled=1).count()
+    in_session = text_equal_filter('session_id', session_id)
+    count = Cart.objects.filter(in_session).filter(recycled=0).count()
+    recycled_count = Cart.objects.filter(in_session).filter(recycled=1).count()
     return count, recycled_count
 
 

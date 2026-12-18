@@ -62,8 +62,8 @@ from typing import Any, NoReturn
 #: Environment variable holding the path of the configuration file.
 OPUS_CONFIG_ENV_VAR = 'OPUS_CONFIG'
 
-#: Database brands `DatabaseConfig.brand` accepts. Only MySQL is implemented; the
-#: brand is carried through the import pipeline so a second backend can be added.
+#: Database brands `DatabaseConfig.brand` accepts. The web application runs on both; the
+#: import pipeline writes MySQL alone and refuses PostgreSQL.
 DATABASE_BRANDS = ('MySQL', 'PostgreSQL')
 
 #: Logging levels the ``[django]`` level keys accept, as `logging` spells them.
@@ -138,8 +138,10 @@ class DatabaseConfig:
     Attributes:
         brand: The SQL brand, one of `DATABASE_BRANDS`.
         host: Host name of the database server, usually ``localhost``.
-        database: Database to connect to. MySQL ignores this and uses `schema`.
-        schema: Namespace the OPUS tables live in; the database name under MySQL.
+        database: Database to connect to. MySQL ignores this and uses `schema`; under
+            PostgreSQL it is not empty.
+        schema: Namespace the OPUS tables live in; the database name under MySQL. Under
+            PostgreSQL it is not empty.
         user: User to connect as. It needs table creation and deletion rights.
         password: Password for `user`.
     """
@@ -743,7 +745,10 @@ def _read_database(source: Path, values: dict[str, Any]) -> DatabaseConfig:
         The validated database configuration.
 
     Raises:
-        ConfigError: If any key is missing, of the wrong type, or unknown.
+        ConfigError: If any key is missing, of the wrong type, or unknown, or if the brand
+            is PostgreSQL and the database or the schema is empty, or the schema is
+            ``$user``: PostgreSQL connects to the database and names the schema on the
+            connection's search path, which reads ``$user`` as the role's name.
     """
     table = _TableReader(source, 'database', values)
     config = DatabaseConfig(
@@ -755,6 +760,14 @@ def _read_database(source: Path, values: dict[str, Any]) -> DatabaseConfig:
         password=table.read_str('password'),
     )
     table.finish()
+    if config.brand == 'PostgreSQL':
+        for key, value in (('database', config.database), ('schema', config.schema)):
+            if value == '':
+                table._fail(f'{key!r} must not be empty when the brand is PostgreSQL')
+        if config.schema == '$user':
+            table._fail(
+                "'schema' must not be '$user': PostgreSQL's search path reads it as the role"
+            )
     return config
 
 

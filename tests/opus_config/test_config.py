@@ -217,7 +217,6 @@ def test_load_config_defaults_every_optional_key(
 @pytest.mark.parametrize(
     ('table', 'key', 'written', 'expected'),
     [
-        ('database', 'brand', '"PostgreSQL"', 'PostgreSQL'),
         ('database', 'database', '"opus_pg"', 'opus_pg'),
         ('paths', 'static_root', '"/production/static_media"', '/production/static_media'),
         ('django', 'fake_api_delays', '-250', -250),
@@ -266,7 +265,6 @@ def test_load_config_reads_an_optional_key_that_is_written(
     [
         ('"mysql"', 'MySQL'),
         ('"MYSQL"', 'MySQL'),
-        ('"postgresql"', 'PostgreSQL'),
     ],
 )
 def test_load_config_canonicalizes_the_database_brand(
@@ -275,6 +273,71 @@ def test_load_config_canonicalizes_the_database_brand(
     """A brand is matched without regard to case and stored in one spelling."""
     text = adding('database', 'brand', written)
     assert load_config(write_config(text)).database.brand == expected
+
+
+#: `MINIMAL_CONFIG` naming the database PostgreSQL connects to, which it requires.
+_POSTGRESQL_READY = adding('database', 'database', '"opus_pg"')
+
+
+@pytest.mark.parametrize('written', ['"PostgreSQL"', '"postgresql"'])
+def test_load_config_reads_the_postgresql_brand(
+    write_config: Callable[[str], Path], written: str
+) -> None:
+    """PostgreSQL, with the database it connects to, is read in one spelling."""
+    text = adding('database', 'brand', written, text=_POSTGRESQL_READY)
+    assert load_config(write_config(text)).database.brand == 'PostgreSQL'
+
+
+@pytest.mark.parametrize(
+    ('text', 'key'),
+    [
+        (adding('database', 'brand', '"PostgreSQL"'), 'database'),
+        (
+            adding('database', 'brand', '"PostgreSQL"', text=adding('database', 'database', '""')),
+            'database',
+        ),
+        (
+            adding(
+                'database',
+                'brand',
+                '"PostgreSQL"',
+                text=replacing('schema', '""', text=_POSTGRESQL_READY),
+            ),
+            'schema',
+        ),
+    ],
+    ids=['database-left-out', 'database-empty', 'schema-empty'],
+)
+def test_load_config_refuses_postgresql_without_a_database_or_schema(
+    write_config: Callable[[str], Path], text: str, key: str
+) -> None:
+    """PostgreSQL connects to the database and names the schema, so neither may be empty."""
+    with pytest.raises(
+        ConfigError, match=re.escape(f"[database] '{key}' must not be empty when the brand")
+    ):
+        load_config(write_config(text))
+
+
+def test_load_config_refuses_postgresql_with_the_schema_dollar_user(
+    write_config: Callable[[str], Path],
+) -> None:
+    """The search path reads $user as the role's name, so no schema of that name is reached."""
+    text = adding(
+        'database',
+        'brand',
+        '"PostgreSQL"',
+        text=replacing('schema', '"$user"', text=_POSTGRESQL_READY),
+    )
+    with pytest.raises(ConfigError, match=re.escape("[database] 'schema' must not be '$user'")):
+        load_config(write_config(text))
+
+
+def test_load_config_accepts_mysql_with_an_empty_database_and_schema(
+    write_config: Callable[[str], Path],
+) -> None:
+    """MySQL ignores the database key, and an empty schema is left to the server."""
+    text = replacing('schema', '""', text=adding('database', 'database', '""'))
+    assert load_config(write_config(text)).database.schema == ''
 
 
 def test_load_config_canonicalizes_a_log_level(write_config: Callable[[str], Path]) -> None:

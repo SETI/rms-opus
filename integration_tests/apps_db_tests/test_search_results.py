@@ -41,6 +41,7 @@ from django.core.cache import cache, caches
 from django.core.management import CommandError, call_command
 from django.db import connection, connections, transaction
 from django.db.models import Count
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from opus_app.apps.search import views as search_views
@@ -52,13 +53,16 @@ from opus_app.apps.search.views import (
     search_number_cache_key,
     url_to_search_params,
 )
+from opus_app.apps.tools import sql_dialect
 from opus_app.apps.tools.import_constants import mult_table
+
+from ..brand import INSERT_SEARCH_RESULTS, ON_MYSQL, lock_wait_setting, utc_days_ago
 
 #: The query string of the search these tests build: Cassini ISS observations of Saturn.
 _SEARCH = 'instrument=Cassini+ISS&planet=Saturn'
 
 #: The statement a build writes its results with.
-_INSERT_PREFIX = 'INSERT INTO `search_results`'
+_INSERT_PREFIX = INSERT_SEARCH_RESULTS
 
 #: The statement a build takes its search's row lock with.
 _LOCK_PREFIX = (
@@ -67,6 +71,11 @@ _LOCK_PREFIX = (
 
 #: The statement a build records its count with.
 _FINISH_PREFIX = 'UPDATE user_searches SET result_count'
+
+#: The sessions the prune test makes, named rather than matched by a pattern because
+#: PostgreSQL before 18 runs no ``LIKE`` on a nondeterministic collation, which the
+#: session key has in the application layout.
+_PRUNE_SESSIONS = ('prune-expired', 'prune-live')
 
 
 def _search(query: str = _SEARCH) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -96,11 +105,10 @@ def _result_rows(search_id: int) -> int:
         return int(cursor.fetchone()[0])
 
 
-def _lock_wait() -> int:
-    """Return this connection's ``innodb_lock_wait_timeout``."""
+def _lock_wait() -> int | str:
+    """Return this connection's lock wait limit: ``innodb_lock_wait_timeout`` or ``lock_timeout``."""
     with connection.cursor() as cursor:
-        cursor.execute('SELECT @@SESSION.innodb_lock_wait_timeout')
-        return int(cursor.fetchone()[0])
+        return lock_wait_setting(cursor)
 
 
 def _run_in_thread(target: Callable[[], Any]) -> Callable[[], Any]:
@@ -159,9 +167,8 @@ def _make_stale(search_id: int) -> None:
     """Mark a search as last used sixty days ago."""
     with connection.cursor() as cursor:
         cursor.execute(
-            'UPDATE user_searches SET last_used_at = UTC_TIMESTAMP() - INTERVAL 60 DAY '
-            'WHERE id = %s',
-            [search_id],
+            'UPDATE user_searches SET last_used_at = %s WHERE id = %s',
+            [utc_days_ago(60), search_id],
         )
 
 
@@ -287,6 +294,61 @@ class SearchResultsTests(TestCase):
         assert results is not None
         self.assertEqual(results.search_id, search_id)
         self.assertEqual(_result_rows(search_id), results.result_count)
+
+    def test_a_large_build_refreshes_the_planner_statistics_after_it_commits(self) -> None:
+        """A build of at least the threshold's rows has the dialect refresh the statistics of
+        search_id once its transaction has committed; the answer and the rows are the same."""
+        selections, extras = _search()
+        small = get_search_results(selections, extras)
+        assert small is not None
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'SELECT obs_general_id FROM search_results WHERE search_id = %s ORDER BY sort_order',
+                [small.search_id],
+            )
+            rows = cursor.fetchall()
+        self.setUp()
+
+        refreshed: list[tuple[str, str]] = []
+        dialect = sql_dialect.current()
+
+        def refresh(cursor: Any, table_name: str, column_name: str) -> None:
+            # The build's transaction has ended, and committed its count.
+            self.assertFalse(connection.in_atomic_block)
+            with connection.cursor() as own:
+                own.execute('SELECT COUNT(*) FROM user_searches WHERE results_built_at IS NOT NULL')
+                self.assertEqual(own.fetchone()[0], 1)
+            refreshed.append((table_name, column_name))
+            original(cursor, table_name, column_name)
+
+        original = dialect.refresh_planner_statistics
+        with (
+            mock.patch.object(search_views, '_STATISTICS_REFRESH_ROWS', small.result_count),
+            mock.patch.object(dialect, 'refresh_planner_statistics', side_effect=refresh),
+            CaptureQueriesContext(connection) as statements,
+        ):
+            large = get_search_results(selections, extras)
+        assert large is not None
+        self.assertEqual(large.result_count, small.result_count)
+        self.assertEqual(refreshed, [('search_results', 'search_id')])
+        analyzed = [query['sql'] for query in statements if query['sql'].startswith('ANALYZE')]
+        self.assertEqual(analyzed, [] if ON_MYSQL else ['ANALYZE "search_results" ("search_id")'])
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'SELECT obs_general_id FROM search_results WHERE search_id = %s ORDER BY sort_order',
+                [large.search_id],
+            )
+            self.assertEqual(cursor.fetchall(), rows)
+
+    def test_a_build_under_the_threshold_leaves_the_planner_statistics(self) -> None:
+        """A build of fewer rows than the threshold asks for no refresh."""
+        dialect = sql_dialect.current()
+        with (
+            mock.patch.object(search_views, '_STATISTICS_REFRESH_ROWS', 10**12),
+            mock.patch.object(dialect, 'refresh_planner_statistics') as refresh,
+        ):
+            self.assertIsNotNone(get_search_results(*_search()))
+        refresh.assert_not_called()
 
     def test_a_build_waiting_too_long_for_another_answers_none(self) -> None:
         """The row lock is held elsewhere past ``search_build_timeout``."""
@@ -462,9 +524,11 @@ class SearchResultsTests(TestCase):
         _make_stale(used.search_id)
         snapshot = prune._read_searches()
 
+        # The brand's own function for the current UTC time, as the application writes it.
+        now = sql_dialect.current().utc_timestamp()
         with connection.cursor() as cursor:
             cursor.execute(
-                'UPDATE user_searches SET last_used_at = UTC_TIMESTAMP() WHERE id = %s',
+                f'UPDATE user_searches SET last_used_at = {now} WHERE id = %s',  # nosec B608
                 [used.search_id],
             )
         output = io.StringIO()
@@ -493,15 +557,14 @@ class SearchResultsTests(TestCase):
         self.assertIsNotNone(cache.get(old_key))
         with connection.cursor() as cursor:
             cursor.execute(
-                'UPDATE user_searches SET last_used_at = UTC_TIMESTAMP() - INTERVAL 60 DAY '
-                'WHERE id = %s',
-                [old.search_id],
+                'UPDATE user_searches SET last_used_at = %s WHERE id = %s',
+                [utc_days_ago(60), old.search_id],
             )
             cursor.execute('SELECT id, opus_id FROM obs_general ORDER BY id LIMIT 1')
             obs_id, opus_id = cursor.fetchone()
 
         now = timezone.now()
-        Session.objects.filter(session_key__startswith='prune-').delete()
+        Session.objects.filter(session_key__in=_PRUNE_SESSIONS).delete()
         Session.objects.create(
             session_key='prune-expired',
             session_data='',
@@ -526,7 +589,7 @@ class SearchResultsTests(TestCase):
             self.assertEqual(_result_rows(recent.search_id), recent.result_count)
             self.assertEqual(
                 sorted(
-                    Session.objects.filter(session_key__startswith='prune-').values_list(
+                    Session.objects.filter(session_key__in=_PRUNE_SESSIONS).values_list(
                         'session_key', flat=True
                     )
                 ),
@@ -540,4 +603,4 @@ class SearchResultsTests(TestCase):
         finally:
             with connection.cursor() as cursor:
                 cursor.execute("DELETE FROM cart WHERE session_id LIKE 'prune-%%'")
-            Session.objects.filter(session_key__startswith='prune-').delete()
+            Session.objects.filter(session_key__in=_PRUNE_SESSIONS).delete()

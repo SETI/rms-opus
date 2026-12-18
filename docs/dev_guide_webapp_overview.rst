@@ -27,7 +27,7 @@ The request lifecycle
         V --> P[url_to_search_params:<br/>the query string becomes<br/>selections and extras]
         P --> Q[get_search_id:<br/>register the search, and write<br/>its results once]
         Q --> S[sql_builder.Select:<br/>join obs_, mult and the search's results]
-        S --> D[(MySQL)]
+        S --> D[(MySQL or PostgreSQL)]
         D --> F[render as JSON, CSV or HTML]
         F --> RESP([HTTP response])
         V -.->|nothing to search| F
@@ -195,16 +195,23 @@ So **a search's results are written once**, however many requests ask for the se
 the same moment.
 
 **How long a request waits for the lock** is the configuration's ``[django]
-search_build_timeout``, which is set as the session's ``innodb_lock_wait_timeout`` for
-the transaction and restored afterwards. If the wait runs out (MySQL error 1205,
-:func:`~opus_app.apps.tools.db_utils.is_lock_timeout_error`), the request answers with a
-500, as it does for any other database error. If writing the results fails, or the
-worker is killed partway through, the transaction rolls back and nothing is stored, so
-the next request starts over. That is why ``search_build_timeout`` has to be shorter
+search_build_timeout``, which the dialect's
+:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.lock_wait_limit` applies to this
+transaction alone. On MySQL the session's ``innodb_lock_wait_timeout`` is read and set
+to it before the transaction, and set back once the transaction has ended, however it
+ended; a connection that fails to take the setting back is closed, so the next statement
+opens a fresh one with the server's default wait. On PostgreSQL the transaction runs
+``SET LOCAL lock_timeout``, which ends with it. If the wait runs out (MySQL's error 1205
+or PostgreSQL's SQLSTATE 55P03,
+:func:`~opus_app.apps.tools.db_utils.is_lock_timeout_error`), the request answers
+with a 500, as it does for any other database error. If writing the results fails, or
+the worker is killed partway through, the transaction rolls back and nothing is stored,
+so the next request starts over. That is why ``search_build_timeout`` has to be shorter
 than the web server's worker timeout (:ref:`user_guide_installation_configuring`).
 
 Django's MySQL connections use ``READ COMMITTED``, so the ``INSERT ... SELECT`` does not
-lock the ``obs_`` rows it reads.
+lock the ``obs_`` rows it reads; PostgreSQL's reads take no row locks at any isolation
+level.
 
 **A number from the cache may be out of date.** ``opus_manage prune`` may have removed
 the search, or an import may have emptied both tables, after the cache stored the number.
@@ -213,8 +220,8 @@ is missing, or holds another search's hash, the cache entry is deleted and the s
 added again as in Step 2, once. The ids keep counting up across an import's reset, so an
 old number never names a new search's row.
 
-**Without memcached** this step works the same way. The lock is held in MySQL, not in the
-cache, so requests in different workers still wait for each other, and a search's
+**Without memcached** this step works the same way. The lock is held in the database, not
+in the cache, so requests in different workers still wait for each other, and a search's
 results are still written once for the site.
 
 Step 4: every later query reads the stored results
@@ -315,8 +322,10 @@ Four layers, and they fail differently.
 and answers worth keeping: mult counts, range endpoints, product-type lists, the tables
 a search triggers and autocomplete choices. Every key is
 ``CACHE_SERVER_PREFIX + CACHE_KEY_PREFIX + ...``, where the first comes from the
-configuration and the second is ``'opus:'`` plus the database schema name, so several
-OPUS installations can share one memcached. Almost every answer is keyed by a search's
+configuration and the second is ``'opus:'`` plus the data's name -- on MySQL the
+schema, and on PostgreSQL the database, percent-encoded, a colon and the schema, since
+two databases of one server may each hold a schema of the same name -- so several OPUS
+installations can share one memcached. Almost every answer is keyed by a search's
 number, and numbers are never reused, so an answer can never be read for the wrong
 search. Emptying the cache costs speed and nothing else.
 

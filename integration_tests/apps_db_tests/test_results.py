@@ -28,6 +28,7 @@ from opus_app.apps.results.views import (
 )
 from opus_app.apps.search.views import url_to_search_params
 
+from ..brand import restart_user_searches_ids
 from ._broken_requests import request_without_get, request_without_meta
 
 
@@ -48,7 +49,7 @@ class ResultsTests(TestCase):
         cursor = connection.cursor()
         cursor.execute('DELETE FROM search_results')
         cursor.execute('DELETE FROM user_searches')
-        cursor.execute('ALTER TABLE user_searches AUTO_INCREMENT = 1')
+        restart_user_searches_ids(cursor)
         cache.clear()
         self.factory = RequestFactory()
 
