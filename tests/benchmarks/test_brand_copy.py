@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import decimal
 import json
 import struct
 from typing import TYPE_CHECKING, Any, cast
@@ -69,6 +70,7 @@ from benchmarks.brand_copy._values import (
     NULL_FIELD,
     TableDigest,
     canonical_json,
+    canonical_value,
     escape_text,
     unescape_field,
     value_writer,
@@ -214,6 +216,28 @@ def test_json_key_order_is_measured_apart() -> None:
     first = _digest(('json',), [('{"a": 1, "b": 2}',)])
     second = _digest(('json',), [('{"b": 2, "a": 1}',)])
     assert first.columns[0].order_checksum != second.columns[0].order_checksum
+
+
+@pytest.mark.parametrize('kind', ['decimal', 'json'])
+def test_numbers_beyond_the_default_decimal_precision_keep_every_digit(kind: str) -> None:
+    """Two 29-digit numbers differing in their last digit do not digest alike.
+
+    Python's default decimal context keeps 28 digits, and rounding to it would make them
+    one value.
+    """
+    first, second = 10**28 + 1, 10**28 + 2
+    values = (first, second) if kind == 'decimal' else (f'[{first}]', f'[{second}]')
+    digests = [_digest((kind,), [(value,)]) for value in values]
+    assert digests[0].columns[0].checksum != digests[1].columns[0].checksum
+
+
+@pytest.mark.parametrize(
+    ('text', 'canonical'),
+    [('1.50', '1.5'), ('100', '1E+2'), ('0.000', '0'), ('-0.00', '-0'), ('1e-30', '1E-30')],
+)
+def test_a_decimal_is_written_without_trailing_zeros(text: str, canonical: str) -> None:
+    """The value alone decides the text, as with any digits within the default precision."""
+    assert canonical_value('decimal', decimal.Decimal(text)) == canonical.encode('ascii')
 
 
 def test_an_empty_object_and_an_empty_array_differ() -> None:

@@ -26,6 +26,13 @@ Subcommands, each printing one JSON value on standard output:
     transaction isolation level of a database connection, as the side's settings
     produce them under ``OPUS_CONFIG``, on whichever brand it names.
 
+``database``
+    Prints which server the side's web application connects to under ``OPUS_CONFIG``:
+    the connection's vendor and the database name its settings give it, and on
+    PostgreSQL the database the server reports and the schema unqualified names resolve
+    in (``current_schema()``), null on any other vendor. A side whose application cannot
+    reach the server the configuration names fails here, as it would serving.
+
 ``origins PACKAGE...``
     Prints, for each named top-level package, the directory the interpreter finds it
     in, or null where it finds no such package. Finds them without importing them, so
@@ -109,6 +116,32 @@ def _settings() -> dict[str, object]:
     }
 
 
+def _database() -> dict[str, object]:
+    """Report which server, database and schema the side's web application connects to.
+
+    Returns:
+        ``vendor`` and ``name`` (the database name in the connection's settings), and
+        ``database`` and ``schema`` as a PostgreSQL server reports them, both None on any
+        other vendor.
+    """
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'opus_app.settings')
+    import django
+    from django.db import connection
+
+    django.setup()
+    database = schema = None
+    with connection.cursor() as cursor:
+        if connection.vendor == 'postgresql':
+            cursor.execute('SELECT current_database(), current_schema()')
+            database, schema = cursor.fetchone()
+    return {
+        'vendor': connection.vendor,
+        'name': str(connection.settings_dict['NAME']),
+        'database': database,
+        'schema': schema,
+    }
+
+
 def _origins(packages: list[str]) -> dict[str, str | None]:
     """Report the directory the interpreter finds each package in, without importing it.
 
@@ -136,6 +169,7 @@ def main() -> None:
     expand = commands.add_parser('expand')
     expand.add_argument('groups')
     commands.add_parser('settings')
+    commands.add_parser('database')
     origins = commands.add_parser('origins')
     origins.add_argument('packages', nargs='+')
     args = parser.parse_args()
@@ -144,6 +178,8 @@ def main() -> None:
         answer = _expand(args.groups)
     elif args.command == 'origins':
         answer = _origins(args.packages)
+    elif args.command == 'database':
+        answer = _database()
     else:
         answer = _settings()
     sys.stdout.write(json.dumps(answer) + '\n')

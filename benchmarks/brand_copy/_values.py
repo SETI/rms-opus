@@ -199,9 +199,22 @@ def select_expression(column: Column, quote: Callable[[str], str]) -> str:
 
 
 def _decimal_text(value: decimal.Decimal) -> str:
-    """Return a number's canonical text: its value, without trailing zeros."""
-    normalized = value.normalize()
-    return '0' if normalized.is_zero() and not normalized.is_signed() else str(normalized)
+    """Return a number's canonical text: its value, without trailing zeros.
+
+    Every digit is kept: the trailing zeros are taken off the digits themselves rather than
+    by ``Decimal.normalize``, which rounds to the context's precision first. A zero is
+    ``0``, or ``-0`` when signed.
+    """
+    sign, digits, exponent = value.as_tuple()
+    if not value.is_finite():
+        return str(value)
+    if value.is_zero():
+        return '-0' if sign else '0'
+    kept = len(digits)
+    while digits[kept - 1] == 0:
+        kept -= 1
+    assert isinstance(exponent, int)
+    return str(decimal.Decimal((sign, digits[:kept], exponent + len(digits) - kept)))
 
 
 def _canonical_json(value: Any, *, sort_keys: bool) -> str:

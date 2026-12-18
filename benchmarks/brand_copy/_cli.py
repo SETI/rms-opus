@@ -173,12 +173,24 @@ def _profile(args: argparse.Namespace) -> str:
     return f'wrote {path} and {args.dir / FACTS_FILE}: {counts}'
 
 
-def _profile_path(args: argparse.Namespace) -> Path:
-    """Return the text profile the command names, refusing one that does not exist."""
+def _text_profile(
+    args: argparse.Namespace, definition: SchemaDefinition
+) -> tuple[Path, TextProfile]:
+    """Return the text profile the command names, and its path.
+
+    Raises:
+        CopyError: If it does not exist, or profiles another schema than the dump's.
+    """
     path: Path = args.profile or args.dir / PROFILE_FILE
     if not path.exists():
         raise CopyError(f'{path} does not exist: run the profile action first')
-    return path
+    profile = TextProfile.load(path)
+    if profile.schema != definition.schema:
+        raise CopyError(
+            f'{path} profiles schema {profile.schema}, not {definition.schema}, the schema '
+            f'dumped in {args.dir}'
+        )
+    return path, profile
 
 
 def _text_options(args: argparse.Namespace) -> TextCollation | None:
@@ -218,8 +230,7 @@ def _load_postgresql(args: argparse.Namespace) -> str:
     definition = SchemaDefinition.load(args.dir)
     layout = None if text_collation is not None else ApplicationLayout.read(args.dir, definition)
     collation = C_COLLATION if text_collation is None else text_collation
-    profile_path = _profile_path(args)
-    profile = TextProfile.load(profile_path)
+    profile_path, profile = _text_profile(args, definition)
     label = _label(args, POSTGRESQL_BRAND)
     options = PostgresLoadOptions(
         database=args.database,
@@ -364,8 +375,7 @@ def _absent(mysql: MysqlServer, postgres: PostgresServer, schema: str, database:
 def _verify(args: argparse.Namespace) -> str:
     """Run the ``verify`` action; a difference is an error naming the copy and what differs."""
     definition = SchemaDefinition.load(args.dir)
-    profile_path = _profile_path(args)
-    profile = TextProfile.load(profile_path)
+    profile_path, profile = _text_profile(args, definition)
     forget_verifications(args.dir, args.database)
     mysql = _mysql_server()
     postgres = _postgres_server(args.server_file)
@@ -438,6 +448,7 @@ def _verify(args: argparse.Namespace) -> str:
             'dump': fingerprint,
             'profile_path': str(profile_path),
             'profile': profile_digest,
+            'data_directory': str(postgres.config.datadir),
             'loads': {'reload': reload_record, 'postgresql': postgres_record},
             'mismatches': mismatches,
             'json_key_order_equal': result.json_key_order,

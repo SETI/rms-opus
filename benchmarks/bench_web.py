@@ -932,6 +932,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         sys.exit(str(e))
     with held:
         bench.write_configuration()
+        if postgres is not None:
+            try:
+                postgres.require_served(lambda: side.probe(['database'], env=bench.env))
+            except ServerError as e:
+                sys.exit(str(e))
         try:
             environment: dict[str, Any] = {
                 **host_environment(),

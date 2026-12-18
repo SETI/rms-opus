@@ -256,8 +256,11 @@ class Script:
         dialect = self.dialect
         scratch = dialect.qualified(self.scratch_schema, translation.target_table)
         source = dialect.qualified(self.schema, translation.target_table)
+        # A build that names no columns fills them in order, which the scratch table, made
+        # like the source, keeps.
         columns = ','.join(dialect.quote(column) for column in translation.target_columns)
-        insert = f'INSERT INTO {scratch} ({columns}) {self.select_text(statement)}'
+        listed = f' ({columns})' if len(columns) > 0 else ''
+        insert = f'INSERT INTO {scratch}{listed} {self.select_text(statement)}'
         drop = self._drop_scratch(translation.target_table)
         return Unit(
             statement=statement,

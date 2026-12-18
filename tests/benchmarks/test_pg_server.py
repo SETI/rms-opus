@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 
 from benchmarks import pg_server
@@ -435,6 +436,91 @@ def test_a_server_started_outside_the_budget_is_shut_down(
     with pytest.raises(ServerError, match=re.escape('memory.max None, not the budget')):
         server.start()
     assert calls == ['wait opus-bench-postgresql', 'shut down']
+
+
+def test_a_server_that_never_answers_is_shut_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A postmaster still alive at the timeout is not left to come up later unchecked."""
+    server, _, calls = _start(tmp_path, monkeypatch, _memory(memory_max=3 * GIB))
+
+    def timed_out(condition: Any, timeout: float, what: str) -> None:
+        raise ServerError(f'timed out after {timeout:.0f} s waiting for {what}')
+
+    monkeypatch.setattr(pg_server, 'wait_for', timed_out)
+    with pytest.raises(ServerError, match='waiting for postgres to accept connections'):
+        server.start()
+    assert calls == ['wait opus-bench-postgresql', 'shut down']
+
+
+class _Cursor:
+    """What ``execute`` returns: the one row of ``SHOW data_directory``, or none."""
+
+    def __init__(self, row: tuple[str] | None) -> None:
+        self.row = row
+
+    def fetchone(self) -> tuple[str] | None:
+        return self.row
+
+
+class _Connection:
+    """A psycopg connection to a server serving `datadir`, recording what it is asked."""
+
+    def __init__(self, datadir: str | None, parameters: dict[str, Any]) -> None:
+        self.parameters = parameters
+        self.datadir = datadir
+        self.closed = False
+
+    def execute(self, statement: str) -> _Cursor:
+        assert statement == 'SHOW data_directory'
+        return _Cursor(None if self.datadir is None else (self.datadir,))
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _connecting(monkeypatch: pytest.MonkeyPatch, datadir: str | None) -> list[_Connection]:
+    """Make ``psycopg.connect`` return connections to a server serving `datadir`."""
+    opened: list[_Connection] = []
+
+    def connect(**parameters: Any) -> _Connection:
+        opened.append(_Connection(datadir, parameters))
+        return opened[-1]
+
+    monkeypatch.setattr(psycopg, 'connect', connect)
+    return opened
+
+
+def test_a_connection_reads_nothing_that_chooses_the_server_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``hostaddr`` and ``options`` are given empty, so ``PGHOSTADDR`` and ``PGOPTIONS`` go unread."""
+    config = _config(tmp_path)
+    opened = _connecting(monkeypatch, str(config.datadir))
+    connection: object = PostgresServer(config).connect('opus')
+    assert connection is opened[0]
+    assert opened[0].parameters == {
+        'host': str(config.socket_dir),
+        'hostaddr': '',
+        'port': pg_server.PORT,
+        'user': pg_server.os_user(),
+        'dbname': 'opus',
+        'options': '',
+        'autocommit': True,
+    }
+    assert not opened[0].closed
+
+
+@pytest.mark.parametrize('served', ['/elsewhere/data', None], ids=['another', 'unread'])
+def test_a_connection_to_another_server_is_refused_and_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, served: str | None
+) -> None:
+    """Nothing is done over a connection whose server serves another data directory."""
+    config = _config(tmp_path)
+    opened = _connecting(monkeypatch, served)
+    with pytest.raises(ServerError, match=f'serves {served}, not {re.escape(str(config.datadir))}'):
+        PostgresServer(config).connect()
+    assert opened[0].closed
 
 
 def test_a_server_started_elsewhere_is_not_stopped(

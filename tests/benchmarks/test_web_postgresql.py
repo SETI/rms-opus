@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
+import types
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,10 +14,11 @@ from typing import Any
 import psycopg
 import pytest
 
-from benchmarks import web_postgresql
+from benchmarks import side_probe, web_postgresql
 from benchmarks.app_servers import ServerError
 from benchmarks.page_cache import CacheResidency
 from benchmarks.pg_server import ColdStart, PostgresServer
+from benchmarks.sides import SideError
 from benchmarks.web_postgresql import PostgresWeb
 
 #: The schema of the copy the tests serve, and the one its rows are saved into.
@@ -196,14 +199,15 @@ def test_the_harness_connection_commits_each_statement(monkeypatch: pytest.Monke
     application's first connection reads it.
     """
     opened: dict[str, Any] = {}
+    shown = SimpleNamespace(fetchone=lambda: ('/run/pg/data',))
 
     def connect(**kwargs: Any) -> object:
-        """Record what the connection is opened with."""
+        """Record what the connection is opened with; it serves the configured server."""
         opened.update(kwargs)
-        return object()
+        return SimpleNamespace(execute=lambda _statement: shown)
 
     monkeypatch.setattr(psycopg, 'connect', connect)
-    config = SimpleNamespace(socket_dir=Path('/run/pg'))
+    config = SimpleNamespace(socket_dir=Path('/run/pg'), datadir=Path('/run/pg/data'))
     _web(server=PostgresServer(config)).connect()  # type: ignore[arg-type]
     assert opened['autocommit'] is True
     assert opened['dbname'] == 'opus_probe'
@@ -384,6 +388,34 @@ def test_a_server_whose_data_directory_cannot_be_told_is_refused(tmp_path: Path)
     assert 'process 200' in str(refused.value)
 
 
+def _held_server(tmp_path: Path, calls: list[Any], scope: str | None) -> SimpleNamespace:
+    """Return a server stand-in recording what is taken and released, and its scope check.
+
+    Parameters:
+        tmp_path: Where its data directory is.
+        calls: The record.
+        scope: The refusal its scope check raises, or None when it is held to its budget.
+    """
+
+    @contextlib.contextmanager
+    def taken(name: str) -> Iterator[None]:
+        calls.append(name)
+        yield
+        calls.append(f'released {name}')
+
+    def held_to_budget() -> None:
+        calls.append('scope')
+        if scope is not None:
+            raise ServerError(scope)
+
+    return SimpleNamespace(
+        config=SimpleNamespace(datadir=tmp_path / 'data'),
+        held=lambda: taken('held'),
+        running=lambda: taken('running'),
+        held_to_budget=held_to_budget,
+    )
+
+
 def test_the_postgresql_hold_refuses_other_servers_before_taking_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -391,20 +423,32 @@ def test_the_postgresql_hold_refuses_other_servers_before_taking_its_own(
     calls: list[Any] = []
     monkeypatch.setattr(web_postgresql, 'require_alone', lambda mysql: calls.append('alone'))
     monkeypatch.setattr(web_postgresql, 'require_no_other_postmaster', calls.append)
-
-    @contextlib.contextmanager
-    def taken(name: str) -> Iterator[None]:
-        calls.append(name)
-        yield
-
-    server = SimpleNamespace(
-        config=SimpleNamespace(datadir=tmp_path / 'data'),
-        held=lambda: taken('held'),
-        running=lambda: taken('running'),
-    )
+    server = _held_server(tmp_path, calls, None)
     web = PostgresWeb(server, database='opus', schema=SCHEMA, cold_start_limit=1)  # type: ignore[arg-type]
     web.hold(SimpleNamespace()).close()  # type: ignore[arg-type]
-    assert calls == ['alone', tmp_path / 'data', 'held', 'running']
+    assert calls == [
+        'alone',
+        tmp_path / 'data',
+        'held',
+        'running',
+        'scope',
+        'released running',
+        'released held',
+    ]
+
+
+def test_a_running_server_outside_its_budget_is_refused_before_anything_is_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One started with another budget would be timed under a limit the result does not name."""
+    calls: list[Any] = []
+    monkeypatch.setattr(web_postgresql, 'require_alone', lambda mysql: None)
+    monkeypatch.setattr(web_postgresql, 'require_no_other_postmaster', lambda own: None)
+    server = _held_server(tmp_path, calls, 'memory.max 6442450944, not the budget')
+    web = PostgresWeb(server, database='opus', schema=SCHEMA, cold_start_limit=1)  # type: ignore[arg-type]
+    with pytest.raises(ServerError, match='not the budget'):
+        web.hold(SimpleNamespace())  # type: ignore[arg-type]
+    assert calls == ['held', 'running', 'scope', 'released running', 'released held']
 
 
 #: What the copy holds: every saved table but the cart, with one identity sequence.
@@ -520,3 +564,102 @@ def test_a_saved_schema_with_an_empty_mark_is_dropped() -> None:
     assert not _web().drop_leftover(connection)
     assert connection.statements[-1] == f'DROP SCHEMA "{SAVED}" CASCADE'
     assert 'BEGIN' not in connection.statements
+
+
+def _served(**connected: Any) -> dict[str, Any]:
+    """Return what ``side_probe database`` answers for an application serving the copy."""
+    return {
+        'vendor': 'postgresql',
+        'name': 'opus_probe',
+        'database': 'opus_probe',
+        'schema': SCHEMA,
+        **connected,
+    }
+
+
+def test_an_application_serving_the_copy_is_accepted() -> None:
+    """The vendor, the database and the schema unqualified names resolve in are the copy's."""
+    _web().require_served(_served)
+
+
+@pytest.mark.parametrize(
+    ('connected', 'instead'),
+    [
+        (
+            {'database': SCHEMA, 'name': SCHEMA, 'schema': 'public'},
+            f'PostgreSQL database {SCHEMA}, resolving unqualified names in schema public',
+        ),
+        (
+            {'schema': None},
+            'PostgreSQL database opus_probe, resolving unqualified names in no schema',
+        ),
+        (
+            {'vendor': 'mysql', 'name': SCHEMA, 'database': None, 'schema': None},
+            f'a mysql server, database {SCHEMA}',
+        ),
+    ],
+    ids=['database-named-like-the-schema', 'schema-absent', 'mysql'],
+)
+def test_an_application_connecting_elsewhere_is_refused(
+    connected: dict[str, Any], instead: str
+) -> None:
+    """The message says the copy is not served, and what the application reached instead."""
+    with pytest.raises(ServerError) as refused:
+        _web().require_served(lambda: _served(**connected))
+    assert str(refused.value) == (
+        f"the measured side's application does not serve the copy, schema {SCHEMA} of "
+        f'PostgreSQL database opus_probe: it connected to {instead} instead'
+    )
+
+
+def test_an_application_that_cannot_connect_is_refused_rather_than_failing_later() -> None:
+    """A side that predates PostgreSQL fails the probe itself; that failure is the refusal."""
+
+    def ask() -> dict[str, Any]:
+        raise SideError('python side_probe.py database exited 1:\nOperationalError: ...')
+
+    with pytest.raises(ServerError, match=r'could not say which database it connects to: python'):
+        _web().require_served(ask)
+
+
+class _DjangoCursor:
+    """A cursor of a stand-in Django connection, answering the one PostgreSQL query."""
+
+    def __init__(self, executed: list[str]) -> None:
+        self.executed = executed
+
+    def __enter__(self) -> _DjangoCursor:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def execute(self, statement: str) -> None:
+        self.executed.append(statement)
+
+    def fetchone(self) -> tuple[str, str]:
+        return ('opus_probe', SCHEMA)
+
+
+@pytest.mark.parametrize('vendor', ['postgresql', 'mysql'])
+def test_the_side_probe_reports_what_the_application_connects_to(
+    monkeypatch: pytest.MonkeyPatch, vendor: str
+) -> None:
+    """Only Django names every side has are used; MySQL is asked nothing but to connect."""
+    executed: list[str] = []
+    connection = SimpleNamespace(
+        vendor=vendor, settings_dict={'NAME': 'opus_probe'}, cursor=lambda: _DjangoCursor(executed)
+    )
+    django = types.ModuleType('django')
+    django.setup = lambda: None  # type: ignore[attr-defined]
+    db = types.ModuleType('django.db')
+    db.connection = connection  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, 'django', django)
+    monkeypatch.setitem(sys.modules, 'django.db', db)
+    answer = side_probe._database()
+    if vendor == 'postgresql':
+        assert answer == _served()
+        assert executed == ['SELECT current_database(), current_schema()']
+    else:
+        assert answer == {'vendor': 'mysql', 'name': 'opus_probe', 'database': None, 'schema': None}
+        assert executed == []

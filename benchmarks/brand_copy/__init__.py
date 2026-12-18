@@ -47,21 +47,33 @@ only when ``verify`` found it exact and nothing has changed since, and raises
 `CopyError` otherwise. A run that serves the web application from a copy reads the
 completion record its load left (`read_postgres_completion`), which names
 `APPLICATION_LAYOUT` as its ``layout`` when the load gave the copy the application
-layout.
+layout. A run checks that the live copy it reads is still the load that was verified
+by comparing its completion record (`read_postgres_completion`, `read_mysql_completion`)
+with the one the verification recorded (`completion_problems`).
 """
 
 from benchmarks.brand_copy._cli import main
 from benchmarks.brand_copy._definition import CopyError
 from benchmarks.brand_copy._layout import APPLICATION_LAYOUT
-from benchmarks.brand_copy._postgres import DEFAULT_DATABASE, read_postgres_completion
-from benchmarks.brand_copy._record import VerifiedCopy, read_verified_copy
+from benchmarks.brand_copy._mysql_load import read_mysql_completion
+from benchmarks.brand_copy._postgres import (
+    DEFAULT_DATABASE,
+    SAVED_MARK,
+    SAVED_SUFFIX,
+    read_postgres_completion,
+)
+from benchmarks.brand_copy._record import VerifiedCopy, completion_problems, read_verified_copy
 
 __all__ = [
     'APPLICATION_LAYOUT',
     'DEFAULT_DATABASE',
+    'SAVED_MARK',
+    'SAVED_SUFFIX',
     'CopyError',
     'VerifiedCopy',
+    'completion_problems',
     'main',
+    'read_mysql_completion',
     'read_postgres_completion',
     'read_verified_copy',
 ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import sys
@@ -206,6 +207,11 @@ def _blocks(
             f'reload database {copy.database} and verify it again'
         )
     profile = TextProfile.from_json(data.decode('utf-8'))
+    if profile.schema != copy.source_schema:
+        raise CopyError(
+            f'the text profile {copy.profile_path} profiles schema {profile.schema}, not '
+            f'{copy.source_schema}, the schema the copy holds'
+        )
     capture = query_capture.read_capture(args.capture)
     blocks = select_blocks(probe_blocks(capture, profile), args.block)
     return capture, blocks, profile, copy
@@ -245,6 +251,50 @@ def _target(args: argparse.Namespace, schema: str) -> Target:
     if args.brand == MYSQL:
         return MysqlTarget(mysql, postgresql, schema)
     return PostgresTarget(postgresql, mysql, args.database)
+
+
+def _require_live_copy(args: argparse.Namespace, target: Target, copy: VerifiedCopy) -> None:
+    """Refuse to time a copy that is not the load verified, or not on the server verified.
+
+    A load deletes only its own dump directory's verifications, so a copy loaded again
+    from another dump keeps an older directory's; the completion record the live copy
+    holds says which load it is. The source schema holds no record and is not checked.
+
+    Parameters:
+        args: The command line, whose ``--mysql-copy`` names the MySQL copy read.
+        target: The session's server, held by this command.
+        copy: The verified copy.
+
+    Raises:
+        CopyError: If the PostgreSQL server is not the one the copy was verified on, or
+            the copy read holds another completion record than the one verified.
+    """
+    if not target.is_running():
+        return  # the session refuses a stopped server, saying how to start it
+    if isinstance(target, PostgresTarget):
+        served = target.server.config.datadir
+        if served.resolve() != copy.data_directory.resolve():
+            raise CopyError(
+                f'database {copy.database} was verified on the PostgreSQL server of '
+                f'{copy.data_directory}, not on the one of {served}'
+            )
+        name = 'postgresql'
+        with target.server.connect(copy.database) as connection:
+            live = brand_copy.read_postgres_completion(connection, copy.source_schema)
+    elif args.mysql_copy == RELOAD:
+        name = 'reload'
+        with contextlib.closing(target.server.connect()) as connection:
+            live = brand_copy.read_mysql_completion(connection, copy.reload_schema)
+    else:
+        return
+    problems = brand_copy.completion_problems(name, live, copy.loads[name] or {})
+    if len(problems) > 0:
+        raise CopyError(
+            'the copy is not the load that was verified: '
+            + '; '.join(problems)
+            + f'; run python -m benchmarks.brand_copy verify --dir {copy.directory} '
+            f'--database {copy.database}'
+        )
 
 
 def _show(args: argparse.Namespace) -> int:
@@ -309,6 +359,7 @@ def _run(args: argparse.Namespace) -> int:
         cold_start_limit=limit,
     )
     with target.held():
+        _require_live_copy(args, target, copy)
         environment = {
             **host_environment(),
             **Side(python=Path(sys.executable), repo_root=REPO_ROOT).environment(),
