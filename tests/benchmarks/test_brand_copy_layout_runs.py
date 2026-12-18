@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from benchmarks.brand_copy import CopyError, _cli, _dump, _mysql_load, _postgres, _verify
-from benchmarks.brand_copy._definition import UTC_SESSION
+from benchmarks.brand_copy._definition import UTC_SESSION, SchemaDefinition
 from benchmarks.brand_copy._layout import STORED_TEXT_FAILURE, ApplicationLayout
 from benchmarks.brand_copy._postgres import (
     SAVED_MARK,
@@ -182,8 +182,9 @@ def test_a_replacement_waits_for_a_web_runs_saved_rows(
     if pending:
         saved = f'{definition.schema}{SAVED_SUFFIX}'
         assert f'schema {saved} of database db holds the rows of schema' in str(raised.value)
-        assert '`python -m benchmarks.bench_web --brand postgresql --database db`' in str(
-            raised.value
+        assert (
+            f'`python -m benchmarks.bench_web --brand postgresql --database db --copy {tmp_path}`'
+            in str(raised.value)
         )
         assert dropped == []
     else:
@@ -224,11 +225,30 @@ class _MysqlConnection:
 
 
 class _Mysql:
-    """A MySQL server whose connections are only closed."""
+    """A MySQL server whose connections are only closed, and whose lock is always free."""
 
     def connect(self) -> _MysqlConnection:
         """Open a connection."""
         return _MysqlConnection()
+
+    @contextlib.contextmanager
+    def web_runs_held(self, *, exclusive: bool) -> Iterator[None]:
+        """Stand in for the web-runs lock."""
+        del exclusive
+        yield
+
+
+def creatable(definition: SchemaDefinition) -> SchemaDefinition:
+    """Give each table of a definition a ``CREATE TABLE`` as ``SHOW CREATE TABLE`` begins one."""
+    return dataclasses.replace(
+        definition,
+        tables=tuple(
+            dataclasses.replace(
+                table, create_statement=f'CREATE TABLE `{table.name}` (\n  `id` int\n)'
+            )
+            for table in definition.tables
+        ),
+    )
 
 
 def _stop_at_utc(sent: list[str]) -> Any:
@@ -273,7 +293,7 @@ def test_the_mysql_reload_writes_in_utc_before_any_table(
     monkeypatch.setattr(_mysql_load, 'read_index_build', lambda _connection: _INDEX_BUILD)
     monkeypatch.setattr(_mysql_load, 'schema_exists', lambda _connection, _schema: False)
     monkeypatch.setattr(_mysql_load, 'dump_fingerprint', _no_fingerprint)
-    definition = dataclasses.replace(_FULL, index_build=_INDEX_BUILD)
+    definition = creatable(dataclasses.replace(_FULL, index_build=_INDEX_BUILD))
     with pytest.raises(_StopError):
         _mysql_load.load_mysql(_Mysql(), tmp_path, definition)  # type: ignore[arg-type]  # a server stand-in
     assert sent[-1] == UTC_SESSION
@@ -301,6 +321,11 @@ class _PostgresServer:
     @contextlib.contextmanager
     def connect(self, _database: str | None = None) -> Iterator[None]:
         """Open a connection."""
+        yield
+
+    @contextlib.contextmanager
+    def held(self) -> Iterator[None]:
+        """Stand in for the harness lock."""
         yield
 
 

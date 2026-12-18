@@ -38,18 +38,22 @@ the same rows. Its actions, each ``python -m benchmarks.brand_copy ACTION --dir 
     Print a copy's per-table rows and bytes (`benchmarks.brand_copy._sizes`).
 
 Both loads use one connection, the tables in name order, and rows streamed from the
-client (``COPY FROM STDIN``, ``LOAD DATA LOCAL``); each index build is given the same
-sort memory and processes on both (`benchmarks.brand_copy._index_rule`). Each step is
-timed per table and summed by phase (`benchmarks.brand_copy._timings`).
+client (``COPY FROM STDIN``, ``LOAD DATA LOCAL``); each sizes its index builds by the
+import's rule, MySQL's for a statement building all of a table's keys and PostgreSQL's
+for each index alone (`benchmarks.brand_copy._index_rule`). Each step is timed per
+table and summed by phase (`benchmarks.brand_copy._timings`).
 
-A run that uses a copy calls `read_verified_copy`, which returns the `VerifiedCopy`
-only when ``verify`` found it exact and nothing has changed since, and raises
-`CopyError` otherwise. A run that serves the web application from a copy reads the
-completion record its load left (`read_postgres_completion`), which names
-`APPLICATION_LAYOUT` as its ``layout`` when the load gave the copy the application
-layout. A run checks that the live copy it reads is still the load that was verified
-by comparing its completion record (`read_postgres_completion`, `read_mysql_completion`)
-with the one the verification recorded (`completion_problems`).
+A probe run that uses a copy calls `read_verified_copy`, which returns the
+`VerifiedCopy` only when ``verify`` found it exact and neither the dump nor the text
+profile has changed since, and raises `CopyError` otherwise. It reads files alone and
+connects to no server, so the run then checks that each live copy it reads is still the
+load that was verified, by comparing that copy's completion record
+(`read_postgres_completion`, `read_mysql_completion`) with the one the verification
+recorded (`completion_problems`). A web run that serves the application from a copy
+does the same, and also requires the completion record the copy's load left
+(`read_postgres_completion`) to name `APPLICATION_LAYOUT` as its ``layout``. A probe
+run refuses a copy that holds rows a web run saved and did not put back
+(`pending_saved_rows`); the next web run puts them back.
 """
 
 from benchmarks.brand_copy._cli import main
@@ -60,6 +64,7 @@ from benchmarks.brand_copy._postgres import (
     DEFAULT_DATABASE,
     SAVED_MARK,
     SAVED_SUFFIX,
+    pending_saved_rows,
     read_postgres_completion,
 )
 from benchmarks.brand_copy._record import VerifiedCopy, completion_problems, read_verified_copy
@@ -73,6 +78,7 @@ __all__ = [
     'VerifiedCopy',
     'completion_problems',
     'main',
+    'pending_saved_rows',
     'read_mysql_completion',
     'read_postgres_completion',
     'read_verified_copy',

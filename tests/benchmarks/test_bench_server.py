@@ -1,6 +1,7 @@
 """The tuning baseline's sizing rules and the server configuration they render into."""
 
 import contextlib
+import math
 import re
 import subprocess
 from collections.abc import Iterator
@@ -159,12 +160,18 @@ def test_web_commands_share_the_web_runs_lock(tmp_path: Path) -> None:
         pass
 
 
+#: What a refusal of the web-runs lock wanted exclusive names as its possible holders.
+_EXCLUSIVE_HOLDERS = (
+    'a brand_copy command, a bench_web command, a generation switch or a brand_probe session'
+)
+
+
 @pytest.mark.parametrize(
     ('first', 'second', 'holder'),
     [
-        (False, True, 'a bench_web command, a generation switch or a brand_probe session'),
-        (True, False, 'a generation switch or a brand_probe session'),
-        (True, True, 'a bench_web command, a generation switch or a brand_probe session'),
+        (False, True, _EXCLUSIVE_HOLDERS),
+        (True, False, 'a brand_copy command, a generation switch or a brand_probe session'),
+        (True, True, _EXCLUSIVE_HOLDERS),
     ],
     ids=['exclusive-beside-web', 'web-beside-exclusive', 'exclusive-beside-exclusive'],
 )
@@ -311,6 +318,13 @@ def test_a_budget_that_is_not_positive_is_refused(tmp_path: Path) -> None:
     """Nothing could be sized or limited from it."""
     with pytest.raises(ServerError, match=re.escape('must be positive, not 0.0 GiB')):
         bench_server.load_server_config(_server_toml(tmp_path), memory_budget_gb=0.0)
+
+
+@pytest.mark.parametrize('budget', [math.nan, math.inf])
+def test_a_budget_that_is_not_finite_is_refused(tmp_path: Path, budget: float) -> None:
+    """It would pass a positivity test and fail as a conversion error, not as a refusal."""
+    with pytest.raises(ServerError, match=re.escape(f'must be positive, not {budget} GiB')):
+        bench_server.load_server_config(_server_toml(tmp_path), memory_budget_gb=budget)
 
 
 SCOPE_CGROUP = '/user.slice/user-1000.slice/user@1000.service/app.slice/opus-bench-mysql.scope'

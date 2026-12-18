@@ -119,6 +119,22 @@ class ProbeError(Exception):
     """Raised when a session cannot run, or an untimed statement of its method fails."""
 
 
+def require_running(target: Target) -> None:
+    """Refuse a server that is not running, saying how to start it.
+
+    Parameters:
+        target: The session's server.
+
+    Raises:
+        ProbeError: If it is not running.
+    """
+    if not target.is_running():
+        raise ProbeError(
+            f'the harness-owned {target.brand} server is not running; start it '
+            'first (a session restarts it for its cold pass, but never starts it)'
+        )
+
+
 @dataclass(frozen=True)
 class Variant:
     """A planner variant: settings a session sets beside the server's configuration.
@@ -694,11 +710,7 @@ class Session:
                 cold start was not cold, or an untimed statement fails.
             ServerError: If the server is not held to its budget at any reading.
         """
-        if not self.target.is_running():
-            raise ProbeError(
-                f'the harness-owned {self.target.brand} server is not running; start it '
-                'first (a session restarts it for its cold pass, but never starts it)'
-            )
+        require_running(self.target)
         self.require_alone()
         memory = self.target.memory_scope()
         run = new_run(RUN_KIND)
@@ -768,9 +780,10 @@ class Session:
         """Make the scratch schema, marked as the probe's, on a connection of its own.
 
         A schema of the name that holds the probe's mark is dropped and made again; one
-        that does not is left alone, as is everything when the check itself fails. Once
-        the schema is being made, a failure drops it again
-        (`Session._drop_scratch_schema`), so no schema without the mark is left behind.
+        that does not is left alone, as is everything when the check itself fails or the
+        schema cannot be created. Once the schema is made, a failure to mark it drops it
+        again (`Session._drop_scratch_schema`), so no schema without the mark is left
+        behind.
 
         Raises:
             ProbeError: If a schema of the name exists without the mark, or a statement
@@ -790,8 +803,11 @@ class Session:
                         'scratch schema when it ends, so name another with --scratch-schema'
                     )
                 self._untimed(cursor, (scratch.drop,), 'the scratch schema')
+            schema, *rest = scratch.create
+            # A schema whose creation failed may be another's, so it is never dropped.
+            self._untimed(cursor, (schema,), 'the scratch schema')
             try:
-                self._untimed(cursor, scratch.create, 'the scratch schema')
+                self._untimed(cursor, rest, 'the scratch schema')
             except BaseException as error:
                 self._drop_scratch_schema(error)
                 raise

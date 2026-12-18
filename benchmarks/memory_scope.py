@@ -4,8 +4,11 @@ A server started through `scope_command` runs in a transient scope of the user's
 systemd instance whose ``MemoryMax`` is the budget and whose ``MemorySwapMax`` is zero.
 Every process it starts runs in the scope, and the page cache a process reads into is
 charged to its cgroup, so the server's own memory and the cache of its files are held to
-the budget together. No administrator access is involved, but the memory controller has
-to be available to the user's instance.
+the budget together. A page already cached before the scope started stays charged to the
+cgroup that first read it, so the scope reads it uncharged: only a start after the
+server's files were evicted from the page cache (`benchmarks.page_cache.evict_page_cache`)
+holds the whole of their cache to the budget. No administrator access is involved, but
+the memory controller has to be available to the user's instance.
 
 The scope is checked rather than trusted: `process_cgroup` reads the server's cgroup
 from ``/proc``, `scope_memory` reads that cgroup's limits and use, and `check_scope`

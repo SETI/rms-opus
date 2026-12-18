@@ -44,6 +44,11 @@ class ColumnRules(SortKeyRules):
         changes only ASCII letters, so a ``%``, a ``_`` or a backslash escape keeps its
         meaning, and the copy's ``upper()`` index on the column can serve a prefix
         pattern. Any other ``LIKE`` becomes ``ILIKE``. ``NOT LIKE`` alike.
+
+        Raises:
+            RefusedError: ``like_escape_letter`` for an ``upper()`` ``LIKE`` whose
+                ``ESCAPE`` character is a letter, which ``upper()`` could turn into
+                another of the pattern's letters.
         """
         position_of = {index: position for position, index in enumerate(self.sig)}
         for index in self.likes:
@@ -61,7 +66,10 @@ class ColumnRules(SortKeyRules):
             pattern = self._primary_after(position + 1)
             self._wrap_upper(*pattern)
             if self.keyword(pattern[1]) == 'ESCAPE':
-                self._wrap_upper(*self._primary_after(pattern[1] + 1))
+                escape = self._primary_after(pattern[1] + 1)
+                if any(self.token(p).value.isalpha() for p in range(*escape)):
+                    raise RefusedError('like_escape_letter', self.render(*escape))
+                self._wrap_upper(*escape)
             self.rules.add('like_upper')
 
     def refuse_enum_order(self) -> None:
@@ -70,12 +78,13 @@ class ColumnRules(SortKeyRules):
         Every column read by an operand of ``<``, ``<=``, ``>``, ``>=`` or ``BETWEEN``
         (the operand being the column, call, parenthesized expression or subquery
         beside the operator), or inside ``MIN()`` or ``MAX()``, is resolved; one the
-        profile marks `ColumnOrder.ENUM` refuses the statement. A column that does not
-        resolve is left to the other rules.
+        profile marks `ColumnOrder.ENUM` refuses the statement, as does one naming an
+        expression of a derived table, whose enum provenance is not followed. Any other
+        column that does not resolve is left to the other rules.
 
         Raises:
             RefusedError: ``enum_order_comparison`` or ``enum_min_max``, naming the
-                column.
+                column; ``enum_order_unresolved``, naming the derived column.
         """
         for position in range(len(self.sig)):
             token = self.token(position)
@@ -117,19 +126,32 @@ class ColumnRules(SortKeyRules):
                 last = position
                 while last + 2 < end and self.is_punctuation(last + 1, '.'):
                     last += 2
-                found = self._column_profile(position, last + 1)
+                names = [self.token(p).value for p in range(position, last + 1, 2)]
+                found = self._column_profile(
+                    position, last + 1, expression_refusal='enum_order_unresolved'
+                )
                 if found is not None and found.order is ColumnOrder.ENUM:
-                    names = [self.token(p).value for p in range(position, last + 1, 2)]
                     raise RefusedError(reason, '.'.join(names))
                 position = last + 1
 
-    def _column_profile(self, start: int, end: int) -> ColumnProfile | None:
+    def _column_profile(
+        self, start: int, end: int, *, expression_refusal: str | None = None
+    ) -> ColumnProfile | None:
         """Return the profile of the column a reference between two positions names.
+
+        Parameters:
+            start: The reference's first position.
+            end: The position after it.
+            expression_refusal: The refusal to raise when the reference names an
+                expression of a derived table, or None to return None for it.
 
         Returns:
             The profile, or None when the positions hold no column reference or it does
             not resolve in the block it lies in. Such a reference is left to the other
             rules; MySQL itself rejects one that names nothing.
+
+        Raises:
+            RefusedError: ``expression_refusal``, naming the reference, when given.
         """
         reference = self.column_reference(start, end)
         level = self.level_at(start)
@@ -137,7 +159,9 @@ class ColumnRules(SortKeyRules):
             return None
         try:
             return self._resolve_column(level, reference)
-        except RefusedError:
+        except RefusedError as error:
+            if expression_refusal is not None and error.reason == 'sort_key_expression':
+                raise RefusedError(expression_refusal, '.'.join(reference)) from error
             return None
 
     def _wrap_upper(self, start: int, end: int) -> None:

@@ -110,13 +110,18 @@ def check_brands(results: Sequence[tuple[Path, Mapping[str, Any]]]) -> list[str]
         Each file's server (`server_name`), in the order given.
 
     Raises:
-        ResultError: If the labels differ in change, side or scale; the files are
+        ResultError: If a file is given twice, which would count its sessions twice; the
+            labels differ in change, side or scale; the files are
             sessions of one server or of more than two; a file holds no web run or lacks
             an entry of `REQUIRED_KEYS`; the files differ in an entry of `SHARED_KEYS`;
             the sessions of one PostgreSQL server name more than one copy; or two
             PostgreSQL servers' copies differ in an entry of `COPY_KEYS`. Each message
             names what differs.
     """
+    resolved = [path.resolve() for path, _ in results]
+    repeated = sorted({str(path) for path in resolved if resolved.count(path) > 1})
+    if len(repeated) > 0:
+        raise ResultError(f'a result file is given more than once: {", ".join(repeated)}')
     labels = [parse_label(path.name) for path, _ in results]
     first = labels[0]
     for (path, _), label in zip(results, labels, strict=True):

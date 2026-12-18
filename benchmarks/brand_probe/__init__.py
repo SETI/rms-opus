@@ -28,7 +28,7 @@ the Markdown comparison of one or more sessions of each brand
 (`benchmarks.brand_probe._compare`, `benchmarks.brand_probe._timings`,
 `benchmarks.brand_probe._render`), and writes the
 first differing rows of each statement whose rows differ. ``benchmarks.compare`` does not
-compare two brands.
+compare probe sessions; its ``--brands`` compares web sessions.
 
 How rows are made comparable is `benchmarks.brand_probe._canonical`'s; the planner
 variants and the limits a cold start is checked against are data, in

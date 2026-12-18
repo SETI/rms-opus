@@ -271,6 +271,18 @@ def test_an_interpreter_with_the_checkout_installed_is_accepted(
     Side(Path(sys.executable), tmp_path / 'link').require_own_code()
 
 
+@pytest.mark.parametrize('shadow', ['opus_app.py', 'opus_import/__init__.py'])
+def test_a_measured_package_at_the_checkout_s_root_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shadow: str
+) -> None:
+    """A command run as a module from the root would import it in place of src's."""
+    _found_at(monkeypatch, {name: str(tmp_path / 'src' / name) for name in MEASURED_PACKAGES})
+    (tmp_path / shadow).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / shadow).write_text('', encoding='utf-8')
+    with pytest.raises(SideError, match=f'holds {shadow.split(".")[0].split("/")[0]} at its root'):
+        Side(Path(sys.executable), tmp_path).require_own_code()
+
+
 def test_a_package_from_elsewhere_or_missing_is_refused(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

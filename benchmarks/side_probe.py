@@ -29,9 +29,10 @@ Subcommands, each printing one JSON value on standard output:
 ``database``
     Prints which server the side's web application connects to under ``OPUS_CONFIG``:
     the connection's vendor and the database name its settings give it, and on
-    PostgreSQL the database the server reports and the schema unqualified names resolve
-    in (``current_schema()``), null on any other vendor. A side whose application cannot
-    reach the server the configuration names fails here, as it would serving.
+    PostgreSQL the database the server reports, the schema unqualified names resolve
+    in (``current_schema()``) and the server's identity (`SERVER_IDENTITY_QUERY`), each
+    null on any other vendor. A side whose application cannot reach the server the
+    configuration names fails here, as it would serving.
 
 ``origins PACKAGE...``
     Prints, for each named top-level package, the directory the interpreter finds it
@@ -43,6 +44,14 @@ import argparse
 import json
 import os
 import sys
+
+#: What identifies a PostgreSQL server to any role that can connect to it: the system
+#: identifier ``initdb`` gave its cluster and the time its postmaster started, in seconds
+#: since the epoch, both as text. PostgreSQL grants both functions to every role.
+SERVER_IDENTITY_QUERY = (
+    'SELECT (SELECT system_identifier FROM pg_control_system())::text, '
+    'extract(epoch FROM pg_postmaster_start_time())::text'
+)
 
 
 def _expand(groups_json: str) -> list[list[str]]:
@@ -121,24 +130,27 @@ def _database() -> dict[str, object]:
 
     Returns:
         ``vendor`` and ``name`` (the database name in the connection's settings), and
-        ``database`` and ``schema`` as a PostgreSQL server reports them, both None on any
-        other vendor.
+        ``database``, ``schema`` and ``server`` (the two texts of `SERVER_IDENTITY_QUERY`)
+        as a PostgreSQL server reports them, each None on any other vendor.
     """
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'opus_app.settings')
     import django
     from django.db import connection
 
     django.setup()
-    database = schema = None
+    database = schema = server = None
     with connection.cursor() as cursor:
         if connection.vendor == 'postgresql':
             cursor.execute('SELECT current_database(), current_schema()')
             database, schema = cursor.fetchone()
+            cursor.execute(SERVER_IDENTITY_QUERY)
+            server = list(cursor.fetchone())
     return {
         'vendor': connection.vendor,
         'name': str(connection.settings_dict['NAME']),
         'database': database,
         'schema': schema,
+        'server': server,
     }
 
 

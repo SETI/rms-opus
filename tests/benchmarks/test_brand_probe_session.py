@@ -9,7 +9,14 @@ from typing import Any
 import pytest
 
 from benchmarks.bench_server import GIB
-from benchmarks.brand_probe import ColumnClass, ProbeBlock, Session, SessionPlan, Variant
+from benchmarks.brand_probe import (
+    ColumnClass,
+    ProbeBlock,
+    Session,
+    SessionPlan,
+    Variant,
+    checksum_rows,
+)
 from benchmarks.brand_probe._session import (
     BASELINE,
     COLD,
@@ -400,6 +407,18 @@ def test_a_scratch_schema_half_made_is_dropped(server: FakeServer, tmp_path: Pat
     assert server.sent[-1] == ['DROP SCHEMA IF EXISTS "bench_probe_scratch" CASCADE']
 
 
+def test_a_scratch_schema_that_could_not_be_made_is_never_dropped(
+    server: FakeServer, tmp_path: Path
+) -> None:
+    """A creation that failed may have met another's schema of that name, so it is left."""
+    server.failing['CREATE SCHEMA "bench_probe_scratch"'] = FakeError('already exists')
+    with pytest.raises(ProbeError, match='already exists'):
+        _session(server, _plan(tmp_path)).run()
+    assert not any(
+        statement.startswith('DROP') for connection in server.sent for statement in connection
+    )
+
+
 def test_every_unit_is_recorded_in_block_order(server: FakeServer, tmp_path: Path) -> None:
     """Reads, the locking read, the build and its SELECT, then the limited read."""
     run = _session(server, _plan(tmp_path)).run()
@@ -432,6 +451,13 @@ def test_a_read_records_its_rows_and_checksums(server: FakeServer, tmp_path: Pat
         'rows',
         'seconds',
     ]
+    expected, _ = checksum_rows([(1,), (2,)], [ColumnClass.VALUE])
+    first = _units(run)[0]
+    assert (first['rows'], first['ordered'], first['multiset']) == (
+        2,
+        expected.ordered,
+        expected.multiset,
+    )
 
 
 def test_a_read_s_time_is_its_execution_and_its_fetch(server: FakeServer, tmp_path: Path) -> None:

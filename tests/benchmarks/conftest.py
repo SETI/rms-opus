@@ -1,8 +1,11 @@
 """Shared test data for the `benchmarks` tests: a small capture and the probe's script of it."""
 
 import json
+from pathlib import Path
+from typing import Any
 
 from benchmarks import query_capture
+from benchmarks.brand_copy import VerifiedCopy
 from benchmarks.brand_probe import Script, mysql_session_setup, probe_blocks
 from benchmarks.brand_probe._script import DEFAULT_SCRATCH_SCHEMA, MYSQL_DIALECT, POSTGRESQL_DIALECT
 from benchmarks.pg_dialect import TextProfile
@@ -79,3 +82,36 @@ def probe_script(brand: str) -> Script:
     """
     dialect = MYSQL_DIALECT if brand == 'mysql' else POSTGRESQL_DIALECT
     return Script(dialect, SCHEMA, DEFAULT_SCRATCH_SCHEMA, mysql_session_setup(CAPTURE))
+
+
+def verified_copy(
+    schema: str,
+    loads: dict[str, Any] | None = None,
+    *,
+    data_directory: str = '/pg/data',
+    database: str = 'opus_probe',
+) -> VerifiedCopy:
+    """Return a clean verification of a copy of a schema, as `read_verified_copy` returns it.
+
+    Parameters:
+        schema: The copied schema.
+        loads: The completion records it recorded, by copy; one load of dump ``a`` of
+            each when None.
+        data_directory: The PostgreSQL server it was verified on.
+        database: The PostgreSQL database verified.
+
+    Returns:
+        The verified copy, of dump directory ``/dump``.
+    """
+    load = {'dump': 'a', 'finished': '2026-12-18T20:00:00+00:00'}
+    return VerifiedCopy(
+        Path('/dump'),
+        schema,
+        f'{schema}_reload',
+        database,
+        'C',
+        Path('/p.json'),
+        'x',
+        {'reload': load, 'postgresql': load} if loads is None else loads,
+        Path(data_directory),
+    )

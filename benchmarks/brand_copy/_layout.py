@@ -39,8 +39,8 @@ ASCII: ``upper()`` under ``C`` folds ASCII letters alone and byte order is MySQL
 only for ASCII, and the ICU collation's equality and order can differ from MySQL's
 outside ASCII. A ``c_upper`` value must also not end in a space, which MySQL's ASCII
 collation ignores and ``C`` does not. An ``icu_level1`` column's MySQL collation must be
-``NO PAD`` (`NO_PAD_COLLATION_MARK`), so that MySQL compares a trailing space as ICU
-does; the layout refuses one that is ``PAD SPACE``. `stored_text_problems`
+one of `ICU_LEVEL1_SOURCE_COLLATIONS`, which compare case, accents and a trailing space
+as the ICU collation does; the layout refuses any other. `stored_text_problems`
 counts, on the PostgreSQL copy, the values of each text column that break its class's
 condition. Both checks guard what is stored; nothing repairs a value.
 """
@@ -90,13 +90,21 @@ MULT_ID_COLUMN = 'id'
 #: A non-negative integer as its decimal digits, without a sign or a leading zero.
 DECIMAL_INTEGER = re.compile(r'0|[1-9][0-9]*')
 
+#: The most digits of a mult id that are converted to a number. Every integer type the
+#: layout can give holds fewer (the widest, ``numeric(20,0)``, holds 20), so a longer
+#: value is counted as ``10 ** DIGITS_CONVERTED``, larger than each, rather than
+#: converted, which Python refuses past a few thousand digits.
+DIGITS_CONVERTED = 21
+
 #: The MySQL character set whose columns are ``c_upper`` whether searched or not.
 ASCII_CHARSET = 'ascii'
 
-#: What names a ``NO PAD`` MySQL collation among those a text column can have: the
-#: Unicode 9.0.0 collations, ``utf8mb4_0900_ai_ci`` and its kin, are ``NO PAD`` and every
-#: other is ``PAD SPACE``, as ``information_schema.COLLATIONS.PAD_ATTRIBUTE`` reports.
-NO_PAD_COLLATION_MARK = '_0900_'
+#: The MySQL collations an ``icu_level1`` column may have: those that, like the ICU
+#: collation at primary strength, ignore case and accents and are ``NO PAD``, so that a
+#: trailing space counts. ``utf8mb4_0900_ai_ci`` is the root locale's, as the ICU
+#: collation's is; another ``_0900_`` collation either tells case or accents apart or
+#: follows a language's rules.
+ICU_LEVEL1_SOURCE_COLLATIONS = frozenset({'utf8mb4_0900_ai_ci'})
 
 #: The collation the load creates in the copy's schema for the ``icu_level1`` columns,
 #: and its ICU locale: the root locale at primary strength, which ignores case and
@@ -111,12 +119,12 @@ STORED_TEXT_FAILURE = (
     'columns hold values that break that, and the layout cannot carry them:'
 )
 
-#: What a refusal of a ``PAD SPACE`` column of the ``icu_level1`` class says before it
-#: names each column.
-ICU_LEVEL1_PAD_FAILURE = (
-    'these icu_level1 columns have a PAD SPACE MySQL collation, under which MySQL compares '
-    "'a' and 'a ' equal and the copy would not; the application layout takes only NO PAD "
-    'collations for them'
+#: What a refusal of an ``icu_level1`` column of another collation says before it names
+#: each column.
+ICU_LEVEL1_COLLATION_FAILURE = (
+    'these icu_level1 columns have a MySQL collation that does not compare case, accents '
+    'and trailing spaces as the case- and accent-insensitive ICU collation does; the '
+    f'application layout takes only {", ".join(sorted(ICU_LEVEL1_SOURCE_COLLATIONS))} for them'
 )
 
 #: What a failure of the mult-id check says before it names each column.
@@ -283,7 +291,8 @@ class IntegerText:
 
     Attributes:
         not_integer: How many non-NULL values are not `DECIMAL_INTEGER`.
-        largest: The largest value that is, or None when none is.
+        largest: The largest value that is, or None when none is; a value of more than
+            `DIGITS_CONVERTED` digits counts as ``10 ** DIGITS_CONVERTED``.
     """
 
     not_integer: int = 0
@@ -307,7 +316,7 @@ def integer_text(values: Iterator[str | None]) -> IntegerText:
         if DECIMAL_INTEGER.fullmatch(value) is None:
             not_integer += 1
         else:
-            number = int(value)
+            number = int(value) if len(value) <= DIGITS_CONVERTED else 10**DIGITS_CONVERTED
             largest = number if largest is None else max(largest, number)
     return IntegerText(not_integer=not_integer, largest=largest)
 
@@ -381,24 +390,26 @@ class ApplicationLayout:
 
         Raises:
             CopyError: If a mult field's text column is given and the definition has no
-                ``mult`` table; or naming each ``icu_level1`` column, by table, column and
-                collation, whose MySQL collation is ``PAD SPACE`` rather than ``NO PAD``.
+                ``mult`` table; or, starting with `ICU_LEVEL1_COLLATION_FAILURE`, naming
+                each ``icu_level1`` column, by table, column and collation, whose MySQL
+                collation is not one of `ICU_LEVEL1_SOURCE_COLLATIONS`.
         """
         largest = mult_id_largest or {}
         classes = {}
-        padded = []
+        refused = []
         for table in definition.tables:
             for column in table.columns:
                 key = column_key(table.name, column.name)
                 found = classify(column, string_search=key in string_search, mult_id=key in largest)
                 if found is not None:
                     classes[key] = found
-                if found is ColumnClass.ICU_LEVEL1 and NO_PAD_COLLATION_MARK not in str(
-                    column.collation
+                if (
+                    found is ColumnClass.ICU_LEVEL1
+                    and column.collation not in ICU_LEVEL1_SOURCE_COLLATIONS
                 ):
-                    padded.append(f'{table.name}.{column.name} ({column.collation})')
-        if len(padded) > 0:
-            raise CopyError(f'{ICU_LEVEL1_PAD_FAILURE}: {", ".join(padded)}')
+                    refused.append(f'{table.name}.{column.name} ({column.collation})')
+        if len(refused) > 0:
+            raise CopyError(f'{ICU_LEVEL1_COLLATION_FAILURE}: {", ".join(refused)}')
         mult = next((table for table in definition.tables if table.name == MULT_TABLE), None)
         if len(largest) > 0 and mult is None:
             raise CopyError(

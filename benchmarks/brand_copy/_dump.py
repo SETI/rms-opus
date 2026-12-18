@@ -1,10 +1,16 @@
-"""Write a MySQL schema's definition and rows to a dump directory."""
+"""Write a MySQL schema's definition and rows to a dump directory.
+
+The rows include the web application's sessions and carts, so the dump directory, its
+row directory and every file the dump writes are the harness account's alone
+(`PRIVATE_DIRECTORY`, `PRIVATE_FILE`).
+"""
 
 from __future__ import annotations
 
 import contextlib
 import dataclasses
-from typing import TYPE_CHECKING, Any
+import os
+from typing import TYPE_CHECKING, Any, TextIO
 
 import MySQLdb.cursors
 
@@ -28,6 +34,25 @@ if TYPE_CHECKING:
 
 #: The rows fetched from the server at a time while a table streams.
 FETCH_ROWS = 10_000
+
+#: The access of the dump directory and its row directory: the owner's alone.
+PRIVATE_DIRECTORY = 0o700
+
+#: The access of every file the dump writes: the owner may read and write it, no one else.
+PRIVATE_FILE = 0o600
+
+
+def _private_text(path: Path) -> TextIO:
+    """Create a file that only its owner may read, and open it for writing text.
+
+    Parameters:
+        path: The file, which must not exist.
+
+    Returns:
+        The open stream, UTF-8, every line ending written as ``\\n``.
+    """
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE)
+    return open(descriptor, 'w', encoding='utf-8', newline='\n')
 
 
 def rows_file(directory: Path, table: str) -> Path:
@@ -112,7 +137,7 @@ def dump_table(connection: Any, schema: str, table: Table, path: Path) -> Table:
     maxima: dict[int, int | None] = dict.fromkeys(integer_positions)
     present = [0] * len(table.columns)
     rows = 0
-    with path.open('w', encoding='utf-8', newline='\n') as stream:
+    with _private_text(path) as stream:
         for row in stream_rows(connection, schema, table):
             fields = []
             for position, (writer, value) in enumerate(zip(writers, row, strict=True)):
@@ -150,7 +175,11 @@ def dump_schema(server: MysqlServer, schema: str, directory: Path) -> SchemaDefi
     """Write a schema's definition and every base table's rows to a directory.
 
     The session's time zone is UTC (`UTC_SESSION`), so that a ``timestamp`` is written as
-    its UTC value; a ``datetime`` is written as stored.
+    its UTC value; a ``datetime`` is written as stored. Nothing is written until the
+    schema's definition has been read, so a schema that does not exist or that the copy
+    cannot carry leaves the directory as it was. The directory is created, or an empty
+    one made, `PRIVATE_DIRECTORY`; it is made private rather than refused, since it holds
+    nothing yet.
 
     Parameters:
         server: The owned MySQL server, running.
@@ -166,14 +195,17 @@ def dump_schema(server: MysqlServer, schema: str, directory: Path) -> SchemaDefi
     """
     if directory.exists() and any(directory.iterdir()):
         raise CopyError(f'{directory} is not empty; dump into a new directory')
-    (directory / ROWS_DIR).mkdir(parents=True, exist_ok=True)
     with contextlib.closing(server.connect()) as connection:
         query(connection, UTC_SESSION)
         definition = read_definition(connection, schema)
+        directory.mkdir(mode=PRIVATE_DIRECTORY, parents=True, exist_ok=True)
+        directory.chmod(PRIVATE_DIRECTORY)
+        (directory / ROWS_DIR).mkdir(mode=PRIVATE_DIRECTORY)
         tables = tuple(
             dump_table(connection, schema, table, rows_file(directory, table.name))
             for table in definition.tables
         )
     definition = dataclasses.replace(definition, tables=tables)
-    (directory / DEFINITION_FILE).write_text(definition.to_json(), encoding='utf-8')
+    with _private_text(directory / DEFINITION_FILE) as stream:
+        stream.write(definition.to_json())
     return definition

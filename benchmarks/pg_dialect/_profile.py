@@ -100,7 +100,8 @@ class TextProfile:
             for column, entry in columns.items():
                 if not (
                     isinstance(entry, dict)
-                    and entry.get('order') in valid
+                    and isinstance(entry.get('order'), str)
+                    and entry['order'] in valid
                     and isinstance(entry.get('nullable'), bool)
                 ):
                     raise ValueError(f'text profile: bad entry for {table}.{column}: {entry!r}')

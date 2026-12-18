@@ -2,6 +2,7 @@
 
 import datetime
 import decimal
+import hashlib
 import json
 import struct
 
@@ -15,7 +16,7 @@ from benchmarks.brand_probe import (
     number_text,
     single_text,
 )
-from benchmarks.brand_probe._canonical import canonical_json, canonical_value
+from benchmarks.brand_probe._canonical import DIGEST_BYTES, canonical_json, canonical_value
 
 SINGLE = struct.Struct('<f')
 VALUE = ColumnClass.VALUE
@@ -50,6 +51,8 @@ def _shortest(exact: float) -> str:
         (1.5, '1.5'),
         (-0.0, '0'),
         (1e20, '100000000000000000000'),
+        (1e23, '100000000000000000000000'),
+        (3.0, '3'),
         (1e-7, '0.0000001'),
         (0.1, '0.1'),
         (float('inf'), 'Infinity'),
@@ -69,6 +72,8 @@ def _shortest(exact: float) -> str:
         'double',
         'negative-zero',
         'large-double',
+        'whole-double-above-its-exact-integer',
+        'whole-double',
         'small-double',
         'shortest-double',
         'infinity',
@@ -244,4 +249,5 @@ def test_the_first_rows_are_kept_as_their_canonical_texts() -> None:
 def test_no_rows_have_checksums_too() -> None:
     """An empty result is counted and checksummed like any other."""
     checksums, _ = checksum_rows([], CLASSES)
-    assert checksums.rows == 0
+    empty = hashlib.blake2b(b'', digest_size=DIGEST_BYTES).hexdigest()
+    assert (checksums.rows, checksums.ordered, checksums.multiset) == (0, empty, empty)

@@ -197,7 +197,9 @@ def _compared(compared: int, had: int) -> str:
 
 def _pass_tables(comparison: Comparison, pass_name: str) -> list[str]:
     """Render one pass's block, build and family tables, and what they leave out."""
-    variants = [v for v in comparison.variants if v != BASELINE] if pass_name == WARM else []
+    variants = [
+        v for v in comparison.variants if v != BASELINE and (pass_name, v) in comparison.runs
+    ]
     base = comparable_units(comparison, pass_name, [BASELINE])
     with_variant = {
         variant: comparable_units(comparison, pass_name, [BASELINE, variant])
@@ -622,9 +624,18 @@ def _connection_lines(comparison: Comparison) -> list[str]:
         for brand in (MYSQL, POSTGRESQL)
     }
     if any(len(found) == 0 for found in costs.values()):
-        return [*lines, 'Not measured on both servers.']
+        return [*lines, 'Not measured on both servers.', '', *_reconnection_lines(comparison)]
     blocks = {str(cost['block']) for found in costs.values() for cost in found}
     statements = {str(cost['statement']) for found in costs.values() for cost in found}
+    if len(blocks) > 1 or len(statements) > 1:
+        return [
+            *lines,
+            'Not compared: the sessions measured it on different blocks or statements ('
+            + ', '.join(f'`{name}`' for name in sorted(blocks | statements))
+            + ').',
+            '',
+            *_reconnection_lines(comparison),
+        ]
     lines += [
         'Medians in milliseconds, per session over its samples, then over the sessions. A '
         'fresh connection is opened, set up, sent the statement shown and closed. The block '

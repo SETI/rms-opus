@@ -98,6 +98,14 @@ def test_sessions_whose_ranges_overlap_are_not_apart() -> None:
     assert web_brands.apart([1.0, 2.0], [2.5, 3.0]) == 'yes'
 
 
+def test_a_file_given_twice_is_refused() -> None:
+    """Its sessions would count twice towards the figure and its spread."""
+    mysql = (_path('mysql', 'm1'), _result('mysql', [1.0]))
+    results = [mysql, (_path('postgresql', 'p1'), _result('postgresql', [2.0])), mysql]
+    with pytest.raises(ResultError, match=r'a result file is given more than once: .*_mysql_m1'):
+        _render(results)
+
+
 def test_a_comparison_needs_both_brands() -> None:
     """Two MySQL sessions are a floor's business, not this one's."""
     results = [

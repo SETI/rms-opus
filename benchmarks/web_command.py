@@ -236,13 +236,22 @@ def brand_refusals(args: argparse.Namespace) -> list[str]:
     Returns:
         One sentence per refused option: on PostgreSQL ``--promotion-carts`` and
         ``--app-cold-only`` (`benchmarks.web_postgresql.NOT_APPLICABLE` says why) and
-        ``--memory-scope``, which that server always runs in; on MySQL ``--database``.
+        ``--memory-scope``, which that server always runs in, and a missing ``--copy``;
+        on MySQL ``--database`` and ``--copy``.
     """
     if args.brand == BRANDS[0]:
+        refused = []
         if args.database is not None:
-            return ['--database names a PostgreSQL database; a MySQL run serves --schema']
-        return []
+            refused.append('--database names a PostgreSQL database; a MySQL run serves --schema')
+        if args.copy is not None:
+            refused.append('--copy names the dump directory of a PostgreSQL copy')
+        return refused
     refused = []
+    if args.copy is None:
+        refused.append(
+            "--brand postgresql needs --copy DIR, the copy's dump directory holding its "
+            'verification by python -m benchmarks.brand_copy verify'
+        )
     for option, given, reason in (
         ('--promotion-carts', args.promotion_carts is not None, 'promotion_carts'),
         ('--app-cold-only', args.app_cold_only, 'app_cold_only'),
@@ -266,9 +275,9 @@ def served_server_facts(bench: WebBench, server: MysqlServer) -> dict[str, Any]:
         server: The owned MySQL server.
 
     Returns:
-        On MySQL what `benchmarks.bench_server.server_environment` records, with, for a
-        server held to its scope, the scope's ``memory.max``
-        (``server_scope_memory_max_bytes``) and the schema served (``served_schema``).
+        On MySQL what `benchmarks.bench_server.server_environment` records, with the
+        schema served (``served_schema``) and, for a server held to its scope, the
+        scope's ``memory.max`` (``server_scope_memory_max_bytes``).
         On PostgreSQL what `benchmarks.pg_server.server_environment` records, with what
         `benchmarks.web_postgresql.PostgresWeb.environment` records of the copy. Either
         way ``web_measurement`` names the scope's ``memory.max``, the schema served and
@@ -288,9 +297,9 @@ def served_server_facts(bench: WebBench, server: MysqlServer) -> dict[str, Any]:
         }
     else:
         facts = server_environment(server)
+        facts['served_schema'] = bench.schema
         if server.memory_scope:
             facts['server_scope_memory_max_bytes'] = server.held_to_budget().memory_max
-            facts['served_schema'] = bench.schema
     facts['web_measurement'] = {
         key: facts.get(key) for key in ('server_scope_memory_max_bytes', 'served_schema', 'copy')
     }
@@ -340,8 +349,8 @@ def make_runs(bench: WebBench, environment: dict[str, Any], steps: DeploySteps, 
         WebRunError: If a run fails, or the side or a server does.
     """
     bench.stamp_schema_version()
-    bench.memcached.start()
     try:
+        bench.memcached.start()
         settings = bench.application_settings()
         environment.update(
             {
