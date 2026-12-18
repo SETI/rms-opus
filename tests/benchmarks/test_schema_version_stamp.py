@@ -9,10 +9,11 @@ from typing import Any
 
 import pytest
 
-from benchmarks import bench_server, bench_web, schema_copy
+from benchmarks import bench_server, schema_copy, web_import_steps
 from benchmarks.app_servers import ServerError
-from benchmarks.bench_web import WebRunError, stamp_schema_version
 from benchmarks.sides import Side, SideError, Spelling
+from benchmarks.web_import_steps import stamp_schema_version
+from benchmarks.web_requests import WebRunError
 from opus_import.schema_version import SCHEMA_VERSION
 
 #: Help text with and without the version step.
@@ -104,7 +105,7 @@ def _stamp(
         restamped.append((schema, version))
         return state
 
-    monkeypatch.setattr(bench_web, 'restamp_version', restamp)
+    monkeypatch.setattr(web_import_steps, 'restamp_version', restamp)
     version = stamp_schema_version(
         None,  # type: ignore[arg-type]  # restamp_version is replaced
         'shared',

@@ -13,10 +13,13 @@ from typing import Any
 
 import pytest
 
-from benchmarks import bench_web
+from benchmarks import web_command, web_import_steps
 from benchmarks.app_servers import ServerError
-from benchmarks.bench_web import DeploySteps, WebBench, WebRunError, deploy_steps
+from benchmarks.bench_web import WebBench
 from benchmarks.sides import Spelling
+from benchmarks.web_command import DeploySteps, deploy_steps
+from benchmarks.web_import_steps import drop_promotion_source, prepare_promotion, time_promotion
+from benchmarks.web_requests import WebRunError
 from benchmarks.web_scenarios import COLD_STATES
 
 #: A side's spelling with the carry-over, and one without it.
@@ -177,6 +180,9 @@ def _bench(
     bench.spelling = _WITH
     bench.errors_log = Path('ERRORS.log')
     bench._connection = None
+    bench.postgres = None
+    bench.scope_reader = None
+    bench.scope = None
     bench.reset_search_tables = lambda: calls.append('reset_search_tables')  # type: ignore[method-assign]
     return bench
 
@@ -271,7 +277,7 @@ def _one_landing_run(bench: WebBench) -> list[str]:
 def test_an_app_cold_run_never_restarts_the_database() -> None:
     """Another process may use the server meanwhile, so the db-cold pass is left out."""
     calls: list[str] = []
-    bench = _bench(calls, frozenset(), cold_states=bench_web.cold_states(app_cold_only=True))
+    bench = _bench(calls, frozenset(), cold_states=web_command.cold_states(app_cold_only=True))
     assert _one_landing_run(bench) == ['app-cold', 'warm']
     assert 'mysql.restart' not in calls
 
@@ -279,7 +285,7 @@ def test_an_app_cold_run_never_restarts_the_database() -> None:
 def test_a_full_run_resets_to_both_cold_states() -> None:
     """Without ``--app-cold-only`` a run is both passes, the db-cold one first."""
     calls: list[str] = []
-    bench = _bench(calls, frozenset(), cold_states=bench_web.cold_states(app_cold_only=False))
+    bench = _bench(calls, frozenset(), cold_states=web_command.cold_states(app_cold_only=False))
     assert _one_landing_run(bench) == ['db-cold', 'app-cold', 'warm']
     assert calls.count('mysql.restart') == 1
 
@@ -374,9 +380,9 @@ def _promotion_bench(
             if call == step or call.startswith(f'{step} ')
         )
 
-    monkeypatch.setattr(bench_web, 'run_import_step', carry_over)
-    monkeypatch.setattr(bench_web, 'query', record_query)
-    monkeypatch.setattr(bench_web, 'time', SimpleNamespace(perf_counter=now))
+    monkeypatch.setattr(web_import_steps, 'run_import_step', carry_over)
+    monkeypatch.setattr(web_import_steps, 'query', record_query)
+    monkeypatch.setattr(web_import_steps, 'time', SimpleNamespace(perf_counter=now))
     if failing is not None and failing != 'carry_over':
         server, method = failing.split('.')
         setattr(bench, server, _Recorder(server, calls, failing=method))
@@ -423,7 +429,7 @@ def test_the_promotion_window_runs_from_the_applications_stop_to_its_start(
     after it has closed, so neither is in it."""
     calls: list[str] = []
     run: dict[str, Any] = {'metrics': {}}
-    _promotion_bench(monkeypatch, calls).time_promotion(run)
+    time_promotion(_promotion_bench(monkeypatch, calls), run)
     assert calls == [
         *_SAVE,
         'gunicorn.stop',
@@ -455,9 +461,9 @@ def test_the_served_rows_are_put_back_when_a_step_fails(
     calls: list[str] = []
     bench = _promotion_bench(monkeypatch, calls, failing=failing)
     with pytest.raises(error, match=f'{failing} failed'):
-        bench.time_promotion({'metrics': {}})
+        time_promotion(bench, {'metrics': {}})
     assert calls[-len(_RESTORE) - 1 :] == [last, *_RESTORE]
-    bench.drop_promotion_source()
+    drop_promotion_source(bench)
     assert calls[-1] == _DROP_SOURCE
 
 
@@ -469,9 +475,9 @@ def test_a_save_that_fails_stops_nothing_and_puts_nothing_back(
     calls: list[str] = []
     bench = _promotion_bench(monkeypatch, calls, failing_statement=f'INSERT INTO {_SAVED["cart"]}')
     with pytest.raises(_StatementError):
-        bench.time_promotion({'metrics': {}})
+        time_promotion(bench, {'metrics': {}})
     assert calls == [*_SAVE[:-2], 'ROLLBACK []']
-    bench.drop_promotion_source()
+    drop_promotion_source(bench)
     assert calls[-1] == _DROP_SOURCE
 
 
@@ -482,7 +488,7 @@ def test_a_restore_that_fails_is_rolled_back_and_raised(
     calls: list[str] = []
     bench = _promotion_bench(monkeypatch, calls, failing_statement=f'INSERT INTO {_SERVED["cart"]}')
     with pytest.raises(_StatementError):
-        bench.time_promotion({'metrics': {}})
+        time_promotion(bench, {'metrics': {}})
     assert calls[-len(_RESTORE) + 1 :] == [*_RESTORE[:-2], 'ROLLBACK []']
 
 
@@ -494,10 +500,10 @@ def test_a_source_whose_restore_failed_is_kept_and_named(
     calls: list[str] = []
     bench = _promotion_bench(monkeypatch, calls, failing_statement=f'INSERT INTO {_SERVED["cart"]}')
     with pytest.raises(_StatementError):
-        bench.time_promotion({'metrics': {}})
+        time_promotion(bench, {'metrics': {}})
     recorded = len(calls)
     with pytest.raises(WebRunError, match='schema bench_x_carry_source is kept'):
-        bench.drop_promotion_source()
+        drop_promotion_source(bench)
     assert len(calls) == recorded
     assert bench.promotion_source == 'bench_x_carry_source'
 
@@ -563,7 +569,7 @@ def test_the_promotion_source_is_made_after_dropping_the_harnesss_leftover(
         },
     )
     bench.promotion_source = None
-    assert bench.prepare_promotion(10) == 7
+    assert prepare_promotion(bench, 10) == 7
     assert _schema_statements(calls) == [_SOURCE_EXISTS, *dropped, *_MAKE_SOURCE]
     assert bench.promotion_source == 'bench_x_carry_source'
 
@@ -586,7 +592,7 @@ def test_a_leftover_holding_saved_rows_puts_them_back_before_it_is_dropped(
         },
     )
     bench.promotion_source = None
-    assert bench.prepare_promotion(10) == 7
+    assert prepare_promotion(bench, 10) == 7
     recovered = [
         _SOURCE_EXISTS,
         _SOURCE_MARKED,
@@ -618,8 +624,8 @@ def test_a_leftover_whose_saved_rows_cannot_be_put_back_is_kept_and_named(
         WebRunError,
         match='schema bench_x_carry_source holds the sessions and cart rows a promotion saved',
     ):
-        bench.prepare_promotion(10)
-    bench.drop_promotion_source()
+        prepare_promotion(bench, 10)
+    drop_promotion_source(bench)
     assert calls == [
         _SOURCE_EXISTS,
         _SOURCE_MARKED,
@@ -643,8 +649,8 @@ def test_a_schema_of_the_sources_name_the_harness_did_not_make_is_refused_and_ke
         WebRunError,
         match='schema bench_x_carry_source exists and the harness did not make it',
     ):
-        bench.prepare_promotion(10)
-    bench.drop_promotion_source()
+        prepare_promotion(bench, 10)
+    drop_promotion_source(bench)
     assert calls == [_SOURCE_EXISTS, _SOURCE_MARKED]
 
 
@@ -661,6 +667,6 @@ def test_a_source_whose_making_fails_is_dropped_when_the_command_ends(
     )
     bench.promotion_source = None
     with pytest.raises(_StatementError):
-        bench.prepare_promotion(10)
-    bench.drop_promotion_source()
+        prepare_promotion(bench, 10)
+    drop_promotion_source(bench)
     assert calls[-1] == _DROP_SOURCE

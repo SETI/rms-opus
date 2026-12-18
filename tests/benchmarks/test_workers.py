@@ -1,5 +1,6 @@
 """Which worker served what: the gunicorn hooks, the served log, and the warm-up."""
 
+import http.client
 import http.cookiejar
 import itertools
 from collections.abc import Mapping, Sequence
@@ -9,7 +10,7 @@ import pytest
 
 from benchmarks import gunicorn_hooks
 from benchmarks.app_servers import GunicornServer
-from benchmarks.bench_web import Client, WebRunError, unserved, warm_every_worker
+from benchmarks.web_requests import Client, WebRunError, unserved, warm_every_worker
 
 
 def _gunicorn(served_log: Path) -> GunicornServer:
@@ -86,6 +87,22 @@ def test_a_clone_carries_the_session_cookie() -> None:
     copy = client.clone()
     assert [c.value for c in copy.jar] == ['abc']
     assert copy.jar is not client.jar
+
+
+class _BrokenOpener:
+    """An opener whose response breaks off part way."""
+
+    def open(self, _request: object, timeout: float) -> object:
+        del timeout
+        raise http.client.IncompleteRead(b'{"a"', 10)
+
+
+def test_a_response_cut_short_is_a_failed_request() -> None:
+    """A server that breaks off is a request that failed, not a crash of the run."""
+    client = Client('http://127.0.0.1:1')
+    client._opener = _BrokenOpener()  # type: ignore[assignment]
+    timing = client.get('a', 'a.json')
+    assert (timing.status, timing.body) == (0, b'')
 
 
 class _Server:

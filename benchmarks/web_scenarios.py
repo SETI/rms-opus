@@ -70,6 +70,12 @@ OBSERVATION_KINDS = ('categories', 'files', 'previews')
 #: The states a run resets to before a scenario, each of which may warm the landing page.
 COLD_STATES = ('db-cold', 'app-cold')
 
+#: The cold state whose reset restarts the database server.
+DB_COLD = COLD_STATES[0]
+
+#: The cold state whose reset leaves the database server running.
+APP_COLD = COLD_STATES[1]
+
 
 class ScenarioError(Exception):
     """Raised when ``web.toml`` is inconsistent."""

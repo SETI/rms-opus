@@ -171,17 +171,28 @@ dev = [
   "pyroma>=4.2",
   "vulture>=2.14",
   "rms-opus[docs]",
+  # psycopg, so the PostgreSQL backend's code is type-checked and its unit tests and
+  # the suites' PostgreSQL runs import the driver from a dev install alone.
+  "rms-opus[postgresql]",
 ]
 # What the benchmark harness (benchmarks/) runs with, beyond the dev tools: gunicorn
 # is the web server it starts, psutil lists the processes whose memory it samples,
 # and pymemcache is the memcached client the web application probes for and caches
 # through, without which the application falls back to its local-memory cache and the
-# harness refuses to run. The lint job installs it, so the checkers see the harness's
-# imports.
+# harness refuses to run. The postgresql extra is the client for the PostgreSQL server
+# the harness owns beside its MySQL one (benchmarks/pg_server.py). The lint job installs
+# the extra, so the checkers see the harness's imports.
 benchmarks = [
   "gunicorn>=23",
   "psutil>=5.9",
   "pymemcache>=4",
+  "rms-opus[postgresql]",
+]
+# What the web application needs to run on PostgreSQL: psycopg, the driver Django's
+# postgresql backend uses. Its binary extra carries its own libpq, so no PostgreSQL
+# client headers or libraries need be installed.
+postgresql = [
+  "psycopg[binary]>=3.2",
 ]
 docs = [
   "myst-parser",

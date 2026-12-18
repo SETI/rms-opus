@@ -96,8 +96,8 @@ from benchmarks.sides import (
     DELETE_BUNDLES,
     PURGE_GENERATIONS,
     SWITCH_GENERATION,
-    Side,
     Spelling,
+    measured_side,
     require_no_pythonpath,
 )
 
@@ -433,11 +433,11 @@ class GenerationBench(ImportBench):
             The result run, of kind `GENERATION_SWITCH_KIND`.
 
         Raises:
-            RunFailedError: If a ``bench_web`` command holds the server's web-runs lock
-                (`MysqlServer.web_runs_held`) or anything listens on a ``bench_web``
-                port, the schema has no generation ready to switch, an invocation fails,
-                or the version row and the rows do not show the generation served and the
-                purge done.
+            RunFailedError: If a ``bench_web`` command, another switch or a ``brand_probe``
+                session holds the server's web-runs lock (`MysqlServer.web_runs_held`)
+                or anything listens on a ``bench_web`` port, the schema has no generation
+                ready to switch, an invocation fails, or the version row and the rows do
+                not show the generation served and the purge done.
         """
         with contextlib.ExitStack() as stack:
             try:
@@ -445,7 +445,7 @@ class GenerationBench(ImportBench):
             except ServerError as e:
                 raise RunFailedError(
                     f'{e}: the switch empties the search tables and flushes the cache, so '
-                    'let bench_web finish before it'
+                    'let that command finish before it'
                 ) from None
             return self._switch()
 
@@ -645,7 +645,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     reexec_with_socket(
         config, 'benchmarks.bench_generation', sys.argv[1:] if argv is None else argv
     )
-    side = Side(python=args.python.absolute(), repo_root=args.repo_root.resolve())
+    side = measured_side(args.python, args.repo_root)
     spelling = Spelling.from_help(side.import_help())
     try:
         require_generations(spelling)

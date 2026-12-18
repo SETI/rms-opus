@@ -1,0 +1,45 @@
+# The planner variants `python -m benchmarks.brand_probe run` times beside each brand's
+# server as configured, and the limits each brand's cold start is checked against. A
+# variant's settings are set for the session after the set-up statements, on new
+# connections only, and it is timed in the passes it names; it is stored under its name
+# in the same result file as the session's other passes, and the comparison shows it
+# apart from the server as configured, which is the baseline.
+
+# random_page_cost stays at PostgreSQL's default in postgresql.conf.template, because
+# PostgreSQL's documentation gives no figure for solid-state storage and advises a lower
+# value only when the data fits in memory. A lower value is common practice on such
+# storage, so the probe also times it, warm only.
+[[variants]]
+name = "random_page_cost_1_1"
+brand = "postgresql"
+passes = ["warm"]
+settings = { random_page_cost = "1.1" }
+
+# PostgreSQL may give one statement parallel workers beside its own process, at the
+# server's default max_parallel_workers_per_gather; MySQL runs each statement on one
+# thread. The probe also times PostgreSQL with parallel query off, warm only, so that a
+# difference can be told apart from the extra processes one statement may use.
+[[variants]]
+name = "parallel_query_off"
+brand = "postgresql"
+passes = ["warm"]
+settings = { max_parallel_workers_per_gather = "0" }
+
+# The largest value a cold start may report before the block it precedes, by brand. A
+# start above its limit was not cold, and the session stops with an error naming the
+# figure rather than time the block.
+#
+# MySQL: the buffer pool's data pages (16 KiB each) once the restarted server answers.
+# With O_DIRECT and no buffer pool dump nothing is carried across the restart, so the
+# figure is what the server's own start-up reads (its data dictionary, system and undo
+# tablespaces). The limit is about twice the most a start-up read in the test-scale
+# sessions it was chosen from, so a pool that kept or loaded pages beyond the start-up's
+# own, by more than that margin, exceeds it.
+[cold_start.mysql]
+buffer_pool_pages_data = 2500
+
+# PostgreSQL: the data directory's pages (of the operating system's page size) still in
+# the page cache once the stopped server's files are synced and evicted. Eviction left
+# none in the sessions the limit was chosen from; it allows 1 MiB of 4 KiB pages.
+[cold_start.postgresql]
+cached_pages_after_eviction = 256

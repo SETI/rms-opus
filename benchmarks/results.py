@@ -54,9 +54,12 @@ SERVER_TOML = SCENARIOS_DIR / 'server.toml'
 FORMAT_VERSION = 1
 
 #: The two sides of an A/B, the scales, and the brands a result can be labeled with.
+#: MySQL, the first, is the brand a result is of unless its label names another;
+#: PostgreSQL's results are the cross-brand probe's (`benchmarks.brand_probe`) and web runs
+#: on a copy (``bench_web --brand postgresql``).
 SIDES = ('before', 'after')
 SCALES = ('fixture', 'test', 'complete')
-BRANDS = ('mysql',)
+BRANDS = ('mysql', 'postgresql')
 
 #: The run kinds of an incremental update into an import generation: the update, from the
 #: generation's start to its stamp, and the switch, with the purge after it.
@@ -70,7 +73,9 @@ HIGHER_IS_BETTER_SUFFIX = '_per_s'
 #: came from two commits, two interpreters, two servers, imports shared among importers
 #: in two ways, incremental updates of two schemas or bundle sets mixed with each other or
 #: with full imports, or web runs that warmed, promoted, reset, served or ran the
-#: concurrency scenario differently is not one label's runs.
+#: concurrency scenario differently, or were held to another memory scope or served
+#: another schema or copy (``web_measurement``, which only web runs record), is not one
+#: label's runs.
 PINNED_ENVIRONMENT_KEYS = (
     'git_sha',
     'git_dirty',
@@ -91,6 +96,7 @@ PINNED_ENVIRONMENT_KEYS = (
     'server_model',
     'concurrency_users',
     'concurrency_only',
+    'web_measurement',
 )
 
 #: What a pinned entry is compared as in a file whose earlier runs do not record it: a
@@ -106,9 +112,15 @@ PINNED_ENVIRONMENT_DEFAULTS: dict[str, Any] = {
     'generation_update': None,
 }
 
+#: Pinned entries that only runs of one kind record, by that kind. A file whose earlier
+#: runs include runs of the kind and record no such entry held runs that recorded none, so
+#: the entry is compared as None there: a web run recording a ``web_measurement`` is
+#: refused beside web runs that recorded none, and accepted beside import runs alone.
+PINNED_BY_RUN_KIND = {'web_measurement': 'web'}
+
 _RESULT_NAME = re.compile(
     r'^(?P<date>\d{4}-\d{2}-\d{2})_(?P<pr>PR-[0-9A-Za-z]+)_(?P<side>before|after)_'
-    r'(?P<scale>fixture|test|complete)_(?P<brand>mysql)_(?P<session>[0-9A-Za-z]+)\.json$'
+    r'(?P<scale>fixture|test|complete)_(?P<brand>mysql|postgresql)_(?P<session>[0-9A-Za-z]+)\.json$'
 )
 
 
@@ -155,7 +167,7 @@ class Label:
         pr: The PR being measured, ``PR-nn``.
         side: ``before`` (the base) or ``after`` (the head).
         scale: ``fixture``, ``test`` or ``complete``.
-        brand: The database brand; always ``mysql`` until a second brand exists.
+        brand: The database brand, one of `BRANDS`.
         session: A short label the executor chooses so two sessions on one day differ.
     """
 
@@ -195,7 +207,15 @@ def parse_label(name: str) -> Label:
     return Label(**match.groupdict())
 
 
-def make_label(*, pr: str, side: str, scale: str, session: str, date: str | None = None) -> Label:
+def make_label(
+    *,
+    pr: str,
+    side: str,
+    scale: str,
+    session: str,
+    date: str | None = None,
+    brand: str = BRANDS[0],
+) -> Label:
     """Build a label, checking each part the way `parse_label` would.
 
     Parameters:
@@ -204,6 +224,7 @@ def make_label(*, pr: str, side: str, scale: str, session: str, date: str | None
         scale: ``fixture``, ``test`` or ``complete``.
         session: Letters and digits only.
         date: ``YYYY-MM-DD``, or None for today.
+        brand: One of `BRANDS`; ``mysql``, the brand OPUS runs on, unless another is named.
 
     Returns:
         The label.
@@ -216,7 +237,7 @@ def make_label(*, pr: str, side: str, scale: str, session: str, date: str | None
         pr=pr,
         side=side,
         scale=scale,
-        brand=BRANDS[0],
+        brand=brand,
         session=session,
     )
     parse_label(label.file_name)
@@ -284,7 +305,7 @@ def _is_finite_number(value: object) -> bool:
 
 
 def merge_environment(
-    existing: dict[str, Any], update: dict[str, Any], source: str, *, earlier_runs: bool
+    existing: dict[str, Any], update: dict[str, Any], source: str, *, earlier_kinds: set[str]
 ) -> None:
     """Add entries to a result's environment, refusing to change a pinned one.
 
@@ -292,20 +313,23 @@ def merge_environment(
         existing: The environment already in the file; updated in place.
         update: The entries this command measured.
         source: What to call the file in an error.
-        earlier_runs: Whether the file already holds runs.
+        earlier_kinds: The kinds of the runs the file already holds; empty for none.
 
     Raises:
         ResultError: If a `PINNED_ENVIRONMENT_KEYS` entry would change, which means the
             command ran against a different commit, interpreter or server from the one
             the file's earlier runs did. An entry a file with earlier runs lacks is
-            compared as its `PINNED_ENVIRONMENT_DEFAULTS` value, where it has one.
+            compared as None where `PINNED_BY_RUN_KIND` names one of their kinds for it,
+            else as its `PINNED_ENVIRONMENT_DEFAULTS` value, where it has one.
     """
     for key in PINNED_ENVIRONMENT_KEYS:
         if key not in update:
             continue
         if key in existing:
             was = existing[key]
-        elif earlier_runs and key in PINNED_ENVIRONMENT_DEFAULTS:
+        elif key in PINNED_BY_RUN_KIND and PINNED_BY_RUN_KIND[key] in earlier_kinds:
+            was = None
+        elif len(earlier_kinds) > 0 and key in PINNED_ENVIRONMENT_DEFAULTS:
             was = PINNED_ENVIRONMENT_DEFAULTS[key]
         else:
             continue
@@ -339,7 +363,7 @@ def require_appendable(label: Label, environment: dict[str, Any]) -> None:
         dict(content['environment']),
         portable(environment),
         str(path),
-        earlier_runs=bool(content['runs']),
+        earlier_kinds={str(run['kind']) for run in content['runs']},
     )
 
 
@@ -367,7 +391,7 @@ def append_runs(label: Label, environment: dict[str, Any], runs: Sequence[dict[s
         content['environment'],
         portable(environment),
         str(path),
-        earlier_runs=bool(content['runs']),
+        earlier_kinds={str(run['kind']) for run in content['runs']},
     )
     for run in portable(list(runs)):
         kind = run['kind']
