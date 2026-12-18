@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import psycopg
@@ -39,7 +41,6 @@ from benchmarks.pg_dialect import TextProfile
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 _ID = Column('id', 'int unsigned', 'int', nullable=False)
 _OPUS_ID = Column(
@@ -100,6 +101,8 @@ def _verified(directory: Path, **changes: Any) -> dict[str, Any]:
         'dump': dump_fingerprint(directory, _DEFINITION),
         'profile_path': str(profile),
         'profile': file_digest(profile),
+        'data_directory': '/pg/data',
+        'loads': {'reload': {'dump': 'r'}, 'postgresql': {'dump': 'p'}},
         'mismatches': [],
     }
     record.update(changes)
@@ -204,7 +207,19 @@ def test_a_verified_copy_is_returned(tmp_path: Path) -> None:
         text_collation='en_US',
         profile_path=directory / 'text_profile.json',
         profile_sha256=file_digest(directory / 'text_profile.json'),
+        loads={'reload': {'dump': 'r'}, 'postgresql': {'dump': 'p'}},
+        data_directory=Path('/pg/data'),
     )
+
+
+def test_a_verification_that_names_no_server_is_refused(tmp_path: Path) -> None:
+    """With two PostgreSQL installations, a copy is bound to the server it was verified on."""
+    directory = _dump_dir(tmp_path)
+    record = _verified(directory)
+    del record['data_directory']
+    write_verification(directory, 'opus_probe', record)
+    with pytest.raises(CopyError, match='names no PostgreSQL server it was made on: run python'):
+        read_verified_copy(directory, 'opus_probe')
 
 
 def test_an_unverified_database_is_refused_with_the_command(tmp_path: Path) -> None:
@@ -230,6 +245,20 @@ def test_a_dump_changed_since_verification_is_refused(tmp_path: Path) -> None:
     rows_file(directory, _TABLE.name).write_text('1\tCOISS_10\n', encoding='utf-8')
     with pytest.raises(CopyError, match='has changed since it was verified'):
         read_verified_copy(directory, 'opus_probe')
+
+
+@pytest.mark.parametrize(('schema', 'refused'), [('s', False), ('s_other', True)])
+def test_a_profile_of_another_schema_is_refused(tmp_path: Path, schema: str, refused: bool) -> None:
+    """``load-postgresql`` and ``verify`` read the dump's schema, so its profile must be of it."""
+    directory = _dump_dir(tmp_path)
+    profile = tmp_path / 'named.json'
+    profile.write_text(json.dumps({'schema': schema, 'tables': {}}), encoding='utf-8')
+    args = argparse.Namespace(profile=profile, dir=directory)
+    if refused:
+        with pytest.raises(CopyError, match='profiles schema s_other, not s, the schema dumped'):
+            _cli._text_profile(args, _DEFINITION)
+    else:
+        assert _cli._text_profile(args, _DEFINITION)[0] == profile
 
 
 def test_a_profile_changed_since_verification_is_refused(tmp_path: Path) -> None:

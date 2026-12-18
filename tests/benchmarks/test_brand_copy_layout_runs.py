@@ -9,6 +9,8 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -16,7 +18,13 @@ import pytest
 from benchmarks.brand_copy import CopyError, _cli, _dump, _mysql_load, _postgres, _verify
 from benchmarks.brand_copy._definition import UTC_SESSION
 from benchmarks.brand_copy._layout import STORED_TEXT_FAILURE, ApplicationLayout
-from benchmarks.brand_copy._postgres import UTC_TIME_ZONE, PostgresLoadOptions, load_postgresql
+from benchmarks.brand_copy._postgres import (
+    SAVED_MARK,
+    SAVED_SUFFIX,
+    UTC_TIME_ZONE,
+    PostgresLoadOptions,
+    load_postgresql,
+)
 from benchmarks.brand_copy._verify import Verification
 from benchmarks.pg_dialect import TextProfile
 from tests.benchmarks.test_brand_copy_layout import _FULL, _layout
@@ -24,7 +32,6 @@ from tests.benchmarks.test_brand_copy_layout import _dump as _write_dump
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 #: The index-build settings the stand-in servers report and the definitions record.
 _INDEX_BUILD = {
@@ -137,6 +144,53 @@ def test_the_load_sets_its_session_to_utc_before_anything_else(
     assert server.sent[1] == UTC_TIME_ZONE
 
 
+class _Replacing(_Postgres):
+    """A server whose copy exists, beside a web run's saved schema holding `pending` marks."""
+
+    def __init__(self, pending: int) -> None:
+        """Hold the marks the saved schema's mark table holds."""
+        super().__init__(broken='param_info')
+        self.pending = pending
+
+    def execute(self, statement: str, _parameters: list[Any] | None = None) -> _Result:
+        """Answer that the copy's schema and the saved schema's mark table exist."""
+        if statement.startswith('SELECT 1 FROM pg_namespace'):
+            self.sent.append(statement)
+            return _Result((1,))
+        if statement.startswith('SELECT 1 FROM information_schema.tables'):
+            self.sent.append(statement)
+            return _Result((1,))
+        if statement.startswith('SELECT COUNT(*) FROM') and SAVED_MARK in statement:
+            self.sent.append(statement)
+            return _Result((self.pending,))
+        return super().execute(statement, _parameters)
+
+
+@pytest.mark.parametrize('pending', [1, 0], ids=['pending', 'put-back'])
+def test_a_replacement_waits_for_a_web_runs_saved_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pending: int
+) -> None:
+    """The saved rows may be the only copy of the rows before the run: the copy is not dropped."""
+    monkeypatch.setattr(_postgres, '_copy_rows', _no_rows)
+    monkeypatch.setattr(_postgres, 'dump_fingerprint', _no_fingerprint)
+    definition = dataclasses.replace(_FULL, index_build=_INDEX_BUILD)
+    server = _Replacing(pending)
+    options = PostgresLoadOptions(database='db', layout=_layout(tmp_path), replace=True)
+    with pytest.raises(CopyError) as raised:
+        load_postgresql(server, tmp_path, definition, _EMPTY_PROFILE, options)  # type: ignore[arg-type]  # a server stand-in
+    dropped = [statement for statement in server.sent if statement.startswith('DROP SCHEMA')]
+    if pending:
+        saved = f'{definition.schema}{SAVED_SUFFIX}'
+        assert f'schema {saved} of database db holds the rows of schema' in str(raised.value)
+        assert '`python -m benchmarks.bench_web --brand postgresql --database db`' in str(
+            raised.value
+        )
+        assert dropped == []
+    else:
+        assert str(raised.value).startswith(STORED_TEXT_FAILURE)
+        assert dropped == [f'DROP SCHEMA "{definition.schema}" CASCADE']
+
+
 class _Unreachable:
     """A server the test fails on reaching."""
 
@@ -241,6 +295,8 @@ _ICU_DEFINITION = {**_DEFINITION_ENTRIES, 'schema': 's', 'name': 'case_accent_in
 
 class _PostgresServer:
     """A PostgreSQL server whose connections are only opened."""
+
+    config = SimpleNamespace(datadir=Path('/pg/data'))
 
     @contextlib.contextmanager
     def connect(self, _database: str | None = None) -> Iterator[None]:

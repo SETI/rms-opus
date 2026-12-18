@@ -1,9 +1,13 @@
 """What the probe does with each captured statement, and what it sends for it on each brand."""
 
+import argparse
+import contextlib
 import hashlib
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -18,7 +22,8 @@ from benchmarks.brand_probe import (
     mysql_session_setup,
     top_level_clauses,
 )
-from benchmarks.brand_probe._catalog import ProbeBlock, select_blocks, setting_name
+from benchmarks.brand_probe import _cli as probe_cli
+from benchmarks.brand_probe._catalog import ProbeBlock, probe_blocks, select_blocks, setting_name
 from benchmarks.brand_probe._cli import cold_start_limit
 from benchmarks.brand_probe._script import (
     MYSQL_DIALECT,
@@ -36,6 +41,7 @@ from tests.benchmarks.conftest import (
     BUILD,
     CAPTURE,
     HINTED,
+    PROFILE,
     PROFILE_JSON,
     SCHEMA,
     probe_script,
@@ -218,6 +224,24 @@ def test_a_mysql_build_inserts_the_captured_select() -> None:
         f'INSERT INTO {scratch} (`search_id`,`sort_order`,`obs_general_id`) '
         + BUILD.split(') ', 1)[1],
     )
+
+
+@pytest.mark.parametrize(
+    ('brand', 'scratch'),
+    [
+        ('postgresql', '"bench_probe_scratch"."search_results"'),
+        ('mysql', '`bench_probe_scratch`.`search_results`'),
+    ],
+)
+def test_a_build_that_names_no_columns_inserts_without_a_list(brand: str, scratch: str) -> None:
+    """An empty list is not valid SQL; the scratch table keeps the source's column order."""
+    text = 'INSERT INTO `search_results` SELECT 7,1,`t`.`id` FROM `t`'
+    capture = [query_capture.Block('build.z', '/api/z.json', [query_capture.Statement(1, text)])]
+    (statement,) = probe_blocks(capture, PROFILE)[0].statements
+    assert statement.translation.target_columns == ()
+    build = probe_script(brand).units(statement)[0]
+    assert build.part is Part.BUILD
+    assert build.timed[0].startswith(f'INSERT INTO {scratch} SELECT 7,1,')
 
 
 @pytest.mark.parametrize('position', [0, 4, 5], ids=['session-state', 'write', 'refused'])
@@ -431,7 +455,17 @@ def capture_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
     def read_verified_copy(directory: Path, database: str) -> VerifiedCopy:
         if directory != copy:
             raise CopyError(f'{directory} holds no verification of database {database}')
-        return VerifiedCopy(directory, SCHEMA, f'{SCHEMA}_reload', database, 'C', profile, digest)
+        return VerifiedCopy(
+            directory,
+            SCHEMA,
+            f'{SCHEMA}_reload',
+            database,
+            'C',
+            profile,
+            digest,
+            {'reload': {'dump': 'd'}, 'postgresql': {'dump': 'd'}},
+            Path('/pg/data'),
+        )
 
     monkeypatch.setattr(brand_copy, 'read_verified_copy', read_verified_copy)
     return capture, copy
@@ -516,3 +550,136 @@ def test_a_block_s_executed_statements_are_its_reads_and_builds() -> None:
     """Only what runs is executed."""
     block: ProbeBlock = BLOCK
     assert [statement.position for statement in block.executed] == [1, 2, 3, 6]
+
+
+def test_a_profile_of_another_schema_is_refused(
+    capture_files: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The probe reads the schema the copy holds, never one a profile names."""
+    profile = tmp_path / 'other.json'
+    profile.write_text(json.dumps({**PROFILE_JSON, 'schema': 'bench_other'}), encoding='utf-8')
+    digest = hashlib.sha256(profile.read_bytes()).hexdigest()
+    copy = VerifiedCopy(
+        capture_files[1],
+        SCHEMA,
+        f'{SCHEMA}_reload',
+        'opus_probe',
+        'C',
+        profile,
+        digest,
+        {},
+        Path('/pg/data'),
+    )
+    monkeypatch.setattr(brand_copy, 'read_verified_copy', lambda _directory, _database: copy)
+    assert main(_show(capture_files, '--brand', 'postgresql')) == 1
+    assert f'profiles schema bench_other, not {SCHEMA}' in capsys.readouterr().err
+
+
+def _live_copy(loads: dict[str, Any], data_directory: str = '/pg/data') -> VerifiedCopy:
+    """Return a verified copy whose verification recorded these loads, on this server."""
+    return VerifiedCopy(
+        Path('/dump'),
+        SCHEMA,
+        f'{SCHEMA}_reload',
+        'opus_probe',
+        'C',
+        Path('/p.json'),
+        'x',
+        loads,
+        Path(data_directory),
+    )
+
+
+def _postgres_target(datadir: str = '/pg/data', running: bool = True) -> PostgresTarget:
+    """Return a PostgreSQL target over a stand-in server serving `datadir`."""
+    server = SimpleNamespace(
+        config=SimpleNamespace(datadir=Path(datadir)),
+        is_running=lambda: running,
+        connect=lambda _database: contextlib.nullcontext(),
+    )
+    return PostgresTarget(server, SimpleNamespace(), 'opus_probe')  # type: ignore[arg-type]
+
+
+def _mysql_target() -> MysqlTarget:
+    """Return a MySQL target over a stand-in server."""
+    server = SimpleNamespace(
+        is_running=lambda: True, connect=lambda: SimpleNamespace(close=lambda: None)
+    )
+    return MysqlTarget(server, SimpleNamespace(), SCHEMA)  # type: ignore[arg-type]
+
+
+_LOAD = {'dump': 'a', 'finished': '2026-12-18T20:00:00+00:00'}
+
+
+@pytest.mark.parametrize(
+    ('live', 'refused'),
+    [
+        (_LOAD, None),
+        ({**_LOAD, 'dump': 'b'}, "recorded dump 'b', not 'a'"),
+        (None, 'no completion'),
+    ],
+    ids=['verified', 'another-dump', 'none'],
+)
+def test_a_postgresql_session_times_only_the_load_verified(
+    monkeypatch: pytest.MonkeyPatch, live: dict[str, Any] | None, refused: str | None
+) -> None:
+    """A copy loaded again from another dump keeps the older verification, but not its record."""
+    read: list[str] = []
+
+    def completion(_connection: Any, schema: str) -> dict[str, Any] | None:
+        read.append(schema)
+        return live
+
+    monkeypatch.setattr(brand_copy, 'read_postgres_completion', completion)
+    args = argparse.Namespace(mysql_copy='reload')
+    copy = _live_copy({'reload': None, 'postgresql': _LOAD})
+    if refused is None:
+        probe_cli._require_live_copy(args, _postgres_target(), copy)
+    else:
+        with pytest.raises(
+            CopyError, match=f'not the load that was verified: postgresql: .*{refused}'
+        ):
+            probe_cli._require_live_copy(args, _postgres_target(), copy)
+    assert read == [SCHEMA]
+
+
+def test_a_postgresql_session_runs_on_the_server_the_copy_was_verified_on() -> None:
+    """A verification on one installation does not vouch for a copy on another."""
+    copy = _live_copy({'postgresql': _LOAD}, data_directory='/pg16/data')
+    with pytest.raises(CopyError, match='verified on the PostgreSQL server of /pg16/data, not'):
+        probe_cli._require_live_copy(
+            argparse.Namespace(mysql_copy='reload'), _postgres_target('/pg19/data'), copy
+        )
+
+
+@pytest.mark.parametrize(('mysql_copy', 'read'), [('reload', [f'{SCHEMA}_reload']), ('source', [])])
+def test_a_mysql_session_checks_the_reload_it_reads(
+    monkeypatch: pytest.MonkeyPatch, mysql_copy: str, read: list[str]
+) -> None:
+    """The source holds no completion record, so only the reload is checked."""
+    schemas: list[str] = []
+
+    def completion(_connection: Any, schema: str) -> dict[str, Any]:
+        schemas.append(schema)
+        return {**_LOAD, 'dump': 'b'}
+
+    monkeypatch.setattr(brand_copy, 'read_mysql_completion', completion)
+    copy = _live_copy({'reload': _LOAD, 'postgresql': _LOAD})
+    target = _mysql_target()
+    if mysql_copy == 'reload':
+        with pytest.raises(CopyError, match="reload: its load recorded dump 'b'"):
+            probe_cli._require_live_copy(argparse.Namespace(mysql_copy=mysql_copy), target, copy)
+    else:
+        probe_cli._require_live_copy(argparse.Namespace(mysql_copy=mysql_copy), target, copy)
+    assert schemas == read
+
+
+def test_a_stopped_server_is_left_to_the_session_to_refuse() -> None:
+    """Nothing is connected to; the session names how to start the server."""
+    copy = _live_copy({}, data_directory='/elsewhere')
+    probe_cli._require_live_copy(
+        argparse.Namespace(mysql_copy='reload'), _postgres_target(running=False), copy
+    )

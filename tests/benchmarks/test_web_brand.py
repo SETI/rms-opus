@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from benchmarks import bench_web, results, web_command, web_postgresql
+from benchmarks import bench_web, pg_server, results, web_command, web_postgresql
 from benchmarks.app_servers import ServerError
 from benchmarks.bench_server import GIB, SERVER_TOML
 from benchmarks.bench_web import WebBench
@@ -496,3 +496,45 @@ def test_a_leftover_save_that_cannot_be_restored_stops_the_command_first(
             1,
         )
     assert calls == ['drop_leftover']
+
+
+@pytest.mark.parametrize('memory_scope', [False, True], ids=['unscoped', 'scoped'])
+def test_a_mysql_run_records_its_web_measurement(
+    monkeypatch: pytest.MonkeyPatch, memory_scope: bool
+) -> None:
+    """The scope's absence is recorded too, so the two kinds never share a file."""
+    monkeypatch.setattr(web_command, 'server_environment', lambda _server: {'brand': 'mysql'})
+    server = SimpleNamespace(
+        memory_scope=memory_scope, held_to_budget=lambda: SimpleNamespace(memory_max=24 * GIB)
+    )
+    bench = SimpleNamespace(postgres=None, schema='bench_s')
+    facts = web_command.served_server_facts(bench, server)  # type: ignore[arg-type]
+    assert facts['web_measurement'] == {
+        'server_scope_memory_max_bytes': 24 * GIB if memory_scope else None,
+        'served_schema': 'bench_s' if memory_scope else None,
+        'copy': None,
+    }
+
+
+def test_a_postgresql_run_records_its_copy_in_its_web_measurement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The copy's load, not only its name, is part of what the runs measured."""
+    copy = {'database': 'opus', 'schema': 'bench_s', 'dump': 'd', 'finished': '20:00'}
+    monkeypatch.setattr(
+        pg_server,
+        'server_environment',
+        lambda _server: {'brand': 'postgresql', 'server_scope_memory_max_bytes': 6 * GIB},
+    )
+    postgres = SimpleNamespace(
+        server=SimpleNamespace(),
+        require_copy=lambda _connection: copy,
+        environment=lambda found: {'copy': dict(found), 'served_schema': 'bench_s'},
+    )
+    bench = SimpleNamespace(postgres=postgres, connection=None, schema='bench_s')
+    facts = web_command.served_server_facts(bench, SimpleNamespace())  # type: ignore[arg-type]
+    assert facts['web_measurement'] == {
+        'server_scope_memory_max_bytes': 6 * GIB,
+        'served_schema': 'bench_s',
+        'copy': copy,
+    }

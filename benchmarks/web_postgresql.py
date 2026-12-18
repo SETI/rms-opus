@@ -12,7 +12,10 @@ here (`PostgresWeb`):
 - **The configuration.** The application connects through the server's socket directory,
   as the account running the harness (the database user of its name, admitted by
   ``peer`` with no password), to the copy's database, with the copy's schema on its
-  search path (`PostgresWeb.database_section`, `PostgresWeb.client_environment`).
+  search path (`PostgresWeb.database_section`, `PostgresWeb.client_environment`). A
+  measured side whose application connects anywhere else under that configuration, or
+  cannot connect at all, is refused before anything is saved or timed
+  (`PostgresWeb.require_served`).
 - **The search tables.** The import refuses PostgreSQL, so the side's own reset option
   cannot empty them. One ``TRUNCATE`` empties ``user_searches`` and ``search_results``
   and leaves each identity where it was, so a new search's id is above every id the
@@ -46,16 +49,22 @@ from benchmarks.bench_server import (
     SCHEMA_ROW_READY_STATE,
     SCHEMA_VERSION_TABLE,
 )
-from benchmarks.brand_copy import APPLICATION_LAYOUT, read_postgres_completion
+from benchmarks.brand_copy import (
+    APPLICATION_LAYOUT,
+    SAVED_MARK,
+    SAVED_SUFFIX,
+    read_postgres_completion,
+)
 from benchmarks.opus_config_file import DatabaseSection
 from benchmarks.pg_dialect import quote_identifier
 from benchmarks.pg_server import PORT, os_user
+from benchmarks.sides import SideError
 
 #: The directory each process of the machine is listed under.
 PROC = Path('/proc')
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from benchmarks.bench_server import MysqlServer
     from benchmarks.memory_scope import ScopeMemory
@@ -74,14 +83,6 @@ SEARCH_TABLES = ('user_searches', 'search_results')
 #: the application writes (its searches, its cart and its sessions) and the version row
 #: the harness restamps. A table the copy lacks is left out.
 SAVED_TABLES = ('user_searches', 'search_results', 'cart', 'django_session', SCHEMA_VERSION_TABLE)
-
-#: What the schema holding the saved rows is named after the copy's.
-SAVED_SUFFIX = '_bench_web_saved'
-
-#: The table that marks a schema as one the harness made to hold saved rows; a schema of
-#: that name without it is never dropped. It holds a row while the saved rows wait to be
-#: put back, and is empty otherwise.
-SAVED_MARK = 'bench_web_saved_mark'
 
 #: The table of the saved schema holding each saved table's identity sequence and its
 #: state, which putting the rows back sets again.
@@ -413,7 +414,9 @@ class PostgresWeb:
 
         The server's lock is held (`benchmarks.pg_server.PostgresServer.held`), so no other
         harness command uses the server meanwhile, and the server is started if it is down
-        and stopped again on exit if so.
+        and stopped again on exit if so. A server already running is checked to be held to
+        the budget the configuration names, as one started here is, before anything is
+        saved or recorded.
 
         Parameters:
             mysql: The owned MySQL server, which must not be running (`require_alone`).
@@ -424,7 +427,8 @@ class PostgresWeb:
         Raises:
             ServerError: If the MySQL server runs, another PostgreSQL server runs
                 (`require_no_other_postmaster`), another command holds the lock, or the
-                server cannot be started.
+                server cannot be started or is not held to its budget
+                (`benchmarks.pg_server.PostgresServer.held_to_budget`).
         """
         require_alone(mysql)
         require_no_other_postmaster(self.server.config.datadir)
@@ -432,6 +436,7 @@ class PostgresWeb:
         try:
             stack.enter_context(self.server.held())
             stack.enter_context(self.server.running())
+            self.server.held_to_budget()
         except BaseException:
             stack.close()
             raise
@@ -485,6 +490,44 @@ class PostgresWeb:
             'dump': record['dump'],
             'finished': record.get('finished'),
         }
+
+    def require_served(self, ask: Callable[[], Mapping[str, Any]]) -> None:
+        """Refuse a measured side whose application would not serve the copy.
+
+        Parameters:
+            ask: Asks the side's application, under the configuration written for it,
+                which server, database and schema it connects to (``side_probe
+                database``); raises `benchmarks.sides.SideError` when it cannot say.
+
+        Raises:
+            ServerError: Saying what it connected to instead, unless it connected to
+                PostgreSQL, to the copy's database, resolving unqualified names in the
+                copy's schema; or naming the failure, when it could not connect, as an
+                application that predates PostgreSQL cannot.
+        """
+        heading = (
+            f"the measured side's application does not serve the copy, schema {self.schema} "
+            f'of PostgreSQL database {self.database}'
+        )
+        try:
+            connected = ask()
+        except SideError as err:
+            raise ServerError(
+                f'{heading}: under the configuration written for it, it could not say '
+                f'which database it connects to: {err}'
+            ) from err
+        vendor = connected.get('vendor')
+        served = (vendor, connected.get('database'), connected.get('schema'))
+        if served == (BRAND, self.database, self.schema):
+            return
+        if vendor == BRAND:
+            schema = connected.get('schema')
+            instead = f'PostgreSQL database {connected.get("database")}, resolving unqualified ' + (
+                'names in no schema' if schema is None else f'names in schema {schema}'
+            )
+        else:
+            instead = f'a {vendor} server, database {connected.get("name")}'
+        raise ServerError(f'{heading}: it connected to {instead} instead')
 
     def environment(self, copy: Mapping[str, Any]) -> dict[str, Any]:
         """Return the result environment's entries of a PostgreSQL web run.

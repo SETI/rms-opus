@@ -66,6 +66,15 @@ if TYPE_CHECKING:
 #: The database the copy is loaded into, unless another is named.
 DEFAULT_DATABASE = 'opus_probe'
 
+#: What the schema a web run saves a copy's rows into is named after the copy's
+#: (`benchmarks.web_postgresql.PostgresWeb.save_rows`).
+SAVED_SUFFIX = '_bench_web_saved'
+
+#: The table that marks a schema as one the harness made to hold saved rows; a schema of
+#: that name without it is never dropped. It holds a row while the saved rows wait to be
+#: put back, and is empty otherwise.
+SAVED_MARK = 'bench_web_saved_mark'
+
 #: The bytes of a row file read and sent at a time.
 COPY_CHUNK = 1 << 20
 
@@ -434,6 +443,15 @@ def load_postgresql(
         exists = found.fetchone() is not None
         if exists and not options.replace:
             raise CopyError(f'schema {schema!r} exists in {database}; pass --replace')
+        saved = pending_saved_rows(connection, schema) if exists else None
+        if saved is not None:
+            raise CopyError(
+                f'schema {saved} of database {database} holds the rows of schema {schema} '
+                'that a web run saved and did not put back: put them back by running '
+                f'`python -m benchmarks.bench_web --brand postgresql --database {database}` on '
+                f'the copy, or, as the copy is to be replaced, discard them with '
+                f'`DROP SCHEMA {quote_identifier(saved)} CASCADE`; then load again'
+            )
         with connection.transaction():
             if exists:
                 connection.execute(f'DROP SCHEMA {quote_identifier(schema)} CASCADE')
@@ -564,6 +582,29 @@ def load_postgresql(
         )
     load.wall_seconds = time.perf_counter() - started
     return load
+
+
+def pending_saved_rows(connection: psycopg.Connection[Any], schema: str) -> str | None:
+    """Return the schema holding a web run's saved rows of a copy, while they wait to be put back.
+
+    Parameters:
+        connection: A connection to the copy's database.
+        schema: The copy's schema.
+
+    Returns:
+        The saved schema (`SAVED_SUFFIX` after the copy's) when its `SAVED_MARK` table
+        holds a row, so that the rows before the run are there alone; otherwise None.
+    """
+    saved = f'{schema}{SAVED_SUFFIX}'
+    marked = connection.execute(
+        'SELECT 1 FROM information_schema.tables WHERE table_schema = %s AND table_name = %s',
+        [saved, SAVED_MARK],
+    ).fetchone()
+    if marked is None:
+        return None
+    mark = f'{quote_identifier(saved)}.{quote_identifier(SAVED_MARK)}'
+    row = connection.execute(f'SELECT COUNT(*) FROM {mark}').fetchone()  # nosec B608 - quoted identifiers
+    return saved if row is not None and int(row[0]) > 0 else None
 
 
 def read_postgres_completion(

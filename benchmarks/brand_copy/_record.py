@@ -215,6 +215,10 @@ class VerifiedCopy:
         profile_path: The text profile the PostgreSQL copy was loaded and verified with.
         profile_sha256: That file's SHA-256 when it was verified, which it still had when
             the copy was read; a run that reads the profile checks its bytes against it.
+        loads: The completion records of the copies verified, by copy (``reload``,
+            ``postgresql``): a run checks the live copy it reads still holds its record.
+        data_directory: The data directory of the PostgreSQL server the copy was
+            verified on, which a run on PostgreSQL must be served by.
     """
 
     directory: Path
@@ -224,6 +228,8 @@ class VerifiedCopy:
     text_collation: str
     profile_path: Path
     profile_sha256: str
+    loads: dict[str, Any]
+    data_directory: Path
 
 
 def read_verified_copy(directory: Path, database: str) -> VerifiedCopy:
@@ -242,8 +248,8 @@ def read_verified_copy(directory: Path, database: str) -> VerifiedCopy:
 
     Raises:
         CopyError: With the command to run, when the directory holds no verification of
-            the database, the verification found a difference, or the dump or the text
-            profile has changed since.
+            the database, the verification found a difference or names no server, or the
+            dump or the text profile has changed since.
     """
     command = f'python -m benchmarks.brand_copy verify --dir {directory} --database {database}'
     path = verification_path(directory, database)
@@ -255,6 +261,11 @@ def read_verified_copy(directory: Path, database: str) -> VerifiedCopy:
             f'the verification of database {database} found {len(record["mismatches"])} '
             f'differences, the first: {record["mismatches"][0]}; reload the copies named, '
             f'then run {command}'
+        )
+    if 'data_directory' not in record:
+        raise CopyError(
+            f'the verification of database {database} names no PostgreSQL server it was '
+            f'made on: run {command}'
         )
     definition = SchemaDefinition.load(directory)
     if record['dump'] != dump_fingerprint(directory, definition):
@@ -276,4 +287,6 @@ def read_verified_copy(directory: Path, database: str) -> VerifiedCopy:
         text_collation=record['text_collation'],
         profile_path=profile,
         profile_sha256=record['profile'],
+        loads=record['loads'],
+        data_directory=Path(record['data_directory']),
     )

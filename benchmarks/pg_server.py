@@ -532,12 +532,13 @@ class PostgresServer:
                 )
             return self.config.socket.exists() and self.is_running()
 
-        wait_for(answering, START_TIMEOUT_S, 'postgres to accept connections')
         try:
+            wait_for(answering, START_TIMEOUT_S, 'postgres to accept connections')
             memory = self.held_to_budget()
         except ServerError:
             # This process started it, whatever cgroup it ended up in, so it is shut down
-            # without the ownership check `stop` makes: no unlimited server is left up.
+            # without the ownership check `stop` makes: no server is left up that never
+            # answered, or that answered outside its budget.
             self._shut_down()
             raise
         return memory
@@ -646,24 +647,44 @@ class PostgresServer:
                 self.stop()
 
     def connect(self, database: str = MAINTENANCE_DATABASE) -> psycopg.Connection[TupleRow]:
-        """Open a connection through the socket, in autocommit mode.
+        """Open a connection to this server through its socket, in autocommit mode.
 
-        Every connection parameter is given, so no ``PG*`` environment variable can send
-        it elsewhere.
+        Every parameter that chooses the server or the session's options is given, empty
+        where it is unused, so no ``PG*`` environment variable or service file fills it
+        in: ``hostaddr`` would otherwise send the connection over TCP. The server is then
+        shown to be this one: its ``data_directory`` must be the configured one.
 
         Parameters:
             database: The database to connect to.
 
         Returns:
             A psycopg connection, as the account running the harness.
+
+        Raises:
+            ServerError: If the server answering is not the one of this data directory;
+                the connection is closed first.
         """
-        return psycopg.connect(
+        connection = psycopg.connect(
             host=str(self.config.socket_dir),
+            hostaddr='',
             port=PORT,
             user=os_user(),
             dbname=database,
+            options='',
             autocommit=True,
         )
+        try:
+            row = connection.execute('SHOW data_directory').fetchone()
+            served = None if row is None else Path(str(row[0]))
+            if served is None or served.resolve() != self.config.datadir.resolve():
+                raise ServerError(
+                    f'the server answering on {self.config.socket_dir} serves {served}, '
+                    f'not {self.config.datadir}'
+                )
+        except BaseException:
+            connection.close()
+            raise
+        return connection
 
 
 #: The server settings every result records.
