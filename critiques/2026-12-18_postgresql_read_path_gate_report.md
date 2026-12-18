@@ -11,8 +11,10 @@ on the way.
 
 The decision this report is for is rfrench's: whether to go on to the import.
 
-Everything described here is on the local branch `pg-port`. Nothing has been pushed,
-no pull request is open, and nothing has been posted to the issue.
+Everything described here was on the local branch `pg-port` when the report was
+written: nothing had been pushed, no pull request was open, and nothing had been posted
+to the issue. "After the gate", at the end, records rfrench's decisions and what was
+done on them.
 
 ## The short answer
 
@@ -376,3 +378,141 @@ for one brand.
   in `compare.md`, and its `slower/` the statements, plans and timings behind "Where
   PostgreSQL is slower".
 - The copies' verification records are in each dump directory's `verified/`.
+
+## After the gate
+
+rfrench read this report on 2026-12-18 and decided:
+
+- go on to the import;
+- apply the two remedies first;
+- the oldest PostgreSQL to support is the one Ubuntu 24.04 installs, and serving from
+  PostgreSQL is supported if it works;
+- review the work with the CodeRabbit command line and an astra review, then open pull
+  requests of at most 100 files each.
+
+The statement timeout was left to the installation: the installation guide now says to
+set one on the application's account, and why. What follows was done the same day. The
+figures in this section are single statements timed on the complete-scale copy while
+another session's jobs ran, each pair taken together; they show the size of a change,
+and are not sessions of the web benchmark.
+
+### PostgreSQL 16
+
+Ubuntu 24.04's package is PostgreSQL 16.16. On that build, at test scale, the
+application layout loads and verifies, and the golden suite gives the same count of
+passes as on 19.0. The application's SQL needed no change. Three other things did: the
+copy tool read a `pg_collation` column that PostgreSQL 17 renamed; one test matched a
+session key with `LIKE`, which PostgreSQL before 18 refuses on a nondeterministic
+collation; and the harness now asks `initdb` for data checksums, its default only from
+18. The application itself never matches a pattern against a column of the ICU
+collation: patterns go to the `"C"` columns. The harness can now run a second
+PostgreSQL installation beside the first, and `compare --brands` tells two versions
+apart.
+
+### The string choices
+
+The remedy described above, stepping through a column's distinct values and testing
+each once, costs one index probe for every distinct value, so on a column with about as
+many values as rows it would be several times slower than reading the rows. The
+statement now steps at most 4,000 times, and when that does not exhaust the column it
+reads the rows as before, in the same statement. Medians of five, in milliseconds,
+before and after:
+
+| Column (distinct values) | Common text | Rare text | Text nothing holds |
+|---|---|---|---|
+| Bundle id (985) | 13 to 3.3 | 100 to 3.3 | 71 to 6.7 |
+| Activity name (2,690) | 23 to 7.0 | 38 to 11 | 168 to 6.7 |
+| Observation name (35,550) | 1.2 to 9.2 | 43 to 56 | 177 to 187 |
+| Note (11,062) | 26 to 35 | 103 to 117 | 72 to 87 |
+| Product id (1.35 million) | 132 to 147 | 53 to 65 | 200 to 210 |
+
+The first two columns are under the cap and gain; the others pay 9 to 15 ms for the
+steps before their rows are read.
+
+Measuring this turned up a defect in the stepping the application already had for a
+prefix and for no text at all. Four string fields have no index on either brand: the
+surface geometry target list, the Cassini sequence id, and the Galileo SSI and Voyager
+ISS image ids. On those each step read the whole table. A "begins with" request took
+0.07 to 1.1 s and a request with no text 0.2 s to more than 10 s, and past the
+half-second limit the application returns no choices. Stepping is now used only where
+the catalog shows an index that leads with `upper()` of the column in the order the
+statement reads, which the application asks once per process. On those four fields
+"begins with" now takes 1.3 to 57 ms and a request with no text 2.4 to 155 ms; the
+choices with no text were checked equal to MySQL's. A second fault was in the first step on a column that may be NULL,
+which read every NULL entry of the index before the first value: 40 ms on the note
+column, where 866,000 of 1.63 million rows are NULL, and 0.04 ms now.
+
+### The planner's statistics after a build
+
+After the transaction that stores a search of 50,000 rows or more has committed, the
+application has PostgreSQL analyze `search_results.search_id`. The range-endpoints
+request over a search just built, before and after that refresh, with the refresh's
+own time:
+
+| Rows in the search | Request before | Request after | Refresh |
+|---|---|---|---|
+| 13,886 | 60 ms | 38 ms | 7 ms |
+| 183,980 | 738 ms | 70 ms | 13 ms |
+| 443,177 | 1,770 ms | 101 ms | 18 ms |
+| 1,377,656 | 4,678 ms | 162 ms | 37 ms |
+
+With 27 million rows already in the table the refresh took 72 to 93 ms. Below about
+25,000 rows the request gains less than the refresh costs there, which is why small
+searches are left alone.
+
+`ANALYZE` waits for another `ANALYZE` or a vacuum of the same table. The refresh waits
+200 ms and then gives up without failing the request, and that limit is deliberately
+under the server's deadlock check of one second: a session that waits that long for an
+autovacuum worker makes the worker cancel itself, and a refresh after every large build
+could then keep the table from ever being vacuumed. When sixteen searches of 1.38
+million rows were built at once, nine refreshes ran and seven gave up, no request
+failed, and afterwards the planner's expectation for every one of the sixteen was
+within about 7% of its true size, because the last refresh to run samples the rows of
+all of them.
+
+PostgreSQL 16 lets only a table's owner, the database's owner or a superuser analyze
+it. Any other account gets a warning and no refresh, so the installation guide asks
+that the application's account own the tables.
+
+### The reviews
+
+The CodeRabbit command line and an astra review each read the work in its two halves,
+the benchmark tooling and the application. What they found that was true and was
+fixed:
+
+- A string-choices request with two "begins with" clauses on one field built the
+  stepping statement's condition as `... AND (first) OR (second)`, so the second
+  alternative let a step return the value before it: 40 choices came back for bundle
+  ids beginning `co` or `vg`, 12 of them distinct, where MySQL gives 17. The
+  conditions and the match are now each in parentheses in every PostgreSQL statement
+  of the choices.
+- A pattern beginning `(?-i)` is matched with case told apart, and the stepping tested
+  it on one spelling of each value. Such a pattern now reads the rows.
+- The memcached key prefix held the schema's name as written, and a PostgreSQL schema
+  may be named with a space, which memcached refuses in a key. A database or schema
+  name longer than the 63 bytes PostgreSQL keeps is now refused by the configuration
+  loader, since the server would cut it short without an error and could reach
+  another schema.
+- A bound of thousands of digits in a pattern answered with a server error instead of
+  being refused.
+- In the harness: a connection could be sent to another server by a libpq environment
+  variable before it dropped or replaced a schema, so every connection now ignores
+  those variables and checks the data directory of the server that answered;
+  `load-postgresql --replace` could destroy the rows an interrupted web run had saved;
+  a probe could time a copy other than the one verified; the copy's checksum rounded a
+  decimal of more than 28 digits; and a file of results could mix runs made under a
+  memory limit with runs made without one.
+
+What they found that was true and was left, under rulings already given: between two
+values that differ only in case, a second sort field does not decide the order, since
+the exact spelling does; and a session id written by hand into `__sessionid` in two
+spellings makes two carts' rows on PostgreSQL, where a later "remove range to the
+recycle bin" over both fails. Django's own session keys are lower-case letters and
+digits, so no browser produces either.
+
+### Still to come
+
+The complete-scale web benchmark has not been run on this code. It will be run again,
+on MySQL, PostgreSQL 19.0 and PostgreSQL 16.16, and reported separately.
+
+The evidence for this section is under `port_evidence/` in `remedies/` and `pg16/`.

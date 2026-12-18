@@ -1069,7 +1069,11 @@ it. The application's configuration names the server's socket directory as its h
 the copy's database, and the account running the harness as its user, which the server
 admits by ``peer`` with no password; its environment carries ``PGPORT`` for the owned
 server and no other ``PG`` variable. Like every configuration the harness writes, the
-file is readable by its owner alone.
+file is readable by its owner alone. Before anything is saved or timed, the side's own
+interpreter is asked which server, database and schema its application connects to
+under that file, and the command refuses, naming what it reached instead, unless it is
+PostgreSQL, the copy's database and the copy's schema; a side whose application cannot
+connect there at all, as one that predates PostgreSQL cannot, is refused with its error.
 
 Each step of a run is MySQL's except these:
 
@@ -1118,9 +1122,12 @@ name without the mark is refused and left as it is. One holding the mark, left b
 command that did not finish (one killed outright, or whose restore failed), is dropped
 by the next command on the copy before its save; when its mark holds a row, its rows
 are put back first, in one transaction, and the command says so, or, if they cannot
-be, the command stops before any run and says how to put them back by hand.
+be, the command stops before any run and says how to put them back by hand. While the
+mark holds a row, ``brand_copy load-postgresql --replace`` refuses to drop the copy.
 
-**The memory each server held.** The PostgreSQL server always runs in its memory scope.
+**The memory each server held.** The PostgreSQL server always runs in its memory scope;
+one already running is refused unless its scope holds it to the budget the command's
+configuration names.
 ``--memory-scope`` makes a MySQL command's terms the same: its server is started in
 its own scope (``bench_server start --memory-scope``), a server already running outside
 that scope is refused, and the command refuses to run while the PostgreSQL server runs.
@@ -1133,7 +1140,11 @@ run's first database restart; it is read again just before and just after each l
 restart, and when the run ends, and ``since`` is ``first_restart``. A run that never
 restarts the server (``--app-cold-only``) reads it when it starts as well, so its peak
 is the scope's since the server started, and ``since`` is ``server_start``. Without
-``--memory-scope`` a MySQL command records none of these.
+``--memory-scope`` a MySQL command records none of these. Every web run records
+``web_measurement``, the scope's ``memory.max``, the schema served and the PostgreSQL
+copy, each null where there is none, and a result file refuses web runs whose
+``web_measurement`` differs from its earlier ones', so runs with and without the scope,
+or on two copies, never share a file; import runs record none and share any.
 
 To time both brands on one schema, at test scale, stop the PostgreSQL server and time
 MySQL in its scope, then stop MySQL and time the copy, giving each brand's sessions
@@ -1530,7 +1541,9 @@ which holds everything one copy needs and nothing that belongs in the repository
 ``load-postgresql``
     With PostgreSQL running, loads the dump into a schema of the source's name in the
     database ``--database`` names (``opus_probe`` unless given); ``--replace`` drops
-    that schema first. ``--text-collation NAME`` gives every text column, and so every
+    that schema first, and refuses while a web run's saved rows of the copy wait to be
+    put back. A ``--profile`` of another schema than the dump's is refused, here and by
+    ``verify``. ``--text-collation NAME`` gives every text column, and so every
     index on text, that collation instead of ``C``, to measure what linguistic
     comparison costs; a name the server's ``pg_collation`` lacks is refused before
     anything changes. With ``--icu-locale LOCALE`` the load creates collation ``NAME``
@@ -1688,7 +1701,12 @@ its database's), and ``verify`` deletes its own before it starts. A probe sessio
 a copy through ``read_verified_copy`` in ``benchmarks/brand_copy``, which connects to
 no server and refuses, with
 the command to run, a database never verified, one whose verification found a
-difference, and one whose dump or text profile has changed since.
+difference or names no server, and one whose dump or text profile has changed since.
+The record names the data directory of the PostgreSQL server the copy was verified on
+and the completion records of the copies it read; before it times anything, the session
+refuses a PostgreSQL server other than that one, and a copy it reads (the PostgreSQL
+copy, or the MySQL reload) whose completion record is not the one verified, as when it
+has been loaded again from another dump since.
 
 The translator
 ~~~~~~~~~~~~~~
@@ -1743,7 +1761,8 @@ whole capture on one server and appends one run of kind ``brand_probe`` to the l
 result file, whose name carries the brand. ``--copy`` names the copy's dump directory.
 It refuses a copy whose three-way verification of ``--database`` (``opus_probe`` unless
 given) is not clean, with the command to run, and reads the text profile that
-verification used, refusing it if its bytes have changed since. On MySQL it runs against the copy's reload, which went through
+verification used, refusing it if its bytes have changed since or it profiles another
+schema than the copy's. On MySQL it runs against the copy's reload, which went through
 the same bulk load as the PostgreSQL copy; ``--mysql-copy source`` runs it against the
 schema the import built instead, as a control. On PostgreSQL it runs against the schema
 of the source's name in ``--database``. The result records which MySQL schema was timed,

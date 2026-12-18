@@ -32,12 +32,14 @@ host = "<HOST_NAME>"
 
 # The database to connect to. MySQL ignores this and connects to `schema`
 # instead; PostgreSQL connects to this database, so with brand = "PostgreSQL" it is
-# required and must not be empty. Optional for MySQL; the default is "".
+# required, must not be empty and must be at most 63 bytes of UTF-8. Optional for
+# MySQL; the default is "".
 database = ""
 
 # The namespace the OPUS tables live in: the database name under MySQL, the
 # schema name under PostgreSQL, which the web application's connection puts on its
-# search_path. With brand = "PostgreSQL" it must not be empty.
+# search_path. With brand = "PostgreSQL" it must not be empty and must be at most 63
+# bytes of UTF-8.
 schema = "<SCHEMA_NAME>"
 
 # The database user and password. This user needs most privileges, including

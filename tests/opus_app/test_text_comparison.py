@@ -336,6 +336,7 @@ def _distinct(
     declared_text: bool = False,
     nullable: bool = True,
     upper_indexed: bool = True,
+    match_ignores_case: bool = True,
 ) -> tuple[str, list[Any]]:
     return sql_text.distinct_values(
         'bundle_id',
@@ -350,6 +351,7 @@ def _distinct(
         declared_text=declared_text,
         nullable=nullable,
         upper_indexed=upper_indexed,
+        match_ignores_case=match_ignores_case,
     )
 
 
@@ -395,7 +397,8 @@ def test__postgresql_distinct_values_over_a_join_is_distinct_on() -> None:
     assert sql == (
         'SELECT DISTINCT ON (upper("obs_pds"."bundle_id")) "obs_pds"."bundle_id" FROM "obs_pds"'
         + _JOIN_SQL
-        + ' WHERE "obs_pds"."target_name" = %s AND upper("obs_pds"."bundle_id") LIKE upper(%s COLLATE "C")'
+        + ' WHERE ("obs_pds"."target_name" = %s)'
+        ' AND (upper("obs_pds"."bundle_id") LIKE upper(%s COLLATE "C"))'
         ' ORDER BY upper("obs_pds"."bundle_id") NULLS FIRST,"obs_pds"."bundle_id" NULLS FIRST'
         ' LIMIT 11'
     )
@@ -415,7 +418,7 @@ def test__postgresql_distinct_values_of_a_contains_over_a_join_reads_the_matchin
     assert _distinct(True, [], match, prefix=False) == (
         'SELECT DISTINCT ON (upper("obs_pds"."bundle_id")) "obs_pds"."bundle_id" FROM "obs_pds"'
         + _JOIN_SQL
-        + ' WHERE upper("obs_pds"."bundle_id") LIKE upper(%s COLLATE "C")'
+        + ' WHERE (upper("obs_pds"."bundle_id") LIKE upper(%s COLLATE "C"))'
         ' ORDER BY upper("obs_pds"."bundle_id") NULLS FIRST,"obs_pds"."bundle_id" NULLS FIRST'
         ' LIMIT 11',
         [7, '%co%'],
@@ -441,8 +444,8 @@ def test__postgresql_distinct_values_of_a_contains_steps_then_reads(
     match = sql_text.text_like(_bundle(), '%co%')
     conditions = [_target()] if targeted else []
     sql, params = _distinct(False, conditions, match, prefix=False, nullable=nullable)
-    inner = ' AND "obs_pds"."target_name" = %s' if targeted else ''
-    where = '"obs_pds"."target_name" = %s AND ' if targeted else ''
+    inner = ' AND ("obs_pds"."target_name" = %s)' if targeted else ''
+    where = '("obs_pds"."target_name" = %s) AND ' if targeted else ''
     nulls = ' NULLS FIRST' if nullable else ''
     assert sql == (
         'WITH RECURSIVE "distinct_values"("value","step") AS ('
@@ -476,6 +479,91 @@ def test__postgresql_distinct_values_of_a_contains_keeps_clauses_joined_by_or_to
     assert params == ['%co%', '%vg%', '%co%', '%vg%']
 
 
+def _two_prefixes() -> sql_builder.Expr:
+    """Return two prefixes of bundle_id joined by OR, as `get_string_query` joins clauses."""
+    return sql_builder.combine_exprs(
+        [sql_text.text_like(_bundle(), 'co%'), sql_text.text_like(_bundle(), 'vg%')], 'OR'
+    )
+
+
+def test__mysql_distinct_values_of_clauses_joined_by_or() -> None:
+    """MySQL's statement takes a match of clauses joined by OR as it is given."""
+    assert _distinct(False, [], _two_prefixes(), prefix=True) == (
+        'SELECT /*+ MAX_EXECUTION_TIME(500) */ DISTINCT `obs_pds`.`bundle_id` FROM `obs_pds`'
+        ' WHERE (`obs_pds`.`bundle_id` LIKE %s) OR (`obs_pds`.`bundle_id` LIKE %s)'
+        ' ORDER BY `obs_pds`.`bundle_id` LIMIT 11',
+        ['co%', 'vg%'],
+    )
+
+
+@pytest.mark.usefixtures('postgresql')
+@pytest.mark.parametrize('nullable', [True, False])
+def test__postgresql_distinct_values_of_two_prefixes_keeps_each_step_past_the_last(
+    nullable: bool,
+) -> None:
+    """Each step's bound and the conditions meet the prefixes, joined by OR, as one term, so
+    no step can go back to a value it has passed."""
+    sql, params = _distinct(False, [_target()], _two_prefixes(), prefix=True, nullable=nullable)
+    inner = f' AND ("obs_pds"."target_name" = %s) AND (({_LIKE}) OR ({_LIKE}))'
+    nulls = ' NULLS FIRST' if nullable else ''
+    assert sql == _STEP.format(inner=inner, nulls=nulls, found=_FOUND) + ' LIMIT 11'
+    assert params == [3, 'co%', 'vg%', 3, 'co%', 'vg%']
+
+
+@pytest.mark.usefixtures('postgresql')
+@pytest.mark.parametrize(
+    ('joined', 'text', 'upper_indexed'),
+    [(True, True, True), (False, True, False), (False, False, True)],
+    ids=['over a join', 'without an upper index', 'not text'],
+)
+def test__postgresql_distinct_values_reading_the_rows_keeps_clauses_joined_by_or_together(
+    joined: bool, text: bool, upper_indexed: bool
+) -> None:
+    """Where the rows are read, the conditions and a match of clauses joined by OR are each
+    one term."""
+    sql, params = _distinct(
+        joined, [_target()], _two_prefixes(), prefix=True, text=text, upper_indexed=upper_indexed
+    )
+    assert f' WHERE ("obs_pds"."target_name" = %s) AND (({_LIKE}) OR ({_LIKE})) ORDER BY' in sql
+    assert params == [*([7] if joined else []), 3, 'co%', 'vg%']
+
+
+@pytest.mark.usefixtures('postgresql')
+def test__postgresql_distinct_values_of_a_match_that_tells_case_apart_reads_the_rows() -> None:
+    """A match that may tell apart spellings upper() finds equal is tested on every row, then
+    one spelling of each value is kept, rather than tested on the one spelling the stepping
+    keeps."""
+    match = sql_text.regex_match(_bundle(), '(?c)^co')
+    assert _distinct(False, [_target()], match, prefix=False, match_ignores_case=False) == (
+        f'{_DISTINCT_ON} WHERE ("obs_pds"."target_name" = %s)'
+        ' AND ("obs_pds"."bundle_id" ~* %s)'
+        ' ORDER BY upper("obs_pds"."bundle_id") NULLS FIRST,"obs_pds"."bundle_id" NULLS FIRST'
+        ' LIMIT 11',
+        [3, '(?c)^co'],
+    )
+
+
+@pytest.mark.usefixtures('postgresql')
+def test__postgresql_distinct_values_without_a_match_steps_whatever_is_said_of_case() -> None:
+    """With no match there is nothing to tell spellings apart, and the stepping lists the
+    values."""
+    assert _distinct(False, [], None, prefix=False, nullable=False, match_ignores_case=False) == (
+        _STEP.format(inner='', nulls='', found=_FOUND) + ' LIMIT 11',
+        [],
+    )
+
+
+@pytest.mark.parametrize('match_ignores_case', [True, False])
+def test__mysql_distinct_values_whatever_is_said_of_case(match_ignores_case: bool) -> None:
+    """MySQL's statement does not depend on whether the match tells case apart."""
+    match = sql_text.regex_match(_bundle(), '(?-i)^co')
+    assert _distinct(False, [], match, prefix=False, match_ignores_case=match_ignores_case) == (
+        'SELECT /*+ MAX_EXECUTION_TIME(500) */ DISTINCT `obs_pds`.`bundle_id` FROM `obs_pds`'
+        ' WHERE `obs_pds`.`bundle_id` RLIKE %s ORDER BY `obs_pds`.`bundle_id` LIMIT 11',
+        ['(?-i)^co'],
+    )
+
+
 @pytest.mark.usefixtures('postgresql')
 def test__postgresql_distinct_values_step_cap_is_the_modules(
     monkeypatch: pytest.MonkeyPatch,
@@ -494,7 +582,7 @@ def test__postgresql_distinct_values_of_another_column_is_distinct(nullable: boo
     """A column that is not text sorts as itself, NULL first where it may hold one."""
     nulls = ' NULLS FIRST' if nullable else ''
     assert _distinct(False, [_target()], None, prefix=False, text=False, nullable=nullable) == (
-        'SELECT DISTINCT "obs_pds"."bundle_id" FROM "obs_pds" WHERE "obs_pds"."target_name" = %s'
+        'SELECT DISTINCT "obs_pds"."bundle_id" FROM "obs_pds" WHERE ("obs_pds"."target_name" = %s)'
         f' ORDER BY "obs_pds"."bundle_id"{nulls} LIMIT 11',
         [3],
     )
@@ -520,7 +608,7 @@ def test__postgresql_distinct_values_of_a_prefix_steps_through_its_range(nullabl
     puts NULL where the index does, so the index gives it."""
     match = sql_text.text_like(_bundle(), 'co%')
     sql, params = _distinct(False, [_target()], match, prefix=True, nullable=nullable)
-    inner = ' AND "obs_pds"."target_name" = %s AND upper("obs_pds"."bundle_id") LIKE upper(%s COLLATE "C")'
+    inner = f' AND ("obs_pds"."target_name" = %s) AND ({_LIKE})'
     nulls = ' NULLS FIRST' if nullable else ''
     assert sql == _STEP.format(inner=inner, nulls=nulls, found=_FOUND) + ' LIMIT 11'
     assert params == [3, 'co%', 3, 'co%']
@@ -529,7 +617,7 @@ def test__postgresql_distinct_values_of_a_prefix_steps_through_its_range(nullabl
 @pytest.mark.usefixtures('postgresql')
 @pytest.mark.parametrize(
     ('targeted', 'inner', 'params'),
-    [(False, '', []), (True, ' AND "obs_pds"."target_name" = %s', [3, 3, 3])],
+    [(False, '', []), (True, ' AND ("obs_pds"."target_name" = %s)', [3, 3, 3])],
 )
 def test__postgresql_distinct_values_of_every_value_begins_with_null(
     targeted: bool, inner: str, params: list[Any]
@@ -566,9 +654,9 @@ _DISTINCT_ON = (
     [
         ('none', True, '', [3]),
         ('none', False, '', [3]),
-        ('prefix', True, f' AND {_LIKE}', [3, 'co%']),
-        ('contains', True, f' AND {_LIKE}', [3, '%co%']),
-        ('contains', False, f' AND {_LIKE}', [3, '%co%']),
+        ('prefix', True, f' AND ({_LIKE})', [3, 'co%']),
+        ('contains', True, f' AND ({_LIKE})', [3, '%co%']),
+        ('contains', False, f' AND ({_LIKE})', [3, '%co%']),
     ],
 )
 def test__postgresql_distinct_values_without_an_upper_index_reads_the_rows(
@@ -585,7 +673,7 @@ def test__postgresql_distinct_values_without_an_upper_index_reads_the_rows(
     assert _distinct(
         False, [_target()], match, prefix=kind == 'prefix', nullable=nullable, upper_indexed=False
     ) == (
-        f'{_DISTINCT_ON} WHERE "obs_pds"."target_name" = %s{where}'
+        f'{_DISTINCT_ON} WHERE ("obs_pds"."target_name" = %s){where}'
         f' ORDER BY upper("obs_pds"."bundle_id"){nulls},"obs_pds"."bundle_id"{nulls} LIMIT 11',
         params,
     )

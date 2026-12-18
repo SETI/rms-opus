@@ -128,6 +128,17 @@ def _transaction_setting(cursor: Any, name: str, value: int) -> Iterator[None]:
                 own.execute(f"SELECT set_config('{name}', %s, true)", [previous])
 
 
+def _term(fragment: Fragment | None) -> Fragment | None:
+    """Return the fragment in parentheses, with its parameters, or None for None.
+
+    A condition may be clauses joined by OR, which in parentheses is one term of the
+    ``AND`` that joins it to another.
+    """
+    if fragment is None:
+        return None
+    return f'({fragment[0]})', fragment[1]
+
+
 class _PostgreSQLLockWaitLimit(LockWaitLimit):
     """A ``lock_timeout`` set for one transaction, which needs nothing restored after it."""
 
@@ -501,13 +512,17 @@ class PostgreSQLDialect(SQLDialect):
         declared_text: bool,
         nullable: bool,
         upper_indexed: bool = False,
+        match_ignores_case: bool = False,
     ) -> Fragment:
         """Return the distinct values, sorted, reading as few rows as it can.
 
         Each ``ORDER BY`` term puts NULL first where the column is nullable and leaves the
         default where it is not, as the column's indexes are declared, so an index can
         give the order. A text column's values come in the order of `text_sort_keys`,
-        which is MySQL's for an ASCII column; another column's in its type's order.
+        which is MySQL's for an ASCII column; another column's in its type's order. The
+        conditions and the match are each in parentheses, ``(<conditions>)`` and
+        ``(<match>)``, wherever they meet another term, since either may be clauses joined
+        by OR.
 
         A column that is not text: ``SELECT DISTINCT <column> ... ORDER BY <column> LIMIT
         <limit>``; for one whose model field is text, a mult field's column PostgreSQL
@@ -515,10 +530,11 @@ class PostgreSQLDialect(SQLDialect):
         with `text_form` as ``<text>``, so that the values are strings sorted as MySQL
         sorts their digits.
 
-        A text column over a joined source, or over a table where ``upper_indexed`` is
-        false: ``SELECT DISTINCT ON (upper(<column>)) <column> ... ORDER BY
-        upper(<column>), <column> LIMIT <limit>``, which reads every row the conditions
-        and the match leave, as MySQL's statement does. It keeps the least spelling, in
+        A text column over a joined source, over a table where ``upper_indexed`` is false,
+        or with a match where ``match_ignores_case`` is false: ``SELECT DISTINCT ON
+        (upper(<column>)) <column> ... ORDER BY upper(<column>), <column> LIMIT
+        <limit>``, which reads every row the conditions and the match leave, as MySQL's
+        statement does. It keeps the least spelling, in
         byte order, of the values ``upper()`` finds equal. With no match and a nullable
         column, NULL comes first when a row holds it, as from the stepping below.
 
@@ -534,7 +550,7 @@ class PostgreSQLDialect(SQLDialect):
         ``(SELECT <alias>.<column> FROM (SELECT "value" AS <column>,"step" FROM
         "distinct_values" WHERE "value" IS NOT NULL) AS <alias> WHERE (<match>) AND NOT
         <cut off> ORDER BY <alias>."step" LIMIT <limit>)``. When the cap cut it off, the
-        ``SELECT DISTINCT ON`` above, its WHERE clause ``<conditions> AND (<match>) AND
+        ``SELECT DISTINCT ON`` above, its WHERE clause ``(<conditions>) AND (<match>) AND
         <cut off>``. ``<cut off>`` is ``EXISTS (SELECT FROM "distinct_values" WHERE
         "distinct_values"."step" = <cap> AND "distinct_values"."value" IS NOT NULL)``: the
         last step the cap allows found a value. It names no column of the branch's own
@@ -545,7 +561,9 @@ class PostgreSQLDialect(SQLDialect):
         and one with more pays for the cap's probes before its rows are read. A match
         never meets NULL, and the stepping passes over it. The stepped values keep the
         spelling of the row the index gives first, as with a prefix, which for values
-        ``upper()`` finds equal may differ from the one ``SELECT DISTINCT ON`` keeps.
+        ``upper()`` finds equal may differ from the one ``SELECT DISTINCT ON`` keeps. The
+        match is tested on that one spelling, which is why a match that may tell
+        spellings apart reads the rows instead.
 
         A text column over one table, with no match or a prefix: a recursive statement
         that steps through the ``upper(<column>)`` index from one distinct value to the
@@ -553,9 +571,10 @@ class PostgreSQLDialect(SQLDialect):
         value it returns however many rows hold them:
 
         ``WITH RECURSIVE "distinct_values"("value") AS ((SELECT <column> FROM <source>
-        WHERE upper(<column>) IS NOT NULL AND <conditions> AND <prefix> ORDER BY
-        upper(<column>) LIMIT 1) UNION ALL SELECT (SELECT <column> FROM <source> WHERE upper(<column>) >
-        upper("distinct_values"."value") AND <conditions> AND <prefix> ORDER BY
+        WHERE upper(<column>) IS NOT NULL AND (<conditions>) AND (<prefix>) ORDER BY
+        upper(<column>) LIMIT 1) UNION ALL SELECT (SELECT <column> FROM <source> WHERE
+        upper(<column>) > upper("distinct_values"."value") AND (<conditions>) AND
+        (<prefix>) ORDER BY
         upper(<column>) LIMIT 1) FROM "distinct_values" WHERE "distinct_values"."value" IS
         NOT NULL) SELECT <alias>.<column> FROM (SELECT "value" AS <column> FROM
         "distinct_values" WHERE "value" IS NOT NULL) AS <alias> LIMIT <limit>``.
@@ -575,7 +594,13 @@ class PostgreSQLDialect(SQLDialect):
         column_sql = f'{self.quote_identifier(alias)}.{self.quote_identifier(name)}'
         source_sql, source_params = source
         nulls = ' NULLS FIRST' if nullable else ''
-        if not text or joined or not upper_indexed:
+        conditions, match = _term(conditions), _term(match)
+        if (
+            not text
+            or joined
+            or not upper_indexed
+            or (match is not None and not match_ignores_case)
+        ):
             return self._distinct_rows(
                 column_sql,
                 source,
@@ -708,8 +733,7 @@ class PostgreSQLDialect(SQLDialect):
             f'EXISTS (SELECT FROM {values}'  # nosec B608
             f' WHERE {values}."step" = {cap} AND {values}."value" IS NOT NULL)'
         )
-        # The match may be clauses joined by OR, so it is one term in parentheses.
-        match_sql, match_params = f'({match[0]})', match[1]
+        match_sql, match_params = match
         quoted = self.quote_identifier(name)
         # Every interpolation is a quoted identifier, a clause rendered from them or the cap,
         # and the clauses' values are %s placeholders.

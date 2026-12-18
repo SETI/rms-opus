@@ -1148,6 +1148,8 @@ class ApiSearchTests(ApiTestHelper, TestCase):
 
     def test__api_stringsearchchoices_bundleid_contains_every_observation_both_ways(self) -> None:
         "[test_search_api.py] /api/stringsearchchoices: bundleid s_ contains, stepped or read"
+        if go_live_target():  # pragma: no cover - remote server
+            self.skipTest("the settings and the step cap are this process's own")
         # Every observation answers. PostgreSQL steps through the column's distinct values
         # when there are fewer than its cap, and reads the matching rows when there are
         # more; a cap of 2 makes it read them. MySQL has no cap. The choices are the same.
@@ -1185,6 +1187,8 @@ class ApiSearchTests(ApiTestHelper, TestCase):
         self,
     ) -> None:
         "[test_search_api.py] /api/stringsearchchoices: CASSINIsequenceid, a column no index leads"
+        if go_live_target():  # pragma: no cover - remote server
+            self.skipTest("the settings and the statements are this process's own")
         # Every observation answers. No index leads with the column, so its rows are read
         # whatever the match; the choices are the same on every brand.
         settings.STRINGCHOICE_FULL_SEARCH_COUNT_THRESHOLD = 1
@@ -1210,6 +1214,72 @@ class ApiSearchTests(ApiTestHelper, TestCase):
             with CaptureQueriesContext(connection) as queries:
                 self._run_json_equal(url, expected)
             assert not any('WITH RECURSIVE' in q['sql'] for q in queries.captured_queries)
+
+    def test__api_stringsearchchoices_bundleid_two_prefixes(self) -> None:
+        "[test_search_api.py] /api/stringsearchchoices: bundleid begins co or begins vg"
+        if go_live_target():  # pragma: no cover - remote server
+            self.skipTest("the settings are this process's own")
+        # Every observation answers. Each value is listed once whichever prefix it has.
+        settings.STRINGCHOICE_FULL_SEARCH_COUNT_THRESHOLD = 1
+        url = (
+            '/__api/stringsearchchoices/bundleid.json?bundleid_01=co&qtype-bundleid_01=begins'
+            '&bundleid_02=vg&qtype-bundleid_02=begins&limit=40&reqno=123'
+        )
+        expected = {
+            'choices': [
+                '<b>CO</b>CIRS_0406',
+                '<b>CO</b>CIRS_1003',
+                '<b>CO</b>CIRS_5408',
+                '<b>CO</b>ISS_2002',
+                '<b>CO</b>ISS_2008',
+                '<b>CO</b>ISS_2111',
+                '<b>CO</b>RSS_8001',
+                '<b>CO</b>UVIS_0002',
+                '<b>CO</b>UVIS_8001',
+                '<b>CO</b>VIMS_0006',
+                '<b>CO</b>VIMS_8001',
+                'VGISS_6210',
+                'VGISS_8201',
+                'VG_2801',
+                'VG_2802',
+                'VG_2803',
+                'VG_2810',
+            ],
+            'full_search': True,
+            'truncated_results': False,
+            'reqno': 123,
+        }
+        self._run_json_equal(url, expected)
+
+    def test__api_stringsearchchoices_bundleid_regex_that_tells_case_apart(self) -> None:
+        "[test_search_api.py] /api/stringsearchchoices: bundleid (?-i)^CO regex reads the rows"
+        if go_live_target():  # pragma: no cover - remote server
+            self.skipTest("the settings and the statements are this process's own")
+        # Every observation answers. A pattern that tells case apart is tested on every row,
+        # never on one spelling of each value.
+        settings.STRINGCHOICE_FULL_SEARCH_COUNT_THRESHOLD = 1
+        url = '/__api/stringsearchchoices/bundleid.json?bundleid=(?-i)^CO&qtype-bundleid=regex&reqno=123'
+        bundles = ['CIRS_0406', 'CIRS_1003', 'CIRS_5408', 'ISS_2002', 'ISS_2008', 'ISS_2111']
+        bundles += ['RSS_8001', 'UVIS_0002', 'UVIS_8001', 'VIMS_0006', 'VIMS_8001']
+        expected = {
+            'choices': [f'<b>CO</b>{bundle}' for bundle in bundles],
+            'full_search': True,
+            'truncated_results': False,
+            'reqno': 123,
+        }
+        with CaptureQueriesContext(connection) as queries:
+            self._run_json_equal(url, expected)
+        assert not any('WITH RECURSIVE' in q['sql'] for q in queries.captured_queries)
+
+    def test__api_stringsearchchoices_regex_bound_of_too_many_digits(self) -> None:
+        "[test_search_api.py] /api/stringsearchchoices: datasetid regex with a 5000-digit bound"
+        bound = '1' * 5000
+        url = (
+            '/opus/__api/stringsearchchoices/datasetid.json?bundleid=COISS_2002'
+            f'&datasetid=A{{{bound}}}&qtype-datasetid=regex&reqno=123'
+        )
+        expected = {'choices': [], 'full_search': True, 'truncated_results': False, 'reqno': 123}
+        self._run_json_equal(url, expected)
 
     def test__api_stringsearchchoices_bundleid_002_coiss_timeout(self) -> None:
         "[test_search_api.py] /api/stringsearchchoices: bundleid 002 instrumentid COISS timeout"

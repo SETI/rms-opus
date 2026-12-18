@@ -66,6 +66,11 @@ OPUS_CONFIG_ENV_VAR = 'OPUS_CONFIG'
 #: import pipeline writes MySQL alone and refuses PostgreSQL.
 DATABASE_BRANDS = ('MySQL', 'PostgreSQL')
 
+#: The longest name, in bytes of UTF-8, PostgreSQL keeps of an identifier. It cuts a
+#: longer database or schema name to this length without an error, and so would reach
+#: another database or schema than the one named.
+_POSTGRESQL_MAX_NAME_BYTES = 63
+
 #: Logging levels the ``[django]`` level keys accept, as `logging` spells them.
 #: `logging`'s deprecated ``WARN`` alias is deliberately absent: `log_api_calls`
 #: names a method that `getattr` resolves on a logger, and ``Logger.warn`` raises a
@@ -746,8 +751,9 @@ def _read_database(source: Path, values: dict[str, Any]) -> DatabaseConfig:
 
     Raises:
         ConfigError: If any key is missing, of the wrong type, or unknown, or if the brand
-            is PostgreSQL and the database or the schema is empty, or the schema is
-            ``$user``: PostgreSQL connects to the database and names the schema on the
+            is PostgreSQL and the database or the schema is empty or longer than
+            `_POSTGRESQL_MAX_NAME_BYTES` bytes of UTF-8, or the schema is ``$user``:
+            PostgreSQL connects to the database and names the schema on the
             connection's search path, which reads ``$user`` as the role's name.
     """
     table = _TableReader(source, 'database', values)
@@ -764,6 +770,11 @@ def _read_database(source: Path, values: dict[str, Any]) -> DatabaseConfig:
         for key, value in (('database', config.database), ('schema', config.schema)):
             if value == '':
                 table._fail(f'{key!r} must not be empty when the brand is PostgreSQL')
+            if len(value.encode('utf-8')) > _POSTGRESQL_MAX_NAME_BYTES:
+                table._fail(
+                    f'{key!r} must be at most {_POSTGRESQL_MAX_NAME_BYTES} bytes of UTF-8 when'
+                    ' the brand is PostgreSQL, which cuts a longer name short'
+                )
         if config.schema == '$user':
             table._fail(
                 "'schema' must not be '$user': PostgreSQL's search path reads it as the role"

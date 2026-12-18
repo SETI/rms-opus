@@ -68,7 +68,7 @@ from opus_app.apps.tools.db_utils import (
     is_text_search_column,
     resolve_category,
 )
-from opus_app.apps.tools.icu_regex import UnsupportedPatternError
+from opus_app.apps.tools.icu_regex import UnsupportedPatternError, may_tell_case_apart
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -243,6 +243,12 @@ def api_string_search_choices(request: HttpRequest, slug: str, *, api_code: int)
         return json_response(result)
 
     partial_query = selections[param_qualified_name][0]
+    # A regular expression may tell apart spellings of a value that the brand's text
+    # comparison finds equal, which a brand testing the match on one spelling must know.
+    match_ignores_case = not any(
+        qtype == 'regex' and may_tell_case_apart(value)
+        for qtype, value in zip(query_qtype_list, selections[param_qualified_name], strict=False)
+    )
     del selections[param_qualified_name]
 
     search = get_search_results(selections, extras, api_code=api_code)
@@ -336,6 +342,7 @@ def api_string_search_choices(request: HttpRequest, slug: str, *, api_code: int)
             declared_text=declared_text,
             nullable=nullable,
             upper_indexed=upper_indexed,
+            match_ignores_case=match_ignores_case,
         )
 
         try:
@@ -370,6 +377,7 @@ def api_string_search_choices(request: HttpRequest, slug: str, *, api_code: int)
             declared_text=declared_text,
             nullable=nullable,
             upper_indexed=upper_indexed,
+            match_ignores_case=match_ignores_case,
         )
 
         try:

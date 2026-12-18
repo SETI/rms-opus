@@ -309,11 +309,15 @@ else:
 
 # What the cached values are of. On MySQL the schema is the database, which names the
 # data. On PostgreSQL two databases of one server may each hold a schema of the same
-# name, so the database is named too, percent-encoded so that a ':' in its name cannot
-# make two installations' prefixes the same.
+# name, so the database is named too. Both PostgreSQL names are percent-encoded: a ':'
+# in the database's name could otherwise make two installations' prefixes the same, and
+# a quoted identifier may hold white space or a control character, which memcached
+# refuses in a key.
 _cache_key_data = {
     'MySQL': DB_SCHEMA_NAME,
-    'PostgreSQL': quote(_config.database.database, safe='') + ':' + DB_SCHEMA_NAME,
+    'PostgreSQL': (
+        quote(_config.database.database, safe='') + ':' + quote(DB_SCHEMA_NAME, safe='')
+    ),
 }
 CACHE_KEY_PREFIX = 'opus:' + _cache_key_data[_config.database.brand]
 

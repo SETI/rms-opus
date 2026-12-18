@@ -191,7 +191,7 @@ def test__postgresql_choices_of_a_mult_id_column_are_numbers() -> None:
     column = '"obs_general"."planet_id"'
     assert _choices('obs_general.planet_id', match) == (
         f'SELECT DISTINCT {column} FROM "obs_general"'
-        f' WHERE upper(CAST({column} AS text) COLLATE "C") LIKE upper(%s COLLATE "C")'
+        f' WHERE (upper(CAST({column} AS text) COLLATE "C") LIKE upper(%s COLLATE "C"))'
         f' ORDER BY {column} LIMIT 11',
         ['%12%'],
     )
@@ -205,7 +205,7 @@ def test__postgresql_choices_of_a_mult_text_column_are_strings() -> None:
     text = 'CAST("obs_mission_cassini"."rev_no" AS text) COLLATE "C"'
     assert _choices('obs_mission_cassini.rev_no', match) == (
         f'SELECT DISTINCT {text} FROM "obs_mission_cassini"'
-        f' WHERE upper({text}) LIKE upper(%s COLLATE "C")'
+        f' WHERE (upper({text}) LIKE upper(%s COLLATE "C"))'
         f' ORDER BY {text} NULLS FIRST LIMIT 11',
         ['%12%'],
     )

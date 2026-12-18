@@ -318,6 +318,47 @@ def test_load_config_refuses_postgresql_without_a_database_or_schema(
         load_config(write_config(text))
 
 
+def _postgresql_naming(key: str, name: str) -> str:
+    """Return a PostgreSQL configuration whose database or schema is the name."""
+    return adding(
+        'database',
+        'brand',
+        '"PostgreSQL"',
+        text=replacing(key, f'"{name}"', text=_POSTGRESQL_READY),
+    )
+
+
+@pytest.mark.parametrize('key', ['database', 'schema'])
+@pytest.mark.parametrize('name', ['a' * 63, 'é' * 31 + 'a'], ids=['63-ascii', '63-bytes-utf8'])
+def test_load_config_accepts_postgresql_names_the_server_keeps(
+    write_config: Callable[[str], Path], key: str, name: str
+) -> None:
+    """A name of 63 bytes of UTF-8 is the longest PostgreSQL keeps whole."""
+    database = load_config(write_config(_postgresql_naming(key, name))).database
+    assert (database.database if key == 'database' else database.schema) == name
+
+
+@pytest.mark.parametrize('key', ['database', 'schema'])
+@pytest.mark.parametrize('name', ['a' * 63 + 'b', 'é' * 32], ids=['64-ascii', '64-bytes-utf8'])
+def test_load_config_refuses_postgresql_names_longer_than_the_server_keeps(
+    write_config: Callable[[str], Path], key: str, name: str
+) -> None:
+    """PostgreSQL cuts a name past 63 bytes of UTF-8 short, so such a name is refused."""
+    with pytest.raises(
+        ConfigError,
+        match=re.escape(f"[database] '{key}' must be at most 63 bytes of UTF-8 when the brand"),
+    ):
+        load_config(write_config(_postgresql_naming(key, name)))
+
+
+def test_load_config_accepts_mysql_names_longer_than_postgresql_keeps(
+    write_config: Callable[[str], Path],
+) -> None:
+    """The limit is PostgreSQL's: MySQL's schema is left to its server."""
+    text = replacing('schema', '"' + 'a' * 64 + '"')
+    assert load_config(write_config(text)).database.schema == 'a' * 64
+
+
 def test_load_config_refuses_postgresql_with_the_schema_dollar_user(
     write_config: Callable[[str], Path],
 ) -> None:

@@ -75,6 +75,7 @@ minute over a column of short texts, with nothing to stop it; MySQL stops each m
 its ``regexp_time_limit`` and fails the search.
 """
 
+import re
 import unicodedata
 from dataclasses import dataclass, field
 
@@ -121,6 +122,9 @@ _SAME_POSIX_CLASSES = frozenset(
 
 #: The largest bound PostgreSQL takes in ``{m,n}``.
 _MAX_BOUND = 255
+
+#: A flag group that turns ``i`` off, such as ``(?-i)``, ``(?-i:`` or ``(?s-i)``.
+_CASE_FLAG_OFF = re.compile(r'\(\?[A-Za-z]*-[A-Za-z]*i')
 
 #: The characters outside ASCII whose full case folding, lower case or upper case holds an
 #: ASCII character, by Python's Unicode database. A pattern naming one is refused: ICU
@@ -175,6 +179,21 @@ def _number(digits: str, base: int) -> int:
     if not digits or not set(digits) <= allowed:
         raise UnsupportedPatternError(f'The number {digits!r}')
     return int(digits, base)
+
+
+def _bound(digits: str) -> int:
+    """Return the value of a bound's ASCII digits, or `_MAX_BOUND` + 1 for any bound above it.
+
+    A bound above `_MAX_BOUND` is refused whatever its value, so the digits of one are not
+    read: `int` refuses more digits than `sys.get_int_max_str_digits` allows.
+
+    Raises:
+        UnsupportedPatternError: If there are no digits, or one is not an ASCII digit.
+    """
+    significant = digits.lstrip('0') or digits[:1]
+    if len(significant) > len(str(_MAX_BOUND)):
+        return _MAX_BOUND + 1
+    return _number(significant, 10)
 
 
 def _code_point(value: int) -> str:
@@ -464,9 +483,9 @@ class _Translator:
                 or (len(bounds) == 2 and not set(bounds[1]) <= _DIGITS)
             ):
                 raise UnsupportedPatternError('A brace that is not a bound')
-            if any(bound and _number(bound, 10) > _MAX_BOUND for bound in bounds):
+            if any(bound and _bound(bound) > _MAX_BOUND for bound in bounds):
                 raise UnsupportedPatternError(f'A bound above {_MAX_BOUND}')
-            if len(bounds) == 2 and bounds[1] and _number(bounds[1], 10) < _number(bounds[0], 10):
+            if len(bounds) == 2 and bounds[1] and _bound(bounds[1]) < _bound(bounds[0]):
                 raise UnsupportedPatternError('A bound whose maximum is below its minimum')
             self.out.append(self.pattern[self.position : end + 1])
             self.position = end + 1
@@ -602,3 +621,22 @@ def to_postgresql(pattern: str) -> str:
         UnsupportedPatternError: If the pattern holds a construct off the whitelist, naming it.
     """
     return _Translator(pattern).translate()
+
+
+def may_tell_case_apart(pattern: str) -> bool:
+    """Return whether an ICU pattern may tell apart values that differ only in case.
+
+    OPUS matches a pattern with case ignored, and a pattern tells case apart only where a
+    flag group turns ``i`` off: ``(?-i)``, ``(?-i:...)``, ``(?s-i)`` or the like.
+    `to_postgresql` accepts one such group, ``(?-i)`` at the very start, and writes it
+    ``(?c)``. The text is searched for ``(?``, flag letters, ``-`` and flag letters
+    ending in ``i`` without being parsed, so a pattern holding that text escaped, as
+    ``\\(?-i)``, is counted too.
+
+    Parameters:
+        pattern: The pattern, in ICU's syntax.
+
+    Returns:
+        Whether the pattern holds such a flag group.
+    """
+    return _CASE_FLAG_OFF.search(pattern) is not None

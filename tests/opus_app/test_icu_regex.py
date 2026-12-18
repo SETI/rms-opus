@@ -198,6 +198,53 @@ def test__refused(pattern: str, refusal: str) -> None:
         to_postgresql(pattern)
 
 
+#: More digits than `int` reads by default (`sys.get_int_max_str_digits`).
+_MANY_DIGITS = 5000
+
+
+@pytest.mark.parametrize(
+    'pattern',
+    [
+        'a{' + '1' * _MANY_DIGITS + '}',
+        'a{1,' + '9' * _MANY_DIGITS + '}',
+        'a{' + '0' * _MANY_DIGITS + '256}',
+    ],
+    ids=['minimum', 'maximum', 'zeros then too large'],
+)
+def test__a_bound_of_more_digits_than_int_reads_is_refused(pattern: str) -> None:
+    """A bound is refused for its size without its digits being read as a number."""
+    with pytest.raises(UnsupportedPatternError, match='A bound above 255'):
+        to_postgresql(pattern)
+
+
+def test__a_bound_led_by_zeros_is_its_value() -> None:
+    """Leading zeros leave a bound its value, however many there are."""
+    pattern = 'a{' + '0' * _MANY_DIGITS + '3,4}'
+    assert to_postgresql(pattern) == pattern
+    with pytest.raises(UnsupportedPatternError, match='maximum is below its minimum'):
+        to_postgresql('a{3,' + '0' * _MANY_DIGITS + '2}')
+
+
+@pytest.mark.parametrize(
+    ('pattern', 'expected'),
+    [
+        ('(?-i)abc', True),
+        ('a(?-i:b)c', True),
+        ('(?s-i)a', True),
+        ('(?-xi)a', True),
+        ('\\(?-i)a', True),
+        ('abc', False),
+        ('(?i)abc', False),
+        ('[[:upper:]]', False),
+        ('(?:a-i)', False),
+        ('a-i', False),
+    ],
+)
+def test__may_tell_case_apart(pattern: str, expected: bool) -> None:
+    """A pattern tells case apart only where a flag group turns i off."""
+    assert icu_regex.may_tell_case_apart(pattern) is expected
+
+
 @pytest.mark.parametrize('ascii_column', [True, False], ids=['ascii', 'not ascii'])
 @pytest.mark.parametrize(
     ('pattern', 'expected'),

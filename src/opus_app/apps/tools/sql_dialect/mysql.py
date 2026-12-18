@@ -221,6 +221,7 @@ class MySQLDialect(SQLDialect):
         declared_text: bool,
         nullable: bool,
         upper_indexed: bool = False,
+        match_ignores_case: bool = False,
     ) -> Fragment:
         """Return ``SELECT DISTINCT <column> ... ORDER BY <column> LIMIT <limit>``.
 

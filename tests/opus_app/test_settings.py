@@ -280,23 +280,40 @@ def test_postgresql_search_path_is_quoted_and_escaped(
 
 
 @pytest.mark.parametrize(
-    ('brand', 'database', 'prefix'),
+    ('brand', 'database', 'schema', 'prefix'),
     [
-        ('MySQL', 'database-database', 'opus:database-schema'),
-        ('PostgreSQL', 'database-database', 'opus:database-database:database-schema'),
-        ('PostgreSQL', 'a:b', 'opus:a%3Ab:database-schema'),
+        ('MySQL', 'database-database', 'database-schema', 'opus:database-schema'),
+        ('MySQL', 'database-database', 'opus_small', 'opus:opus_small'),
+        (
+            'PostgreSQL',
+            'database-database',
+            'database-schema',
+            'opus:database-database:database-schema',
+        ),
+        ('PostgreSQL', 'a:b', 'database-schema', 'opus:a%3Ab:database-schema'),
+        ('PostgreSQL', 'database-database', 'two words', 'opus:database-database:two%20words'),
+        ('PostgreSQL', 'database-database', 'c:d\te', 'opus:database-database:c%3Ad%09e'),
     ],
-    ids=['mysql-schema', 'postgresql-database-and-schema', 'postgresql-database-with-colon'],
+    ids=[
+        'mysql-schema',
+        'mysql-schema-with-underscore',
+        'postgresql-database-and-schema',
+        'postgresql-database-with-colon',
+        'postgresql-schema-with-space',
+        'postgresql-schema-with-colon-and-tab',
+    ],
 )
 def test_cache_key_prefix_names_the_data(
-    tmp_path: Path, brand: str, database: str, prefix: str
+    tmp_path: Path, brand: str, database: str, schema: str, prefix: str
 ) -> None:
     """MySQL's schema is its database; PostgreSQL's prefix names the database as well.
 
     Two PostgreSQL databases on one server may each hold a schema of the same name, so
-    the schema alone would let two installations read each other's cached values.
+    the schema alone would let two installations read each other's cached values. Each
+    PostgreSQL name is percent-encoded, so the prefix holds no white space memcached
+    would refuse and no ':' of a name.
     """
-    loaded = _settings_for(tmp_path, brand, 'CACHE_KEY_PREFIX', database=database)
+    loaded = _settings_for(tmp_path, brand, 'CACHE_KEY_PREFIX', database=database, schema=schema)
     assert loaded['CACHE_KEY_PREFIX'] == prefix
 
 

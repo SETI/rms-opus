@@ -152,6 +152,7 @@ def distinct_values(
     declared_text: bool,
     nullable: bool,
     upper_indexed: bool = False,
+    match_ignores_case: bool = False,
 ) -> tuple[str, list[Any]]:
     """Return the `(sql, params)` of a statement listing a column's distinct values.
 
@@ -159,8 +160,9 @@ def distinct_values(
     many. On MySQL the statement is `SELECT /*+ MAX_EXECUTION_TIME(<ms>) */ DISTINCT
     <column> FROM <source> WHERE <conditions> AND <match> ORDER BY <column> LIMIT
     <limit>`. On PostgreSQL a text column's values come, over a join or from a table no
-    index of which leads with ``upper(<column>)`` (`upper_indexed`), from a `SELECT
-    DISTINCT ON (upper(<column>))`; over a single table with no match or a prefix, from a
+    index of which leads with ``upper(<column>)`` (`upper_indexed`), or with a match that
+    may tell spellings apart (`match_ignores_case`), from a `SELECT DISTINCT ON
+    (upper(<column>))`; over a single table with no match or a prefix, from a
     recursive statement that steps through the column's ``upper()`` index from one
     distinct value to the next; and over a single table with another match, from that
     stepping, up to a cap of steps, keeping the values that meet the match, or from the
@@ -193,6 +195,11 @@ def distinct_values(
             Without one, PostgreSQL reads the rows with `SELECT DISTINCT ON` whatever the
             match, which is always safe, so false is the default; MySQL's statement does
             not use it.
+        match_ignores_case: Whether the match gives the same answer for every spelling of
+            a value that ``upper()`` finds equal on PostgreSQL, which steps through one
+            spelling of each value and tests the match on it. Without it, PostgreSQL
+            reads the rows with `SELECT DISTINCT ON`, which is always safe, so false is
+            the default; MySQL's statement does not use it.
 
     Raises:
         ValueError: If the limit or the time limit is not an `int`, or the dialect refuses
@@ -217,4 +224,5 @@ def distinct_values(
         declared_text=declared_text,
         nullable=nullable,
         upper_indexed=upper_indexed,
+        match_ignores_case=match_ignores_case,
     )

@@ -625,6 +625,7 @@ class SQLDialect(ABC):
         declared_text: bool,
         nullable: bool,
         upper_indexed: bool = False,
+        match_ignores_case: bool = False,
     ) -> Fragment:
         """Return a statement listing a column's distinct values, in a column's sort order.
 
@@ -650,6 +651,9 @@ class SQLDialect(ABC):
             upper_indexed: Whether an index of the table leads with the column in the
                 order a brand's statement may step through (`column_leads_upper_index`);
                 false, the default, is always safe.
+            match_ignores_case: Whether the match gives the same answer for every
+                spelling of a value that the brand's text comparison finds equal, so that
+                a brand may test it on one spelling; false, the default, is always safe.
 
         Returns:
             The statement and its parameters, in placeholder order.
