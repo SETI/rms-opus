@@ -5,10 +5,11 @@ from typing import Any
 
 import pytest
 
-from benchmarks import bench_web, import_scenarios
-from benchmarks.bench_web import RequestTiming, WebBench, WebRunError
+from benchmarks import bench_web, import_scenarios, web_requests
+from benchmarks.bench_web import WebBench
 from benchmarks.monitor import InvocationMonitor, RunFailedError, _MemorySampler
 from benchmarks.sides import Spelling
+from benchmarks.web_requests import RequestTiming, WebRunError
 from import_tests.tools.build_run import StepResult
 
 
@@ -158,14 +159,14 @@ def test_an_invocation_asked_for_timings_that_wrote_none_fails_the_run(
 def test_result_count_reads_the_count_from_its_response() -> None:
     """The last page of a pages scenario comes from this count."""
     timing = RequestTiming('build', 'u', 0.0, 0.1, 200, b'{"data": [{"result_count": 1234}]}')
-    assert bench_web.result_count(timing) == 1234
+    assert web_requests.result_count(timing) == 1234
 
 
 def test_a_failed_result_count_is_not_read() -> None:
     """A 500 has no count; using one would page through nothing."""
     timing = RequestTiming('build', 'u', 0.0, 0.1, 500, b'')
     with pytest.raises(WebRunError, match='answered 500'):
-        bench_web.result_count(timing)
+        web_requests.result_count(timing)
 
 
 def test_a_scenario_with_a_failed_request_fails_the_run() -> None:
@@ -174,25 +175,25 @@ def test_a_scenario_with_a_failed_request_fails_the_run() -> None:
     with pytest.raises(
         WebRunError, match=r'1 request\(s\) failed; the first, build \(u\), answered 500'
     ):
-        bench_web.require_clean_scenario('web.warm.search.empty', failed, 0)
+        web_requests.require_clean_scenario('web.warm.search.empty', failed, 0)
 
 
 def test_a_request_with_no_response_is_named_as_answering_nothing() -> None:
     """A status of zero is no response at all."""
     failed = [RequestTiming('build', 'u', 0.0, 0.01, 0)]
     with pytest.raises(WebRunError, match='answered nothing'):
-        bench_web.require_clean_scenario('web.warm.search.empty', failed, 0)
+        web_requests.require_clean_scenario('web.warm.search.empty', failed, 0)
 
 
 def test_a_scenario_that_evicted_from_memcached_fails_the_run() -> None:
     """An eviction means the cache state was not the one being measured."""
     with pytest.raises(WebRunError, match='memcached evicted 3 item'):
-        bench_web.require_clean_scenario('web.warm.search.empty', [], 3)
+        web_requests.require_clean_scenario('web.warm.search.empty', [], 3)
 
 
 def test_a_clean_scenario_passes() -> None:
     """No failures and no evictions is a scenario measured as asked."""
-    bench_web.require_clean_scenario('web.warm.search.empty', [], 0)
+    web_requests.require_clean_scenario('web.warm.search.empty', [], 0)
 
 
 class _FakeGunicorn:
@@ -233,6 +234,7 @@ def test_a_scenario_records_the_pages_read_ahead_beside_the_misses(
     )
     bench = WebBench.__new__(WebBench)
     bench._connection = object()
+    bench.postgres = None
     bench.schema = 'schema'
     bench.memcached = _CountingMemcached()  # type: ignore[assignment]  # a stand-in memcached
     bench.gunicorn = _FakeGunicorn()  # type: ignore[assignment]  # a stand-in gunicorn

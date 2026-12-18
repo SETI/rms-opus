@@ -71,15 +71,7 @@ from benchmarks.bench_server import (
     reexec_with_socket,
     server_environment,
 )
-from benchmarks.bench_web import (
-    Client,
-    RequestTiming,
-    WebBench,
-    WebRunError,
-    reset_search_tables,
-    run_sequence,
-    side_schema,
-)
+from benchmarks.bench_web import WebBench
 from benchmarks.option_prototypes import PROTOTYPE_KIND
 from benchmarks.opus_config_file import write_opus_config
 from benchmarks.resort_probe import ProbeError
@@ -98,7 +90,10 @@ from benchmarks.results import (
     new_run,
     scenario_hash,
 )
-from benchmarks.sides import Side, Spelling, require_no_pythonpath
+from benchmarks.sides import Side, Spelling, measured_side, require_no_pythonpath
+from benchmarks.web_command import side_schema
+from benchmarks.web_import_steps import reset_search_tables
+from benchmarks.web_requests import Client, RequestTiming, WebRunError, run_sequence
 from benchmarks.web_scenarios import Request, Scenario, load_web_config
 from import_tests.tools import build_run
 
@@ -509,7 +504,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     server_config, memcached_binary = load_server_config()
     reexec_with_socket(server_config, 'benchmarks.bench_db', sys.argv[1:] if argv is None else argv)
     server = MysqlServer(server_config)
-    side = Side(python=args.python.absolute(), repo_root=args.repo_root.resolve())
+    side = measured_side(args.python, args.repo_root)
     label = make_label(
         pr=args.pr, side=args.side, scale=args.scale, session=args.session, date=args.date
     )
@@ -735,6 +730,7 @@ def _dump_and_replay(
         holdings=holdings,
         single_worker=True,
     )
+    bench.write_configuration()
     capture = label.scratch_dir / f'queries_{label.side}.sql'
     bench.stamp_schema_version()
     memcached.start()

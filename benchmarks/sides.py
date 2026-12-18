@@ -16,6 +16,9 @@ differs from the PR's, so the import's options are read from each side's ``opus_
 --help`` once per command, and each step is spelled by a fixed rule
 (`Spelling.from_help`). A side lists an option when its help shows that exact option
 string as a whole token, so ``--validate`` is not found inside ``--validate-perm``.
+Before anything runs, each command asks the side's interpreter where it imports the
+measured packages from, and refuses one that finds them outside the side's checkout
+(`measured_side`).
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import json
 import os
 import re
 import subprocess  # nosec B404 - the harness runs the side's own programs
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -35,6 +39,10 @@ if TYPE_CHECKING:
 
 #: The probe a side's interpreter runs to answer questions about that side's code.
 SIDE_PROBE = BENCHMARKS_DIR / 'side_probe.py'
+
+#: The packages a side's programs run, each of which its interpreter must import from the
+#: side's own checkout.
+MEASURED_PACKAGES = ('opus_app', 'opus_import')
 
 #: What a side's interpreter runs to print its ``SCHEMA_VERSION``, or ``None`` for a side
 #: whose code predates the module.
@@ -159,6 +167,42 @@ class Side:
             )
         return json.loads(lines[-1])
 
+    def require_own_code(self, env: Mapping[str, str] | None = None) -> None:
+        """Refuse an interpreter that imports the measured packages from another checkout.
+
+        A virtual environment with some other checkout installed would run that
+        checkout's code while the result names this side's commit, so the side's
+        interpreter is asked, through `SIDE_PROBE`, where it finds each of
+        `MEASURED_PACKAGES`, and each must be under the checkout's ``src``.
+
+        Parameters:
+            env: The environment the side's programs run in; this process's own when
+                None.
+
+        Raises:
+            SideError: If the interpreter finds a package outside ``<repo_root>/src``, or
+                not at all, naming where it finds each.
+        """
+        origins: dict[str, str | None] = self.probe(
+            ['origins', *MEASURED_PACKAGES], env=os.environ if env is None else env
+        )
+        source = (self.repo_root / 'src').resolve()
+        found = {name: origins.get(name) for name in MEASURED_PACKAGES}
+        if all(
+            origin is not None and Path(origin).resolve().is_relative_to(source)
+            for origin in found.values()
+        ):
+            return
+        named = ', '.join(
+            f'{name} from {origin}' if origin is not None else f'no {name}'
+            for name, origin in found.items()
+        )
+        raise SideError(
+            f'{self.python} imports {named}, not both from {source}: install the checkout '
+            f'{self.repo_root} into that environment (pip install -e), or name the '
+            'interpreter of the environment it is installed in'
+        )
+
     def git(self, *arguments: str) -> str:
         """Run a read-only git command in the side's checkout.
 
@@ -265,6 +309,29 @@ class Side:
         if finished.returncode != 0:
             return False
         return {'--importers', '--sets'} <= listed_options(finished.stdout)
+
+
+def measured_side(python: Path, repo_root: Path) -> Side:
+    """Return the side a command's ``--python`` and ``--repo-root`` name, checked.
+
+    Parameters:
+        python: The side's interpreter.
+        repo_root: The side's checkout.
+
+    Returns:
+        The side, its interpreter made absolute (not resolved, so a virtual environment's
+        link stays the environment's) and its checkout resolved.
+
+    Raises:
+        SystemExit: If the interpreter imports the measured code from elsewhere than the
+            checkout (`Side.require_own_code`), with the reason.
+    """
+    side = Side(python=python.absolute(), repo_root=repo_root.resolve())
+    try:
+        side.require_own_code()
+    except SideError as error:
+        sys.exit(str(error))
+    return side
 
 
 def listed_options(help_text: str) -> frozenset[str]:

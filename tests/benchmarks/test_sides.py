@@ -1,12 +1,22 @@
 """The rule that spells each step of the measured sequence from a side's own help."""
 
+import os
 import subprocess  # nosec B404 - the test builds a scratch git repository
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
-from benchmarks.sides import Side, SideError, Spelling, listed_options, require_no_pythonpath
+from benchmarks.sides import (
+    MEASURED_PACKAGES,
+    Side,
+    SideError,
+    Spelling,
+    listed_options,
+    measured_side,
+    require_no_pythonpath,
+)
 from opus_import import cli
 
 #: Help text of a side from the harness's first commit's shape.
@@ -213,3 +223,75 @@ def test_a_side_lists_the_start_of_a_generation_or_not() -> None:
     assert Spelling.from_help(NEW_HELP + ' --begin-generation').begin_generation == (
         '--begin-generation'
     )
+
+
+def _found_at(monkeypatch: pytest.MonkeyPatch, origins: dict[str, str | None]) -> None:
+    """Have every side's probe answer that it finds the packages where `origins` says.
+
+    Parameters:
+        monkeypatch: The test's monkeypatch.
+        origins: Each package's directory, or None for one not found.
+    """
+
+    def probe(side: Side, arguments: list[str], *, env: Mapping[str, str]) -> object:
+        """Answer the origins question with `origins`."""
+        assert arguments == ['origins', *MEASURED_PACKAGES]
+        return origins
+
+    monkeypatch.setattr(Side, 'probe', probe)
+
+
+def test_the_probe_names_where_the_interpreter_finds_each_package() -> None:
+    """The directory of each package's ``__init__.py``, and null for one it lacks."""
+    origins = Side(Path(sys.executable), Path.cwd()).probe(
+        ['origins', *MEASURED_PACKAGES, 'no_such_package_anywhere'], env=os.environ
+    )
+    assert [Path(origins[name]).name for name in MEASURED_PACKAGES] == list(MEASURED_PACKAGES)
+    assert origins['no_such_package_anywhere'] is None
+
+
+def test_an_interpreter_with_another_checkout_installed_is_refused(tmp_path: Path) -> None:
+    """This interpreter imports the packages from a checkout, never from an empty one."""
+    with pytest.raises(SideError) as refused:
+        Side(Path(sys.executable), tmp_path).require_own_code()
+    message = str(refused.value)
+    assert all(f'{name} from ' in message for name in MEASURED_PACKAGES)
+    assert f'not both from {tmp_path / "src"}' in message
+
+
+def test_an_interpreter_with_the_checkout_installed_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Each package under the checkout's src passes, through a link to the checkout too."""
+    checkout = tmp_path / 'checkout'
+    _found_at(monkeypatch, {name: str(checkout / 'src' / name) for name in MEASURED_PACKAGES})
+    (checkout / 'src').mkdir(parents=True)
+    Side(Path(sys.executable), checkout).require_own_code()
+    (tmp_path / 'link').symlink_to(checkout)
+    Side(Path(sys.executable), tmp_path / 'link').require_own_code()
+
+
+def test_a_package_from_elsewhere_or_missing_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """One package outside the checkout, or not found at all, refuses the side."""
+    source = tmp_path / 'src'
+    _found_at(monkeypatch, {'opus_app': str(source / 'opus_app'), 'opus_import': '/elsewhere'})
+    with pytest.raises(SideError, match='opus_import from /elsewhere'):
+        Side(Path(sys.executable), tmp_path).require_own_code()
+    _found_at(monkeypatch, {'opus_app': str(source / 'opus_app'), 'opus_import': None})
+    with pytest.raises(SideError, match='no opus_import'):
+        Side(Path(sys.executable), tmp_path).require_own_code()
+
+
+def test_a_command_exits_naming_where_its_side_imports_from(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``measured_side`` turns the refusal into the command's exit message."""
+    _found_at(monkeypatch, dict.fromkeys(MEASURED_PACKAGES, '/other/checkout/src/pkg'))
+    with pytest.raises(SystemExit, match='/other/checkout/src/pkg'):
+        measured_side(Path('venv/bin/python'), tmp_path)
+    _found_at(monkeypatch, {name: str(tmp_path / 'src' / name) for name in MEASURED_PACKAGES})
+    side = measured_side(Path('venv/bin/python'), tmp_path)
+    assert side.python == Path.cwd() / 'venv/bin/python'
+    assert side.repo_root == tmp_path.resolve()

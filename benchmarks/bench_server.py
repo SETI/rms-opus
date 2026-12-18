@@ -9,12 +9,20 @@ the web application reach it through the socket, which the harness puts in their
 environment as ``MYSQL_UNIX_PORT`` (the MySQL client library's own variable for the
 default socket) beside the ``OPUS_CONFIG`` it writes with ``host = "localhost"``.
 
+A server started with a memory scope (`MysqlServer` with ``memory_scope``) runs as the
+PostgreSQL server of `benchmarks.pg_server` always does: in a systemd user scope of its
+own name whose ``MemoryMax`` is the memory budget and whose ``MemorySwapMax`` is zero
+(`benchmarks.memory_scope`), checked through its cgroup once it answers. Without it,
+mysqld runs as any other process of the account does.
+
 Run as a command to manage the MySQL server between bench commands::
 
     python -m benchmarks.bench_server init     # create the data directory once
-    python -m benchmarks.bench_server start
+    python -m benchmarks.bench_server start [--memory-scope]
     python -m benchmarks.bench_server status
     python -m benchmarks.bench_server stop
+
+``--memory-budget-gb`` replaces the budget ``server.toml`` gives, for that one command.
 """
 
 from __future__ import annotations
@@ -40,10 +48,22 @@ from benchmarks.app_servers import (
     pid_alive,
     wait_for,
 )
+from benchmarks.memory_scope import (
+    ScopeMemory,
+    check_scope,
+    in_scope,
+    process_cgroup,
+    scope_command,
+    scope_memory,
+    wait_for_unit_gone,
+)
 from benchmarks.results import SCENARIOS_DIR, filesystem_type
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
+
+#: The systemd user scope mysqld runs in when it is started with a memory scope.
+SCOPE_UNIT = 'opus-bench-mysql'
 
 SERVER_TOML = SCENARIOS_DIR / 'server.toml'
 MY_CNF_TEMPLATE = SCENARIOS_DIR / 'my.cnf.template'
@@ -213,29 +233,39 @@ class MysqlConfig:
         )
 
 
-def load_server_config(path: Path = SERVER_TOML) -> tuple[MysqlConfig, str]:
+def load_server_config(
+    path: Path = SERVER_TOML, *, memory_budget_gb: float | None = None
+) -> tuple[MysqlConfig, str]:
     """Read ``server.toml``.
 
     Parameters:
         path: The file.
+        memory_budget_gb: A budget in GiB to use instead of ``[mysql]``'s
+            ``memory_budget_gb``, or None to use that.
 
     Returns:
-        The MySQL server's configuration and the memcached binary: a bare name, which
-        is looked up on ``PATH``, or an expanded path.
+        The MySQL server's configuration, sized from ``[mysql]``'s budget unless another
+        is given, and the memcached binary: a bare name, which is looked up on ``PATH``,
+        or an expanded path.
 
     Raises:
-        ServerError: If the socket path would be too long for mysqld, or a path names an
-            environment variable that is not set.
+        ServerError: If the socket path would be too long for mysqld, a path names an
+            environment variable that is not set, or the budget given is not positive.
     """
     with path.open('rb') as stream:
         raw = tomllib.load(stream)
     mysql = raw['mysql']
     library_dir = mysql['library_dir']
+    budget_gb = float(mysql['memory_budget_gb'])
+    if memory_budget_gb is not None:
+        if memory_budget_gb <= 0:
+            raise ServerError(f'the memory budget must be positive, not {memory_budget_gb} GiB')
+        budget_gb = memory_budget_gb
     config = MysqlConfig(
         basedir=expand_path(mysql['basedir']),
         library_dir=None if library_dir == '' else expand_path(library_dir),
         data_root=expand_path(mysql['data_root']),
-        memory_budget_bytes=int(float(mysql['memory_budget_gb']) * GIB),
+        memory_budget_bytes=int(budget_gb * GIB),
         io_capacity=int(mysql['io_capacity']),
     )
     if len(str(config.socket).encode()) >= MAX_SOCKET_PATH:
@@ -252,15 +282,23 @@ class MysqlServer:
 
     The server is found by its pid file and socket, so a server one command started
     can be used and stopped by the next.
+
+    Attributes:
+        config: Where it lives and how it is sized.
+        memory_scope: Whether `start` runs mysqld in `SCOPE_UNIT`'s scope, held to the
+            budget.
     """
 
-    def __init__(self, config: MysqlConfig) -> None:
+    def __init__(self, config: MysqlConfig, *, memory_scope: bool = False) -> None:
         """Describe the server; nothing is started.
 
         Parameters:
             config: Where it lives and how it is sized.
+            memory_scope: Whether to start it in a scope held to the budget, as
+                `benchmarks.pg_server` starts PostgreSQL.
         """
         self.config = config
+        self.memory_scope = memory_scope
         self._process: subprocess.Popen[bytes] | None = None
 
     def _binary(self, name: str) -> str:
@@ -327,30 +365,37 @@ class MysqlServer:
         Returns:
             The id, or None when no server of this data root is running.
         """
-        if not self.config.pid_file.exists():
+        try:
+            # mysqld removes the file as it exits, at any moment.
+            text = self.config.pid_file.read_text(encoding='utf-8').strip()
+        except FileNotFoundError:
             return None
-        text = self.config.pid_file.read_text(encoding='utf-8').strip()
         if not text.isdigit() or not pid_alive(int(text)):
             return None
         return int(text)
 
     @contextlib.contextmanager
     def web_runs_held(self, *, exclusive: bool) -> Iterator[None]:
-        """Hold the lock that keeps a generation switch apart from ``bench_web`` commands.
+        """Hold the lock that keeps the commands that disturb the server apart from the rest.
 
         A ``bench_web`` command holds it shared for as long as it runs, so any number of
-        them run together; a generation switch holds it exclusive, since the switch empties
-        the search tables and flushes the cache that a web run measures. The lock is taken
-        without waiting, and the operating system releases it when its holder exits.
+        them run together. A generation switch holds it exclusive, since the switch empties
+        the search tables and flushes the cache that a web run measures, and so does a
+        ``brand_probe`` session on MySQL, since it restarts the server and times
+        statements that anything else running would compete with. The lock is taken
+        without waiting, so two commands never wait on each other, and the operating
+        system releases it when its holder exits.
 
         Parameters:
-            exclusive: Whether to hold it exclusive, as a switch does, rather than shared.
+            exclusive: Whether to hold it exclusive, as a switch or a probe session does,
+                rather than shared.
 
         Yields:
             Nothing; the lock is held until the block exits.
 
         Raises:
-            ServerError: If the other kind holds it, or another switch holds it exclusive.
+            ServerError: If it is held exclusive, or held at all when it is wanted
+                exclusive.
         """
         path = self.config.web_runs_lock
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -359,9 +404,9 @@ class MysqlServer:
                 fcntl.flock(stream, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
             except BlockingIOError:
                 holder = (
-                    'a bench_web command or another generation switch'
+                    'a bench_web command, a generation switch or a brand_probe session'
                     if exclusive
-                    else 'a generation switch'
+                    else 'a generation switch or a brand_probe session'
                 )
                 raise ServerError(f'{holder} holds {path}') from None
             try:
@@ -383,12 +428,44 @@ class MysqlServer:
             return False
         return True
 
-    def start(self) -> None:
+    def held_to_budget(self) -> ScopeMemory:
+        """Read the running server's scope and check that it holds the server to the budget.
+
+        Returns:
+            The scope's accounting.
+
+        Raises:
+            ServerError: If the server is not running, or its cgroup is not
+                `SCOPE_UNIT`'s scope with the budget as ``memory.max`` and no swap.
+        """
+        pid = self.pid()
+        cgroup = None if pid is None else process_cgroup(pid)
+        if cgroup is None:
+            raise ServerError(f'no MySQL server of {self.config.data_root} is running')
+        if not in_scope(cgroup, SCOPE_UNIT):
+            raise ServerError(
+                f'mysqld runs in {cgroup}, not in {SCOPE_UNIT}.scope: start it with '
+                '`python -m benchmarks.bench_server start --memory-scope`'
+            )
+        memory = scope_memory(cgroup)
+        check_scope(memory, self.config.memory_budget_bytes, SCOPE_UNIT)
+        return memory
+
+    def start(self) -> ScopeMemory | None:
         """Start the server and wait until it answers.
+
+        With `memory_scope`, mysqld is started by ``systemd-run --user --scope`` in
+        `SCOPE_UNIT`'s scope, with ``MemoryMax`` the budget and ``MemorySwapMax`` zero
+        (`benchmarks.memory_scope.scope_command`), once systemd has collected any earlier
+        scope of that name; once it answers, its cgroup is read back and checked.
+
+        Returns:
+            With `memory_scope`, the scope's accounting; otherwise None.
 
         Raises:
             ServerError: If the data directory was never initialized, a server is
-                already running, or it does not come up.
+                already running, it does not come up, or it is not held to the budget,
+                in which case it is stopped first.
         """
         if not (self.config.datadir / 'mysql').is_dir():
             raise ServerError(
@@ -398,9 +475,13 @@ class MysqlServer:
         if self.pid() is not None:
             raise ServerError(f'a server is already running from {self.config.data_root}')
         self.write_my_cnf()
+        command = [self._binary('mysqld'), f'--defaults-file={self.config.my_cnf}']
+        if self.memory_scope:
+            wait_for_unit_gone(SCOPE_UNIT)
+            command = scope_command(SCOPE_UNIT, self.config.memory_budget_bytes, command)
         with self.config.error_log.open('ab') as log:
-            self._process = subprocess.Popen(  # nosec B603 - the tarball's mysqld
-                [self._binary('mysqld'), f'--defaults-file={self.config.my_cnf}'],
+            self._process = subprocess.Popen(  # nosec B603 - the tarball's mysqld, perhaps by systemd-run
+                command,
                 env=self._environment(),
                 stdout=log,
                 stderr=log,
@@ -418,12 +499,24 @@ class MysqlServer:
             return self.config.socket.exists() and self.is_running()
 
         wait_for(answering, START_TIMEOUT_S, 'mysqld to accept connections')
+        if not self.memory_scope:
+            return None
+        try:
+            return self.held_to_budget()
+        except ServerError:
+            # No server is left up without the limit it was started to have.
+            self.stop()
+            raise
 
     def stop(self) -> None:
         """Shut the server down cleanly and wait for its process to exit.
 
+        A server that exits between the check for it and the shutdown is stopped all the
+        same: ``mysqladmin``'s failure then is not reported.
+
         Raises:
-            ServerError: If the shutdown fails or the process outlives the timeout.
+            ServerError: If the shutdown fails while mysqld still runs, or the process
+                outlives the timeout.
         """
         pid = self.pid()
         if pid is None:
@@ -448,7 +541,7 @@ class MysqlServer:
             text=True,
             check=False,
         )
-        if finished.returncode != 0:
+        if finished.returncode != 0 and pid_alive(pid):
             raise ServerError(f'mysqladmin shutdown failed: {finished.stderr.strip()}')
         if self._process is not None:
             self._process.wait(timeout=STOP_TIMEOUT_S)
@@ -456,7 +549,10 @@ class MysqlServer:
         wait_for(lambda: not pid_alive(pid), STOP_TIMEOUT_S, 'mysqld to exit')
 
     def restart(self) -> None:
-        """Stop the server and start it again: with this configuration, a cold start."""
+        """Stop the server and start it again: with this configuration, a cold start.
+
+        It starts as `start` starts it, in its memory scope when it has one.
+        """
         self.stop()
         self.start()
 
@@ -587,43 +683,6 @@ def counter_deltas(
         ``after - before`` per name; a counter missing from either snapshot is left out.
     """
     return {name: after[name] - before[name] for name in names if name in before and name in after}
-
-
-#: The connections the harness holds open on the owned server beside a web run's request
-#: slots: its own, and the side's import or management command that resets the search
-#: tables or warms the landing page.
-HARNESS_CONNECTIONS = 2
-
-
-def require_connection_room(connection: Any, slots: int) -> int:
-    """Refuse a web run whose request slots the server could not all connect.
-
-    Each request slot keeps the database connection its first request opened, so every
-    slot may hold one at once, beside the harness's own (`HARNESS_CONNECTIONS`). A server
-    that refused one would fail requests that a larger ``max_connections`` would have
-    served, and a thread sweep would time the refusals.
-
-    Parameters:
-        connection: An open connection to the owned server.
-        slots: The web run's request slots, workers times threads.
-
-    Returns:
-        The server's ``max_connections``.
-
-    Raises:
-        ServerError: If ``max_connections`` does not exceed the slots plus the harness's
-            own connections.
-    """
-    rows = query(connection, 'SELECT @@GLOBAL.max_connections')
-    limit = int(rows[0][0])
-    needed = slots + HARNESS_CONNECTIONS
-    if limit <= needed:
-        raise ServerError(
-            f"the server's max_connections is {limit}, which does not exceed the {slots} "
-            f"request slots and the harness's {HARNESS_CONNECTIONS} connections; raise it "
-            "in the owned server's my.cnf.template or ask for fewer slots"
-        )
-    return limit
 
 
 def server_settings(connection: Any, names: Sequence[str]) -> dict[str, str]:
@@ -810,32 +869,79 @@ def obs_general_table(connection: Any, schema: str) -> str:
     return OBS_GENERAL_ROWS_TABLE if int(found[0][0]) > 0 else OBS_GENERAL_TABLE
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """Initialize, start, stop, or report on the owned MySQL server.
 
     Parameters:
         argv: The arguments, or None for the command line's.
+
+    Returns:
+        The exit status: 1 when the server refused or failed the action, whose reason
+        goes to standard error, otherwise 0.
     """
     parser = argparse.ArgumentParser(
         prog='python -m benchmarks.bench_server',
         description='Manage the harness-owned MySQL server named in scenarios/server.toml.',
     )
     parser.add_argument('action', choices=['init', 'start', 'stop', 'status'])
-    args = parser.parse_args(argv)
-    config, _ = load_server_config()
-    server = MysqlServer(config)
-    if args.action == 'init':
-        server.initialize()
-    elif args.action == 'start':
-        server.start()
-    elif args.action == 'stop':
-        server.stop()
-    running = server.is_running()
-    sys.stdout.write(
-        f'mysqld from {config.basedir}\n  data root {config.data_root}\n'
-        f'  {"running, pid " + str(server.pid()) if running else "not running"}\n'
+    parser.add_argument(
+        '--memory-scope',
+        action='store_true',
+        help=f'start: run mysqld in the systemd user scope {SCOPE_UNIT}, held to the budget',
     )
+    parser.add_argument(
+        '--memory-budget-gb',
+        type=float,
+        default=None,
+        help='the budget to size the server by (and with --memory-scope, to limit it by), '
+        "instead of [mysql]'s memory_budget_gb in server.toml",
+    )
+    args = parser.parse_args(argv)
+    try:
+        config, _ = load_server_config(memory_budget_gb=args.memory_budget_gb)
+        server = MysqlServer(config, memory_scope=args.memory_scope)
+        if args.action == 'init':
+            server.initialize()
+        elif args.action == 'start':
+            server.start()
+        elif args.action == 'stop':
+            server.stop()
+    except ServerError as error:
+        sys.stderr.write(f'{parser.prog} {args.action}: {error}\n')
+        return 1
+    sys.stdout.write('\n'.join(_status_lines(server)) + '\n')
+    return 0
+
+
+def _status_lines(server: MysqlServer) -> list[str]:
+    """Describe the server for the command's output.
+
+    Parameters:
+        server: The owned server.
+
+    Returns:
+        The installation and data root, then whether it runs and, when it does, its
+        cgroup, and when that is `SCOPE_UNIT`'s scope, the scope's limits, current use
+        and peak.
+    """
+    config = server.config
+    lines = [f'mysqld from {config.basedir}', f'  data root {config.data_root}']
+    pid = server.pid()
+    if pid is None or not server.is_running():
+        return [*lines, '  not running']
+    lines.append(f'  running, pid {pid}')
+    cgroup = process_cgroup(pid)
+    if cgroup is None:
+        return lines
+    lines.append(f'  cgroup {cgroup}')
+    if in_scope(cgroup, SCOPE_UNIT):
+        memory = scope_memory(cgroup)
+        lines += [
+            f'  memory.max {memory.memory_max}, memory.swap.max {memory.swap_max}',
+            f'  memory.current {memory.current}, memory.peak {memory.peak}',
+        ]
+    return lines
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

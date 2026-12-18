@@ -41,6 +41,12 @@ prints the results of a thread sweep side by side, one column per thread count
 (`benchmarks.sweep`), refusing results that differ in anything but the threads per
 worker.
 
+``python -m benchmarks.compare --brands RESULT.json RESULT.json [RESULT.json ...]``
+prints web sessions of two servers side by side -- MySQL and one PostgreSQL version, or
+two PostgreSQL versions -- each server's figure for every web metric both hold beside the
+other's (`benchmarks.web_brands`), refusing sessions that differ in anything but the
+server.
+
 ``python -m benchmarks.compare --floors SESSION.json SESSION.json [SESSION.json]``
 writes the floors file of the sessions' scale and brand into the results directory,
 and lists the metrics the sessions disagree on and those some session lacks. Every
@@ -108,6 +114,7 @@ from benchmarks.results import (
     without_outliers,
 )
 from benchmarks.sweep import render_sweep
+from benchmarks.web_brands import render_brands
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -576,8 +583,16 @@ def finalization_ceiling(
     }
 
 
-def _number(value: float | None) -> str:
-    """Format a number for the table compactly."""
+def format_number(value: float | None) -> str:
+    """Format a number for a table compactly.
+
+    Parameters:
+        value: The number, or None.
+
+    Returns:
+        Four significant digits, in exponent form below 0.001 or from a million up; a
+        dash for None.
+    """
     if value is None:
         return '-'
     if value != 0 and (abs(value) >= 1e6 or abs(value) < 1e-3):
@@ -585,8 +600,16 @@ def _number(value: float | None) -> str:
     return f'{value:.4g}'
 
 
-def _percent(value: float | None) -> str:
-    """Format a fraction as a percentage, or a dash."""
+def format_percent(value: float | None) -> str:
+    """Format a fraction as a signed percentage.
+
+    Parameters:
+        value: The fraction, or None.
+
+    Returns:
+        The percentage to one decimal with its sign, ``inf`` for an infinite fraction,
+        or a dash for None.
+    """
     if value is None:
         return '-'
     if math.isinf(value):
@@ -597,8 +620,8 @@ def _percent(value: float | None) -> str:
 def _floor_cell(floor: float | None, before: MetricSummary | None) -> str:
     """Format a floor as a fraction and, where there is a before median, in its units."""
     if floor is None or before is None or math.isinf(floor):
-        return _percent(floor)
-    return f'{_percent(floor)} ({_number(floor * abs(before.center))})'
+        return format_percent(floor)
+    return f'{format_percent(floor)} ({format_number(floor * abs(before.center))})'
 
 
 def render(
@@ -682,16 +705,17 @@ def render(
         if plan_changed:
             judged += ' (plan changed)'
         spreads = (
-            f'{_percent(None if left is None else left.spread)} / '
-            f'{_percent(None if right is None else right.spread)}'
+            f'{format_percent(None if left is None else left.spread)} / '
+            f'{format_percent(None if right is None else right.spread)}'
         )
         maxima = (
-            f'{_number(None if left is None else left.maximum)} / '
-            f'{_number(None if right is None else right.maximum)}'
+            f'{format_number(None if left is None else left.maximum)} / '
+            f'{format_number(None if right is None else right.maximum)}'
         )
         lines.append(
-            f'| `{name}` | {_number(None if left is None else left.center)} | '
-            f'{_number(None if right is None else right.center)} | {_percent(relative)} | '
+            f'| `{name}` | {format_number(None if left is None else left.center)} | '
+            f'{format_number(None if right is None else right.center)} | '
+            f'{format_percent(relative)} | '
             f'{spreads} | {maxima} | {_floor_cell(floor, left)} | {metric_role} | {judged} |'
         )
     if left_out > 0:
@@ -889,8 +913,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     """
     parser = argparse.ArgumentParser(
         prog='python -m benchmarks.compare',
-        description='Compare two result files, print a thread sweep, or compute floors from '
-        'floor sessions.',
+        description='Compare two result files, print a thread sweep or web sessions of two '
+        'brands, or compute floors from floor sessions.',
     )
     parser.add_argument('results', nargs='+', type=Path, help='result files')
     parser.add_argument(
@@ -900,6 +924,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         '--sweep',
         action='store_true',
         help="print a thread sweep's results side by side, one column per thread count",
+    )
+    parser.add_argument(
+        '--brands',
+        action='store_true',
+        help='print web sessions of two servers side by side: MySQL and one PostgreSQL '
+        'version, or two PostgreSQL versions',
     )
     parser.add_argument('--floors-file', type=Path, default=None, help='judge against these floors')
     parser.add_argument(
@@ -916,8 +946,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         help='also show the reported metrics that changed by no more than their floor',
     )
     args = parser.parse_args(argv)
-    if args.floors and args.sweep:
-        parser.error('--floors and --sweep are two different commands; give one')
+    if sum((args.floors, args.sweep, args.brands)) > 1:
+        parser.error('--floors, --sweep and --brands are different commands; give one')
     if args.floors:
         output, disagreeing = write_floors(args.results)
         sys.stdout.write(f'wrote {output}\n')
@@ -940,6 +970,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         results = [(path, load_result(path)) for path in args.results]
         summaries = [summarize(content) for _, content in results]
         sys.stdout.write(render_sweep(results, summaries))
+        return
+    if args.brands:
+        if args.floors_file is not None or len(args.target) > 0:
+            parser.error(
+                'a comparison of brands judges nothing; it takes neither --floors-file nor --target'
+            )
+        results = [(path, load_result(path)) for path in args.results]
+        summaries = [summarize(content) for _, content in results]
+        try:
+            sys.stdout.write(render_brands(results, summaries))
+        except ResultError as e:
+            sys.exit(str(e))
         return
     if len(args.results) != 2:
         parser.error('a comparison takes exactly two result files, before then after')

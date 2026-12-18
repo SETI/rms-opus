@@ -114,7 +114,7 @@ from benchmarks.results import (
     scenario_hash,
 )
 from benchmarks.schema_copy import clone_schema
-from benchmarks.sides import Side, Spelling, require_no_pythonpath
+from benchmarks.sides import Side, Spelling, measured_side, require_no_pythonpath
 from import_tests.tools import build_run, run_logs
 from import_tests.tools.golden_io import DatabaseCredentials
 from opus_config.config import DEFAULT_CPU_FRACTION, detected_cores
@@ -1542,7 +1542,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     config, _ = load_server_config()
     reexec_with_socket(config, 'benchmarks.bench_import', sys.argv[1:] if argv is None else argv)
     server = MysqlServer(config)
-    side = Side(python=args.python.absolute(), repo_root=args.repo_root.resolve())
+    side = measured_side(args.python, args.repo_root)
     spelling = Spelling.from_help(side.import_help())
     label = make_label(
         pr=args.pr, side=args.side, scale=args.scale, session=args.session, date=args.date

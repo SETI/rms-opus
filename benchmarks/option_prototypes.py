@@ -89,7 +89,7 @@ from benchmarks.results import (
     new_run,
 )
 from benchmarks.schema_copy import clone_schema
-from benchmarks.sides import Side, require_no_pythonpath
+from benchmarks.sides import measured_side, require_no_pythonpath
 from opus_import import generations, import_util, mult_fields, table_keys
 from opus_import.importdb.mysql import MYSQL_FIELD_TYPE_SQL, STATS_SAMPLE_PAGES, ImportDBMySQL
 
@@ -682,7 +682,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         server_config, 'benchmarks.option_prototypes', sys.argv[1:] if argv is None else argv
     )
     server = MysqlServer(server_config)
-    side = Side(python=args.python.absolute(), repo_root=args.repo_root.resolve())
+    side = measured_side(args.python, args.repo_root)
     label = make_label(
         pr=args.pr, side=args.side, scale=args.scale, session=args.session, date=args.date
     )

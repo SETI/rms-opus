@@ -1,0 +1,258 @@
+"""Web sessions of the two brands side by side, and what such a comparison refuses."""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from benchmarks import compare, web_brands
+from benchmarks.results import FORMAT_VERSION, ResultError
+
+_LANDING = 'web.db-cold.landing.wall_s'
+_COUNTER = 'web.db-cold.landing.server.Innodb_buffer_pool_reads'
+_COPY = {'database': 'opus_port', 'schema': 'bench_x', 'layout': 'application', 'dump': 'd'}
+
+
+def _result(brand: str, values: list[float], **changes: Any) -> dict[str, Any]:
+    """Return a web result of a brand whose runs hold one landing time each."""
+    environment: dict[str, Any] = {
+        'git_sha': 'abc',
+        'git_dirty': False,
+        'web_scenario_hash': 'h',
+        'server_model': 'gunicorn gthread workers=4 threads=2 worker_connections=2',
+        'concurrency_users': 64,
+        'concurrency_only': False,
+        'cold_states': ['db-cold', 'app-cold'],
+        'warm_states': [],
+        'cache_backend': 'memcached',
+        'memcached_limit_maxbytes': 64,
+        'server_memory_budget_bytes': 100,
+        'server_scope_memory_max_bytes': 100,
+        'served_schema': 'bench_x',
+    }
+    if brand == 'postgresql':
+        environment['copy'] = _COPY
+    environment.update(changes)
+    runs = []
+    for position, value in enumerate(values):
+        metrics = {_LANDING: value}
+        details: dict[str, Any] = {'memory_scope': {'memory_max_bytes': 100, 'peak_bytes': 90}}
+        if brand == 'mysql':
+            metrics[_COUNTER] = 5.0
+        else:
+            details['cold_start'] = {'web.db-cold.landing': {'cached_pages_after_eviction': 7}}
+        runs.append(
+            {
+                'kind': 'web',
+                'index': position + 1,
+                'load_average_1m': 1.0,
+                'metrics': metrics,
+                'samples': {},
+                'details': details,
+            }
+        )
+    return {'format': FORMAT_VERSION, 'environment': environment, 'runs': runs}
+
+
+def _path(brand: str, session: str) -> Path:
+    """Return a result file's path: one session of one brand of a change's before side."""
+    return Path(f'2026-12-18_PR-PGport_before_test_{brand}_{session}.json')
+
+
+def _render(results: list[tuple[Path, dict[str, Any]]]) -> str:
+    """Render the results with the summaries `benchmarks.compare` gives them."""
+    return web_brands.render_brands(results, [compare.summarize(content) for _, content in results])
+
+
+def test_each_brand_s_figure_sits_beside_the_other_s() -> None:
+    """The ratio is PostgreSQL's over MySQL's; two sessions each can be judged apart."""
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [1.0, 1.0])),
+        (_path('postgresql', 'p1'), _result('postgresql', [2.0, 2.0])),
+        (_path('mysql', 'm2'), _result('mysql', [1.2, 1.2])),
+        (_path('postgresql', 'p2'), _result('postgresql', [2.4, 2.4])),
+    ]
+    table = _render(results)
+    assert f'| `{_LANDING}` | 1.1 | 2 | 18.2% | 2.2 | 2 | 18.2% | 2 | yes |' in table
+    assert '1 web metrics are held by the mysql sessions alone:' in table
+    assert '- `server.Innodb_buffer_pool_reads`: 1' in table
+    # The sessions table carries each file's largest peak and its cold start's figure.
+    assert '| 2026-12-18_PR-PGport_before_test_postgresql_p1.json | postgresql | 2 |' in table
+    assert table.count('| 100 | 90 | 7 |') == 2
+
+
+def test_one_session_of_a_brand_is_too_few_to_call_apart() -> None:
+    """Its spread is its runs', and nothing says how far apart its sessions would fall."""
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [1.0, 2.0])),
+        (_path('postgresql', 'p1'), _result('postgresql', [2.0, 2.0])),
+    ]
+    assert f'| `{_LANDING}` | 1.5 | 1 | 66.7% | 2 | 1 | 0.0% | 1.333 | too few sessions |' in (
+        _render(results)
+    )
+
+
+def test_sessions_whose_ranges_overlap_are_not_apart() -> None:
+    """The ranges of the sessions' figures, not their medians, decide."""
+    assert web_brands.apart([1.0, 2.0], [1.5, 3.0]) == 'no'
+    assert web_brands.apart([1.0, 2.0], [2.5, 3.0]) == 'yes'
+
+
+def test_a_comparison_needs_both_brands() -> None:
+    """Two MySQL sessions are a floor's business, not this one's."""
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [1.0])),
+        (_path('mysql', 'm2'), _result('mysql', [1.0])),
+    ]
+    with pytest.raises(ResultError, match='needs a postgresql session'):
+        _render(results)
+
+
+def test_a_mysql_session_outside_its_memory_scope_is_refused() -> None:
+    """It ran with the PostgreSQL server's budget unheld, so it is not on the same terms."""
+    mysql = _result('mysql', [1.0])
+    del mysql['environment']['server_scope_memory_max_bytes']
+    results = [
+        (_path('mysql', 'm1'), mysql),
+        (_path('postgresql', 'p1'), _result('postgresql', [1.0])),
+    ]
+    with pytest.raises(ResultError, match='records no server_scope_memory_max_bytes'):
+        _render(results)
+
+
+@pytest.mark.parametrize(
+    ('change', 'message'),
+    [
+        ({'git_sha': 'def'}, 'differ in git_sha'),
+        ({'served_schema': 'bench_y'}, 'differ in served_schema'),
+        ({'server_scope_memory_max_bytes': 99}, 'differ in server_scope_memory_max_bytes'),
+    ],
+    ids=['commit', 'schema', 'memory-limit'],
+)
+def test_sessions_that_differ_beyond_the_brand_are_refused(
+    change: dict[str, Any], message: str
+) -> None:
+    """Each difference is named."""
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [1.0])),
+        (_path('postgresql', 'p1'), _result('postgresql', [1.0], **change)),
+    ]
+    with pytest.raises(ResultError, match=message):
+        _render(results)
+
+
+def test_postgresql_sessions_of_two_copies_are_refused() -> None:
+    """Two loads of one dump are still two copies, each with its own statistics."""
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [1.0])),
+        (_path('postgresql', 'p1'), _result('postgresql', [1.0])),
+        (_path('postgresql', 'p2'), _result('postgresql', [1.0], copy={**_COPY, 'dump': 'e'})),
+    ]
+    with pytest.raises(ResultError, match='served different copies'):
+        _render(results)
+
+
+def test_sessions_of_another_side_are_refused() -> None:
+    """One change, one side, one scale."""
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [1.0])),
+        (
+            Path('2026-12-18_PR-PGport_after_test_postgresql_p1.json'),
+            _result('postgresql', [1.0]),
+        ),
+    ]
+    with pytest.raises(ResultError, match='not of the same change, side and scale'):
+        _render(results)
+
+
+def test_a_server_counter_is_counted_by_its_name() -> None:
+    """Its state and scenario are set aside; any other metric is counted by its last part."""
+    assert web_brands.metric_kind(_COUNTER) == 'server.Innodb_buffer_pool_reads'
+    assert web_brands.metric_kind(_LANDING) == 'wall_s'
+
+
+def _versioned(brand: str, version: str, values: list[float], **changes: Any) -> dict[str, Any]:
+    """Return a web result of a brand that records its server's version."""
+    return _result(brand, values, server_version=version, **changes)
+
+
+_PG19 = '19.0'
+_PG16 = '16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)'
+
+
+def test_a_server_is_named_by_its_brand_and_version() -> None:
+    """The version's first word; a file that records none is its brand alone."""
+    assert web_brands.server_name(
+        _path('postgresql', 'p1'), _versioned('postgresql', _PG16, [1.0])
+    ) == ('postgresql 16.16')
+    assert web_brands.server_name(_path('mysql', 'm1'), _result('mysql', [1.0])) == 'mysql'
+
+
+def test_two_postgresql_versions_are_set_side_by_side() -> None:
+    """The first file's server is the baseline; each server's copy is its own load of one dump."""
+    results = [
+        (_path('postgresql', 'a19'), _versioned('postgresql', _PG19, [1.0, 1.0])),
+        (
+            _path('postgresql', 'a16'),
+            _versioned('postgresql', _PG16, [2.0, 2.0], copy={**_COPY, 'database': 'opus_16'}),
+        ),
+        (_path('postgresql', 'b19'), _versioned('postgresql', _PG19, [1.2, 1.2])),
+        (
+            _path('postgresql', 'b16'),
+            _versioned('postgresql', _PG16, [2.4, 2.4], copy={**_COPY, 'database': 'opus_16'}),
+        ),
+    ]
+    table = _render(results)
+    assert (
+        '| Metric | postgresql 19.0 | sessions | spread | postgresql 16.16 | sessions | spread | '
+        'postgresql 16.16 / postgresql 19.0 | apart |'
+    ) in table
+    assert f'| `{_LANDING}` | 1.1 | 2 | 18.2% | 2.2 | 2 | 18.2% | 2 | yes |' in table
+    assert (
+        '| 2026-12-18_PR-PGport_before_test_postgresql_a16.json | postgresql 16.16 | 2 |' in table
+    )
+
+
+def test_mysql_is_the_baseline_whichever_file_comes_first() -> None:
+    """Against MySQL, the ratio is PostgreSQL's figure over MySQL's."""
+    results = [
+        (_path('postgresql', 'p1'), _versioned('postgresql', _PG16, [2.0])),
+        (_path('mysql', 'm1'), _versioned('mysql', '8.0.46', [1.0])),
+    ]
+    table = _render(results)
+    assert '| Metric | mysql 8.0.46 | sessions | spread | postgresql 16.16 |' in table
+    assert f'| `{_LANDING}` | 1 | 1 | 0.0% | 2 | 1 | 0.0% | 2 | too few sessions |' in table
+
+
+def test_a_third_server_is_refused() -> None:
+    """MySQL and two PostgreSQL versions are two comparisons, not one."""
+    results = [
+        (_path('mysql', 'm1'), _versioned('mysql', '8.0.46', [1.0])),
+        (_path('postgresql', 'a19'), _versioned('postgresql', _PG19, [1.0])),
+        (_path('postgresql', 'a16'), _versioned('postgresql', _PG16, [1.0])),
+    ]
+    with pytest.raises(ResultError, match='two servers side by side, not 3'):
+        _render(results)
+
+
+def test_sessions_of_one_postgresql_version_alone_are_refused() -> None:
+    """They are one server's sessions, which a floor compares."""
+    results = [
+        (_path('postgresql', 'a19'), _versioned('postgresql', _PG19, [1.0])),
+        (_path('postgresql', 'b19'), _versioned('postgresql', _PG19, [1.0])),
+    ]
+    with pytest.raises(ResultError, match='needs a mysql or another postgresql version session'):
+        _render(results)
+
+
+def test_two_postgresql_versions_serving_loads_of_different_dumps_are_refused() -> None:
+    """Each server holds its own copy, but both must be loads of one dump."""
+    results = [
+        (_path('postgresql', 'a19'), _versioned('postgresql', _PG19, [1.0])),
+        (
+            _path('postgresql', 'a16'),
+            _versioned('postgresql', _PG16, [1.0], copy={**_COPY, 'dump': 'e'}),
+        ),
+    ]
+    with pytest.raises(ResultError, match='copies of different dumps, layouts or schemas'):
+        _render(results)

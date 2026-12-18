@@ -54,9 +54,12 @@ SERVER_TOML = SCENARIOS_DIR / 'server.toml'
 FORMAT_VERSION = 1
 
 #: The two sides of an A/B, the scales, and the brands a result can be labeled with.
+#: MySQL, the first, is the brand a result is of unless its label names another;
+#: PostgreSQL's results are the cross-brand probe's (`benchmarks.brand_probe`) and web runs
+#: on a copy (``bench_web --brand postgresql``).
 SIDES = ('before', 'after')
 SCALES = ('fixture', 'test', 'complete')
-BRANDS = ('mysql',)
+BRANDS = ('mysql', 'postgresql')
 
 #: The run kinds of an incremental update into an import generation: the update, from the
 #: generation's start to its stamp, and the switch, with the purge after it.
@@ -108,7 +111,7 @@ PINNED_ENVIRONMENT_DEFAULTS: dict[str, Any] = {
 
 _RESULT_NAME = re.compile(
     r'^(?P<date>\d{4}-\d{2}-\d{2})_(?P<pr>PR-[0-9A-Za-z]+)_(?P<side>before|after)_'
-    r'(?P<scale>fixture|test|complete)_(?P<brand>mysql)_(?P<session>[0-9A-Za-z]+)\.json$'
+    r'(?P<scale>fixture|test|complete)_(?P<brand>mysql|postgresql)_(?P<session>[0-9A-Za-z]+)\.json$'
 )
 
 
@@ -155,7 +158,7 @@ class Label:
         pr: The PR being measured, ``PR-nn``.
         side: ``before`` (the base) or ``after`` (the head).
         scale: ``fixture``, ``test`` or ``complete``.
-        brand: The database brand; always ``mysql`` until a second brand exists.
+        brand: The database brand, one of `BRANDS`.
         session: A short label the executor chooses so two sessions on one day differ.
     """
 
@@ -195,7 +198,15 @@ def parse_label(name: str) -> Label:
     return Label(**match.groupdict())
 
 
-def make_label(*, pr: str, side: str, scale: str, session: str, date: str | None = None) -> Label:
+def make_label(
+    *,
+    pr: str,
+    side: str,
+    scale: str,
+    session: str,
+    date: str | None = None,
+    brand: str = BRANDS[0],
+) -> Label:
     """Build a label, checking each part the way `parse_label` would.
 
     Parameters:
@@ -204,6 +215,7 @@ def make_label(*, pr: str, side: str, scale: str, session: str, date: str | None
         scale: ``fixture``, ``test`` or ``complete``.
         session: Letters and digits only.
         date: ``YYYY-MM-DD``, or None for today.
+        brand: One of `BRANDS`; ``mysql``, the brand OPUS runs on, unless another is named.
 
     Returns:
         The label.
@@ -216,7 +228,7 @@ def make_label(*, pr: str, side: str, scale: str, session: str, date: str | None
         pr=pr,
         side=side,
         scale=scale,
-        brand=BRANDS[0],
+        brand=brand,
         session=session,
     )
     parse_label(label.file_name)

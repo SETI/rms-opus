@@ -28,6 +28,21 @@ def test_a_label_names_its_file_and_reads_back() -> None:
     assert results.parse_label(label.file_name) == label
 
 
+def test_a_postgresql_label_names_its_file_and_reads_back() -> None:
+    """A label of the second brand survives the trip through its file name."""
+    label = results.make_label(
+        pr='PR-00', side='before', scale='test', session='a', date='2026-11-03', brand='postgresql'
+    )
+    assert label.file_name == '2026-11-03_PR-00_before_test_postgresql_a.json'
+    assert results.parse_label(label.file_name) == label
+
+
+def test_a_label_of_an_unknown_brand_is_refused() -> None:
+    """A brand outside `BRANDS` cannot be read back, so it is not made."""
+    with pytest.raises(ResultError, match='is not a result file name'):
+        results.make_label(pr='PR-00', side='before', scale='test', session='a', brand='oracle')
+
+
 @pytest.mark.parametrize(
     'name',
     [

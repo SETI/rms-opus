@@ -24,7 +24,12 @@ Subcommands, each printing one JSON value on standard output:
 ``settings``
     Prints the cache backend and location, ``CACHE_MIDDLEWARE_SECONDS``, and the
     transaction isolation level of a database connection, as the side's settings
-    produce them under ``OPUS_CONFIG``.
+    produce them under ``OPUS_CONFIG``, on whichever brand it names.
+
+``origins PACKAGE...``
+    Prints, for each named top-level package, the directory the interpreter finds it
+    in, or null where it finds no such package. Finds them without importing them, so
+    it needs no configuration.
 """
 
 import argparse
@@ -91,7 +96,10 @@ def _settings() -> dict[str, object]:
     django.setup()
     cache = settings.CACHES['default']
     with connection.cursor() as cursor:
-        cursor.execute('SELECT @@SESSION.transaction_isolation')
+        if connection.vendor == 'postgresql':
+            cursor.execute('SHOW transaction_isolation')
+        else:
+            cursor.execute('SELECT @@SESSION.transaction_isolation')
         isolation = cursor.fetchone()[0]
     return {
         'cache_backend': cache['BACKEND'],
@@ -101,6 +109,26 @@ def _settings() -> dict[str, object]:
     }
 
 
+def _origins(packages: list[str]) -> dict[str, str | None]:
+    """Report the directory the interpreter finds each package in, without importing it.
+
+    Parameters:
+        packages: Top-level package names.
+
+    Returns:
+        Each name, mapped to the directory of its ``__init__.py``, or to None where the
+        interpreter finds no such package or one without that file.
+    """
+    import importlib.util
+
+    origins: dict[str, str | None] = {}
+    for name in packages:
+        spec = importlib.util.find_spec(name)
+        origin = None if spec is None else spec.origin
+        origins[name] = None if origin is None else os.path.dirname(origin)
+    return origins
+
+
 def main() -> None:
     """Answer the one question named on the command line."""
     parser = argparse.ArgumentParser(prog='side_probe')
@@ -108,8 +136,16 @@ def main() -> None:
     expand = commands.add_parser('expand')
     expand.add_argument('groups')
     commands.add_parser('settings')
+    origins = commands.add_parser('origins')
+    origins.add_argument('packages', nargs='+')
     args = parser.parse_args()
-    answer: object = _expand(args.groups) if args.command == 'expand' else _settings()
+    answer: object
+    if args.command == 'expand':
+        answer = _expand(args.groups)
+    elif args.command == 'origins':
+        answer = _origins(args.packages)
+    else:
+        answer = _settings()
     sys.stdout.write(json.dumps(answer) + '\n')
 
 

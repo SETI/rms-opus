@@ -1,0 +1,518 @@
+"""What the probe does with each captured statement, and what it sends for it on each brand."""
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from benchmarks import brand_copy, query_capture
+from benchmarks.brand_copy import CopyError, VerifiedCopy
+from benchmarks.brand_probe import (
+    Part,
+    ProbeKind,
+    load_cold_start_limits,
+    load_variants,
+    main,
+    mysql_session_setup,
+    top_level_clauses,
+)
+from benchmarks.brand_probe._catalog import ProbeBlock, select_blocks, setting_name
+from benchmarks.brand_probe._cli import cold_start_limit
+from benchmarks.brand_probe._script import (
+    MYSQL_DIALECT,
+    POSTGRESQL_DIALECT,
+    Dialect,
+    Unit,
+    describe_session,
+    scratch_schema_statements,
+)
+from benchmarks.brand_probe._targets import MysqlTarget, PostgresTarget
+from benchmarks.pg_dialect import session_settings
+from tests.benchmarks.conftest import (
+    BLOCK,
+    BLOCKS,
+    BUILD,
+    CAPTURE,
+    HINTED,
+    PROFILE_JSON,
+    SCHEMA,
+    probe_script,
+)
+
+STATEMENT = {statement.position: statement for statement in BLOCK.statements}
+_script = probe_script
+
+
+def _units(brand: str, position: int) -> tuple[Unit, ...]:
+    """Return one brand's units of one statement of the test block."""
+    return probe_script(brand).units(STATEMENT[position])
+
+
+@pytest.mark.parametrize(
+    ('text', 'expected'),
+    [
+        ('SELECT a FROM t ORDER BY a LIMIT 3', (True, True, False)),
+        ('SELECT ROW_NUMBER() OVER (ORDER BY a) FROM t', (False, False, False)),
+        ('SELECT a FROM (SELECT a FROM t ORDER BY a LIMIT 1) AS s', (False, False, False)),
+        ('SELECT a FROM t WHERE a = 1 FOR SHARE', (False, False, True)),
+        ('SELECT a FROM t /* ORDER BY a */', (False, False, False)),
+        ('SELECT a FROM t FOR UPDATE', (False, False, True)),
+    ],
+    ids=['order-and-limit', 'window-order', 'subquery', 'for-share', 'comment', 'for-update'],
+)
+def test_only_top_level_clauses_count(text: str, expected: tuple[bool, bool, bool]) -> None:
+    """An ORDER BY inside a window or a subquery does not order the statement's rows."""
+    clauses = top_level_clauses(text)
+    assert (clauses.order_by, clauses.limit, clauses.locking) == expected
+
+
+def test_every_statement_is_given_what_the_probe_does_with_it() -> None:
+    """Reads, locking reads and builds run; plain writes, refusals and session state do not."""
+    assert [statement.kind for statement in BLOCK.statements] == [
+        ProbeKind.NOT_REPLAYED,
+        ProbeKind.READ,
+        ProbeKind.LOCKING_READ,
+        ProbeKind.BUILD,
+        ProbeKind.WRITE,
+        ProbeKind.REFUSED,
+        ProbeKind.READ,
+        ProbeKind.NOT_REPLAYED,
+        ProbeKind.NOT_REPLAYED,
+    ]
+
+
+def test_a_build_is_judged_by_its_select_s_clauses() -> None:
+    """The ORDER BY inside ROW_NUMBER() orders the numbering, not the rows."""
+    assert STATEMENT[3].clauses.order_by is False
+
+
+def test_a_catalog_entry_records_the_limit_the_statement_carried() -> None:
+    """The timeout reaches the result file beside the statement's clauses."""
+    entry = STATEMENT[6].catalog_entry()
+    assert (entry['kind'], entry['timeout_ms']) == ('read', 500)
+
+
+def test_a_refusal_is_cataloged_with_its_reason() -> None:
+    """Each refusal is listed individually with the translator's reason."""
+    assert STATEMENT[5].catalog_entry()['reason'] == 'temporary_table'
+
+
+@pytest.mark.parametrize(
+    ('text', 'expected'),
+    [
+        ('SELECT 1', None),
+        ('SET NAMES utf8mb4', 'names'),
+        ('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED', 'transaction'),
+        ('SET @@SESSION.sql_mode = DEFAULT', 'sql_mode'),
+        ('set autocommit=0', 'autocommit'),
+        ('SET LOCAL innodb_lock_wait_timeout = 5', 'innodb_lock_wait_timeout'),
+    ],
+    ids=['not-a-set', 'names', 'transaction', 'variable', 'bare', 'local'],
+)
+def test_a_set_statement_names_its_setting(text: str, expected: str | None) -> None:
+    """Statements setting one thing are recognized as setting it."""
+    assert setting_name(text) == expected
+
+
+@pytest.mark.parametrize(
+    ('text', 'message'),
+    [
+        ('SET GLOBAL max_connections = 5', 'changes the server'),
+        ('SET @@GLOBAL.max_connections = 5', 'changes the server'),
+        ('SET a = 1, b = 2', 'several settings'),
+        ('SET', 'names no setting'),
+    ],
+    ids=['global', 'global-variable', 'several', 'empty'],
+)
+def test_a_set_statement_the_setup_cannot_replay_is_refused(text: str, message: str) -> None:
+    """A server-wide or multiple SET cannot become a connection's set-up."""
+    with pytest.raises(ValueError, match=message):
+        setting_name(text)
+
+
+def test_the_mysql_set_up_is_the_last_value_of_each_setting() -> None:
+    """The state the capture leaves a connection in, in the order its settings appear."""
+    assert mysql_session_setup(CAPTURE) == (
+        'SET NAMES utf8mb4',
+        'set autocommit=1',
+        'SET SESSION innodb_lock_wait_timeout = 50',
+    )
+
+
+def test_blocks_are_selected_by_tag_in_capture_order() -> None:
+    """The order given does not change the capture's order."""
+    chosen = select_blocks(BLOCKS, ['autocomplete.y/prefix', 'search.x/count'])
+    assert [block.tag for block in chosen] == ['search.x/count', 'autocomplete.y/prefix']
+
+
+def test_an_unknown_block_is_refused() -> None:
+    """A misspelt tag would otherwise run nothing."""
+    with pytest.raises(ValueError, match=r'has no block search\.typo'):
+        select_blocks(BLOCKS, ['search.typo'])
+
+
+def test_a_read_is_one_unit_timed_through_its_fetch() -> None:
+    """A read sends nothing outside the clock on either brand."""
+    unit = _units('postgresql', 1)[0]
+    assert (unit.part, unit.before, unit.fetch, unit.after) == (Part.STATEMENT, (), True, ())
+
+
+def test_mysql_keeps_the_execution_time_hint_in_the_statement() -> None:
+    """MySQL limits the statement itself, so nothing is set around it."""
+    unit = _units('mysql', 6)[0]
+    assert (unit.before, unit.timed, unit.after) == ((), (HINTED,), ())
+
+
+def test_postgresql_sets_the_same_limit_around_the_statement() -> None:
+    """The limit is set before the clock and lifted after it."""
+    unit = _units('postgresql', 6)[0]
+    assert (unit.before, unit.timed, unit.after) == (
+        ('SET statement_timeout TO 500',),
+        ('SELECT "t"."id" FROM "t"',),
+        ('RESET statement_timeout',),
+    )
+
+
+@pytest.mark.parametrize(
+    ('brand', 'begin'), [('mysql', 'START TRANSACTION'), ('postgresql', 'BEGIN')]
+)
+def test_a_locking_read_runs_in_a_transaction_rolled_back(brand: str, begin: str) -> None:
+    """No row stays locked after the measurement."""
+    unit = _units(brand, 2)[0]
+    assert (unit.before, unit.after, unit.recover) == ((begin,), ('ROLLBACK',), ('ROLLBACK',))
+
+
+def test_a_build_is_the_insert_then_its_select_alone() -> None:
+    """The build runs at the statement's place; the SELECT alone follows it."""
+    assert [unit.part for unit in _units('postgresql', 3)] == [Part.BUILD, Part.SELECT]
+
+
+def test_a_postgresql_build_inserts_into_an_empty_copy_of_its_target() -> None:
+    """The scratch table is created and dropped outside the clock, which stops at the commit."""
+    build = _units('postgresql', 3)[0]
+    scratch = '"bench_probe_scratch"."search_results"'
+    assert (build.before, build.timed, build.after, build.recover) == (
+        (
+            f'DROP TABLE IF EXISTS {scratch}',
+            f'CREATE TABLE {scratch} (LIKE "bench_x"."search_results" INCLUDING ALL)',
+            'BEGIN',
+        ),
+        (
+            f'INSERT INTO {scratch} ("search_id","sort_order","obs_general_id") SELECT 7,'
+            'ROW_NUMBER() OVER (ORDER BY "t"."n" ASC NULLS FIRST,"t"."id" ASC),"t"."id" FROM "t"',
+            'COMMIT',
+        ),
+        (f'DROP TABLE IF EXISTS {scratch}',),
+        ('ROLLBACK', f'DROP TABLE IF EXISTS {scratch}'),
+    )
+
+
+def test_a_mysql_build_inserts_the_captured_select() -> None:
+    """MySQL's copy of the target is made by CREATE TABLE ... LIKE."""
+    build = _units('mysql', 3)[0]
+    scratch = '`bench_probe_scratch`.`search_results`'
+    assert (build.before[1], build.timed[0]) == (
+        f'CREATE TABLE {scratch} LIKE `bench_x`.`search_results`',
+        f'INSERT INTO {scratch} (`search_id`,`sort_order`,`obs_general_id`) '
+        + BUILD.split(') ', 1)[1],
+    )
+
+
+@pytest.mark.parametrize('position', [0, 4, 5], ids=['session-state', 'write', 'refused'])
+def test_a_statement_not_executed_has_no_unit(position: int) -> None:
+    """Plain writes, refusals and statements not replayed are only counted."""
+    assert _units('postgresql', position) == ()
+
+
+def test_postgresql_set_up_selects_the_schema_then_the_variant() -> None:
+    """A variant's settings follow the translator's session settings."""
+    assert _script('postgresql').setup({'random_page_cost': '1.1'}) == (
+        *session_settings(SCHEMA),
+        "SET random_page_cost TO '1.1'",
+    )
+
+
+def test_mysql_set_up_is_the_capture_s_session_state() -> None:
+    """Every MySQL connection starts where the capture's connections were left."""
+    assert _script('mysql').setup({}) == mysql_session_setup(CAPTURE)
+
+
+def test_mysql_has_no_planner_variant() -> None:
+    """A variant is PostgreSQL's alone."""
+    with pytest.raises(ValueError, match='MySQL has no planner variant'):
+        _script('mysql').setup({'random_page_cost': '1.1'})
+
+
+def test_a_variant_setting_must_be_a_name() -> None:
+    """The setting's name is written into a statement, so it must be a plain name."""
+    with pytest.raises(ValueError, match='is not a setting name'):
+        _script('postgresql').setup({'x; DROP TABLE t': '1'})
+
+
+@pytest.mark.parametrize(
+    ('brand', 'create', 'drop'),
+    [
+        (
+            'mysql',
+            ('CREATE DATABASE `s`', 'CREATE TABLE `s`.`brand_probe_scratch_mark` (id INTEGER)'),
+            'DROP DATABASE IF EXISTS `s`',
+        ),
+        (
+            'postgresql',
+            ('CREATE SCHEMA "s"', 'CREATE TABLE "s"."brand_probe_scratch_mark" (id INTEGER)'),
+            'DROP SCHEMA IF EXISTS "s" CASCADE',
+        ),
+    ],
+)
+def test_the_scratch_schema_is_created_marked_and_dropped(
+    brand: str, create: tuple[str, str], drop: str
+) -> None:
+    """Builds write into a schema of the probe's own, which carries its mark."""
+    dialect = MYSQL_DIALECT if brand == 'mysql' else POSTGRESQL_DIALECT
+    scratch = scratch_schema_statements(dialect, 's')
+    assert (scratch.create, scratch.drop) == (create, drop)
+
+
+@pytest.mark.parametrize('dialect', [MYSQL_DIALECT, POSTGRESQL_DIALECT], ids=['mysql', 'pg'])
+def test_the_scratch_schema_and_its_mark_are_looked_up_by_parameter(dialect: Dialect) -> None:
+    """Both brands answer the two counts from ``information_schema``, the names passed apart."""
+    scratch = scratch_schema_statements(dialect, 's')
+    assert (scratch.exists, scratch.marked) == (
+        'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = %s',
+        'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = %s AND table_name = %s',
+    )
+
+
+def test_the_description_says_how_the_scratch_schema_is_checked() -> None:
+    """A schema of the name that the probe did not make is refused, which ``show`` says."""
+    text = describe_session(_script('mysql'), [BLOCK], {})
+    assert text.splitlines()[0] == (
+        '-- once, untimed: refused if bench_probe_scratch exists without '
+        'brand_probe_scratch_mark; dropped first if it has it'
+    )
+
+
+def test_the_description_marks_only_the_fetching_statement() -> None:
+    """A build's insert and commit are timed, and neither fetches."""
+    lines = _script('postgresql').describe(BLOCK, {}).splitlines()
+    assert [line for line in lines if line.endswith('-- timed')] == [
+        line for line in lines if line.startswith(('INSERT', 'COMMIT'))
+    ]
+
+
+@pytest.mark.parametrize(
+    ('brand', 'expected'),
+    [
+        ('mysql', ['DROP TABLE IF EXISTS `bench_probe_scratch`.`search_results`']),
+        (
+            'postgresql',
+            [
+                'RESET statement_timeout',
+                'DROP TABLE IF EXISTS "bench_probe_scratch"."search_results"',
+            ],
+        ),
+    ],
+)
+def test_a_kept_connection_is_cleaned_up_after_each_execution(
+    brand: str, expected: list[str]
+) -> None:
+    """The limit lifted where the brand sets one, and each build's scratch table dropped."""
+    assert list(_script(brand).clean_up(BLOCK)) == expected
+
+
+def test_the_description_ends_with_the_clean_up() -> None:
+    """What a kept connection is sent after each execution is shown, marked."""
+    lines = _script('postgresql').describe(BLOCK, {}).splitlines()
+    assert lines[-2:] == [
+        'RESET statement_timeout;  -- clean-up',
+        'DROP TABLE IF EXISTS "bench_probe_scratch"."search_results";  -- clean-up',
+    ]
+
+
+def test_the_description_names_what_is_not_executed() -> None:
+    """A refusal appears with its reason, where it stands in the block."""
+    lines = _script('postgresql').describe(BLOCK, {}).splitlines()
+    assert '-- search.x/count#5 refused: temporary_table' in lines
+
+
+def test_the_repository_s_variants_are_read() -> None:
+    """The variant list is data: the planner variants of the scenarios directory."""
+    variants = load_variants()
+    assert [(v.name, v.brand, dict(v.settings), v.passes) for v in variants] == [
+        ('random_page_cost_1_1', 'postgresql', {'random_page_cost': '1.1'}, ('warm',)),
+        (
+            'parallel_query_off',
+            'postgresql',
+            {'max_parallel_workers_per_gather': '0'},
+            ('warm',),
+        ),
+    ]
+
+
+def test_the_repository_s_cold_start_limits_name_each_brand_s_figure() -> None:
+    """Each brand's cold start is checked by the figure its target reports."""
+    limits = load_cold_start_limits()
+    assert {brand: sorted(figures) for brand, figures in limits.items()} == {
+        'mysql': [MysqlTarget.COLD_FIGURE],
+        'postgresql': [PostgresTarget.COLD_FIGURE],
+    }
+
+
+@pytest.mark.parametrize(
+    ('text', 'message'),
+    [
+        ('[cold_start.oracle]\npages = 1\n', 'is not a table of a brand'),
+        ('[cold_start.mysql]\npages = -1\n', 'cold_start.mysql.pages is -1'),
+        ('[cold_start.mysql]\npages = 1.5\n', 'cold_start.mysql.pages is 1.5'),
+        ('[cold_start.mysql]\npages = true\n', 'cold_start.mysql.pages is True'),
+    ],
+    ids=['brand', 'negative', 'fraction', 'boolean'],
+)
+def test_a_malformed_cold_start_limit_is_refused(tmp_path: Path, text: str, message: str) -> None:
+    """A limit no start could be checked against is refused before anything runs."""
+    path = tmp_path / 'probe.toml'
+    path.write_text(text, encoding='utf-8')
+    with pytest.raises(ValueError, match=re.escape(message)):
+        load_cold_start_limits(path)
+
+
+def test_a_brand_without_a_limit_runs_no_cold_pass() -> None:
+    """A cold pass that cannot be checked is refused, naming the setting it lacks."""
+    with pytest.raises(ValueError, match=re.escape('sets no cold_start.mysql.pages')):
+        cold_start_limit({'postgresql': {'pages': 1}}, 'mysql', 'pages')
+
+
+@pytest.mark.parametrize(
+    ('text', 'message'),
+    [
+        ('[[variants]]\nbrand = "postgresql"\npasses = ["warm"]\nsettings = {a = "1"}\n', 'a name'),
+        (
+            '[[variants]]\nname = "baseline"\nbrand = "postgresql"\npasses = ["warm"]\n'
+            'settings = {a = "1"}\n',
+            'a name',
+        ),
+        (
+            '[[variants]]\nname = "v"\nbrand = "oracle"\npasses = ["warm"]\nsettings = {a = "1"}\n',
+            'brand',
+        ),
+        (
+            '[[variants]]\nname = "v"\nbrand = "postgresql"\npasses = ["hot"]\nsettings = {a = "1"}\n',
+            'passes',
+        ),
+        ('[[variants]]\nname = "v"\nbrand = "postgresql"\npasses = ["warm"]\n', 'no settings'),
+    ],
+    ids=['unnamed', 'named-baseline', 'brand', 'pass', 'no-settings'],
+)
+def test_a_malformed_variant_is_refused(tmp_path: Path, text: str, message: str) -> None:
+    """A variant the session could not run is refused before anything runs."""
+    path = tmp_path / 'variants.toml'
+    path.write_text(text, encoding='utf-8')
+    with pytest.raises(ValueError, match=message):
+        load_variants(path)
+
+
+@pytest.fixture
+def capture_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """Write the test capture and a profile, and verify a copy with it, as ``show`` reads them.
+
+    The profile lies outside the copy's directory, as one named by ``brand_copy --profile``
+    does, so only the path the verification records can find it.
+    """
+    capture = tmp_path / 'queries.sql'
+    query_capture.write_capture(capture, CAPTURE)
+    copy = tmp_path / 'copy'
+    copy.mkdir()
+    profile = tmp_path / 'elsewhere.json'
+    profile.write_text(json.dumps(PROFILE_JSON), encoding='utf-8')
+    digest = hashlib.sha256(profile.read_bytes()).hexdigest()
+
+    def read_verified_copy(directory: Path, database: str) -> VerifiedCopy:
+        if directory != copy:
+            raise CopyError(f'{directory} holds no verification of database {database}')
+        return VerifiedCopy(directory, SCHEMA, f'{SCHEMA}_reload', database, 'C', profile, digest)
+
+    monkeypatch.setattr(brand_copy, 'read_verified_copy', read_verified_copy)
+    return capture, copy
+
+
+def test_a_profile_changed_since_its_verification_is_refused(
+    capture_files: tuple[Path, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The bytes read must be the ones verified, even when the file changes after the check."""
+    (tmp_path / 'elsewhere.json').write_text(json.dumps(PROFILE_JSON) + '\n', encoding='utf-8')
+    status = main(_show(capture_files, '--brand', 'mysql'))
+    assert status == 1
+    assert 'changed after the copy was verified' in capsys.readouterr().err
+
+
+def _show(files: tuple[Path, Path], *extra: str) -> list[str]:
+    """Return the ``show`` command line for the test capture."""
+    return ['show', '--capture', str(files[0]), '--copy', str(files[1]), *extra]
+
+
+@pytest.mark.parametrize(
+    ('mysql_copy', 'schema'),
+    [((), f'{SCHEMA}_reload'), (('--mysql-copy', 'source'), SCHEMA)],
+    ids=['reload', 'source'],
+)
+def test_mysql_is_timed_on_the_reload_unless_the_source_is_asked_for(
+    capture_files: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+    mysql_copy: tuple[str, ...],
+    schema: str,
+) -> None:
+    """The reload went through the same bulk load as PostgreSQL's copy; the source is the control."""
+    main(_show(capture_files, '--brand', 'mysql', *mysql_copy))
+    assert f'LIKE `{schema}`.`search_results`' in capsys.readouterr().out
+
+
+def test_an_unverified_copy_is_refused(
+    capture_files: tuple[Path, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nothing is timed on a copy whose verification is not clean."""
+    status = main(_show((capture_files[0], tmp_path), '--brand', 'mysql'))
+    assert status == 1
+    assert 'holds no verification of database opus_probe' in capsys.readouterr().err
+
+
+def test_show_prints_what_a_session_sends(
+    capture_files: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Show prints the statements of the variant asked for, connecting to nothing."""
+    status = main(
+        _show(capture_files, '--brand', 'postgresql', '--variant', 'random_page_cost_1_1')
+    )
+    out = capsys.readouterr().out
+    assert status == 0
+    assert "SET random_page_cost TO '1.1';  -- setup" in out.splitlines()
+
+
+def test_show_refuses_an_unknown_block(
+    capture_files: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The refusal is a message and a failing status, not a traceback."""
+    status = main(_show(capture_files, '--brand', 'mysql', '--block', 'search.typo'))
+    assert status == 1
+    assert 'the capture has no block search.typo' in capsys.readouterr().err
+
+
+def test_show_refuses_a_variant_of_the_other_brand(
+    capture_files: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """MySQL has no planner variant to show."""
+    status = main(_show(capture_files, '--brand', 'mysql', '--variant', 'random_page_cost_1_1'))
+    assert status == 1
+    assert 'no mysql variant is named random_page_cost_1_1' in capsys.readouterr().err
+
+
+def test_a_block_s_family_is_its_scenario() -> None:
+    """Blocks are totaled by the scenario they came from."""
+    assert [block.family for block in BLOCKS] == ['search', 'autocomplete']
+
+
+def test_a_block_s_executed_statements_are_its_reads_and_builds() -> None:
+    """Only what runs is executed."""
+    block: ProbeBlock = BLOCK
+    assert [statement.position for statement in block.executed] == [1, 2, 3, 6]

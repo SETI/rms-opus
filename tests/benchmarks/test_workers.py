@@ -9,7 +9,7 @@ import pytest
 
 from benchmarks import gunicorn_hooks
 from benchmarks.app_servers import GunicornServer
-from benchmarks.bench_web import Client, WebRunError, unserved, warm_every_worker
+from benchmarks.web_requests import Client, WebRunError, unserved, warm_every_worker
 
 
 def _gunicorn(served_log: Path) -> GunicornServer:

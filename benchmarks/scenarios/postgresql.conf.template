@@ -1,0 +1,61 @@
+# The harness-owned PostgreSQL server's configuration: the tuning baseline in
+# docs/dev_guide_benchmarks.rst. pg_server.py fills in the bracketed names and writes
+# the result over the data directory's postgresql.conf at every start. The settings
+# fall in three groups: access, which keeps the server to the account running the
+# harness; rules PostgreSQL's documentation states, applied to the memory budget in
+# server.toml, each with the rule and its page beside it; and parity with the MySQL
+# baseline, where a setting is matched to the MySQL server's rather than taken from
+# PostgreSQL's documentation, which the comment beside it says. Every setting not
+# named here is the server's default.
+
+# No TCP listener: everything the harness runs connects through the socket, in the
+# data root, which only the account running the harness can reach. "If the list is
+# empty, the server does not listen on any IP interface at all."
+# https://www.postgresql.org/docs/19/runtime-config-connection.html#GUC-LISTEN-ADDRESSES
+listen_addresses = ''
+# https://www.postgresql.org/docs/19/runtime-config-connection.html#GUC-UNIX-SOCKET-DIRECTORIES
+unix_socket_directories = '{socket_dir}'
+# "0700 (only user)".
+# https://www.postgresql.org/docs/19/runtime-config-connection.html#GUC-UNIX-SOCKET-PERMISSIONS
+unix_socket_permissions = 0700
+
+# Sized from the memory budget. "If you have a dedicated database server with 1GB or
+# more of RAM, a reasonable starting value for shared_buffers is 25% of the memory in
+# your system." Below 1 GiB of budget the documentation names no figure, and the
+# default (128MB) is kept.
+# https://www.postgresql.org/docs/19/runtime-config-resource.html#GUC-SHARED-BUFFERS
+shared_buffers = {shared_buffers}
+# The planner's assumption about the cache available to a query: "you should consider
+# both PostgreSQL's shared buffers and the portion of the kernel's disk cache that will
+# be used for PostgreSQL data files". The server runs in a systemd scope whose
+# MemoryMax is the budget, so the two together are the budget.
+# https://www.postgresql.org/docs/19/runtime-config-query.html#GUC-EFFECTIVE-CACHE-SIZE
+effective_cache_size = {effective_cache_size}
+
+# No WAL beyond crash recovery, as the MySQL baseline has no binary log: "minimal
+# removes all logging except the information required to recover from a crash or
+# immediate shutdown". The server "will not even start in this mode if
+# max_wal_senders is non-zero", and that setting's default is 10.
+# https://www.postgresql.org/docs/19/runtime-config-wal.html#GUC-WAL-LEVEL
+# https://www.postgresql.org/docs/19/runtime-config-replication.html#GUC-MAX-WAL-SENDERS
+wal_level = minimal
+max_wal_senders = 0
+
+# Durability as the MySQL baseline has it (InnoDB flushes its log at every commit and
+# keeps its doublewrite buffer). These are the defaults, stated so a result can be read
+# without the server.
+# https://www.postgresql.org/docs/19/runtime-config-wal.html#GUC-FSYNC
+# https://www.postgresql.org/docs/19/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT
+# https://www.postgresql.org/docs/19/runtime-config-wal.html#GUC-FULL-PAGE-WRITES
+fsync = on
+synchronous_commit = on
+full_page_writes = on
+
+# Parity with the MySQL baseline, not a documentation rule. The two servers'
+# crash-recovery logs are given the same size, so that neither checkpoints more often
+# than the other merely because of a default: max_wal_size is the redo log capacity the
+# MySQL baseline gives the same budget (innodb_dedicated_server's rule, computed by
+# bench_server.redo_log_capacity). PostgreSQL's documentation gives no sizing figure
+# for it; its default is 1GB.
+# https://www.postgresql.org/docs/19/runtime-config-wal.html#GUC-MAX-WAL-SIZE
+max_wal_size = {max_wal_size}

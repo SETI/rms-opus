@@ -20,7 +20,8 @@ request for the first time pays its own first-use costs. Before the warm repetit
 harness therefore **warms every worker**: it reissues the scenario's requests, with the
 scenario's cookies, as many at a time as the server has request slots (so that no one
 worker can take them all), until the served log shows that every worker has served
-every one of them, and refuses the run if `WARMUP_MAX_ROUNDS` rounds do not get there.
+every one of them, and refuses the run if
+`benchmarks.web_requests.WARMUP_MAX_ROUNDS` rounds do not get there.
 The concurrency scenario's users' requests are warmed the same way.
 
 Before anything is measured the harness asks the side's settings, in the same
@@ -48,12 +49,33 @@ Every command holds the server's web-runs lock shared while it runs, and a gener
 switch holds it exclusive (`benchmarks.bench_server.MysqlServer.web_runs_held`), so a
 switch never empties the tables a web run is measuring.
 
+**On PostgreSQL.** ``--brand postgresql`` serves a copy of the MySQL import, loaded into
+the harness's PostgreSQL server in the application layout, from the database
+``--database`` names, under the result label of that brand. The scenarios, both passes,
+the worker warm-up and every check on a scenario are the same; the copy's search tables
+are emptied by the harness, each db-cold reset is the server's cold restart checked
+against ``scenarios/brand_probe.toml``'s limit, the rows the runs write are put back when
+the command ends, and what only MySQL records is left out and named in the result
+(`benchmarks.web_postgresql`). The command refuses ``--promotion-carts`` and
+``--app-cold-only`` there, and refuses to run while the harness's MySQL server runs.
+``--server-file`` names a file of ``server.toml``'s form to read the PostgreSQL server
+from, a second installation's, and every step on PostgreSQL goes to that server.
+``--memory-scope`` holds a MySQL run to the same terms: its server in its memory scope,
+the PostgreSQL server stopped. Either way each run records the largest ``memory.peak``
+its server's scope reached, and ``benchmarks.compare --brands`` sets sessions of the two
+brands side by side (`benchmarks.web_brands`).
+
 **A thread sweep.** ``--threads``, ``--users`` and ``--concurrency-only`` replace
 ``web.toml``'s threads per worker and concurrent users, and drop its sequential
 scenarios (`benchmarks.web_scenarios.with_overrides`); the environment records all three,
 and ``benchmarks.compare --sweep`` sets one session per thread count side by side. Every
 request slot keeps a database connection, so the command refuses a server whose
-``max_connections`` could not hold them all (`benchmarks.bench_server.require_connection_room`).
+``max_connections`` could not hold them all (`benchmarks.web_command.require_connection_room`).
+
+This module holds `WebBench`, which resets the servers and times the scenarios, and the
+command line. The requests and their checks are `benchmarks.web_requests`'s, the side's
+import steps and the promotion `benchmarks.web_import_steps`'s, and what a command does
+around its runs `benchmarks.web_command`'s.
 
 Example, one side's web runs at fixture scale against the schema its import built::
 
@@ -64,56 +86,70 @@ Example, one side's web runs at fixture scale against the schema its import buil
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import contextlib
-import http.cookiejar
-import json
-import math
 import sys
-import threading
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from benchmarks import web_postgresql
 from benchmarks.app_servers import GunicornServer, MemcachedServer, ServerError
 from benchmarks.bench_server import (
     SCHEMA_ROW_READY_STATE,
+    SERVER_TOML,
     MysqlServer,
     counter_deltas,
     global_status,
     load_server_config,
     query,
     reexec_with_socket,
-    require_connection_room,
-    restamp_version,
-    server_environment,
 )
-from benchmarks.import_scenarios import holdings_for
+from benchmarks.brand_copy import DEFAULT_DATABASE
+from benchmarks.brand_probe import load_cold_start_limits
+from benchmarks.memory_scope import ScopeMemory, ScopePeak
 from benchmarks.monitor import read_kb
-from benchmarks.opus_config_file import write_opus_config
+from benchmarks.opus_config_file import MYSQL_SECTION, write_opus_config
+from benchmarks.pg_server import PostgresServer, load_postgres_config
 from benchmarks.results import (
-    RESULTS_DIR,
+    BRANDS,
     SCALES,
     SIDES,
     Label,
-    append_runs,
     host_environment,
-    load_result,
     make_label,
     new_run,
     p95,
     scenario_hash,
 )
-from benchmarks.sides import Side, SideError, Spelling, require_no_pythonpath
+from benchmarks.sides import Side, Spelling, measured_side, require_no_pythonpath
+from benchmarks.web_command import (
+    brand_refusals,
+    cold_states,
+    deploy_steps,
+    hold_served_server,
+    make_runs,
+    make_runs_on_copy,
+    require_connection_room,
+    served_server_facts,
+    side_schema,
+)
+from benchmarks.web_import_steps import reset_search_tables, stamp_schema_version, time_promotion
+from benchmarks.web_postgresql import PostgresWeb
+from benchmarks.web_requests import (
+    Client,
+    WebRunError,
+    issue_concurrently,
+    require_clean_scenario,
+    run_concurrency_half,
+    run_sequence,
+    warm_every_worker,
+)
 from benchmarks.web_scenarios import (
+    APP_COLD,
     COLD_STATES,
-    PAGE_LIMIT,
+    DB_COLD,
     Concurrency,
-    Request,
     Scenario,
     ScenarioError,
     WebConfig,
@@ -140,358 +176,11 @@ SCENARIO_COUNTERS = (
     'Max_execution_time_exceeded',
 )
 
-#: The cold state whose reset leaves the MySQL server running.
-APP_COLD = 'app-cold'
-
 #: How many statement shapes each scenario keeps, by total latency.
 TOP_DIGESTS = 20
 
-#: Seconds a request may take before it counts as an error.
-REQUEST_TIMEOUT_S = 3600.0
-
 #: The part of a cache backend's class path that marks Django's local-memory fallback.
 LOCMEM_MARKER = 'locmem'
-
-#: How many rounds the warm-up may take to have every worker serve every request.
-WARMUP_MAX_ROUNDS = 50
-
-#: The planted cart rows of one session, in the schema a promotion carries over from.
-PROMOTION_CART_ROWS_PER_SESSION = 100
-
-#: What every planted session key begins with.
-PROMOTION_SESSION_PREFIX = 'bench-carry-'
-
-#: What the schema a promotion carries over from is named after the served one.
-PROMOTION_SOURCE_SUFFIX = '_carry_source'
-
-#: The table that marks a schema as one the harness made to carry over from; a schema of
-#: that name without it is never dropped. It holds a row while the served schema's saved
-#: rows wait to be put back, and is empty otherwise.
-PROMOTION_SOURCE_MARK = 'bench_web_promotion_source'
-
-#: The tables a promotion replaces in the served schema, in the order they are filled.
-PROMOTION_TABLES = ('django_session', 'cart')
-
-#: What the served schema's own copy of each of `PROMOTION_TABLES` is saved under, in the
-#: schema a promotion carries over from, while a promotion is timed.
-PROMOTION_SAVED_PREFIX = 'saved_'
-
-
-class WebRunError(Exception):
-    """Raised when a web run cannot be measured as asked."""
-
-
-@dataclass
-class RequestTiming:
-    """One request as issued.
-
-    Attributes:
-        name: The request's name within its scenario.
-        url: What was requested.
-        started: When it started, from `time.perf_counter`.
-        latency_s: How long it took to the last byte of the response.
-        status: The HTTP status, or 0 when no response came.
-        body: The response body, kept only where the harness reads it.
-    """
-
-    name: str
-    url: str
-    started: float
-    latency_s: float
-    status: int
-    body: bytes = b''
-
-    @property
-    def failed(self) -> bool:
-        """Whether the request counts as an error: no response, or a status of 400 up."""
-        return self.status == 0 or self.status >= 400
-
-
-class Client:
-    """Issues requests to the application with one cookie jar, as one browser would."""
-
-    def __init__(self, base_url: str) -> None:
-        """Start a client with an empty cookie jar.
-
-        Parameters:
-            base_url: The server's root URL.
-        """
-        self.base_url = base_url
-        self.jar = http.cookiejar.CookieJar()
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
-
-    def clone(self) -> Client:
-        """Return a new client holding a copy of this one's cookies.
-
-        Returns:
-            The client, which sends the same session cookie as this one.
-        """
-        copy = Client(self.base_url)
-        for cookie in self.jar:
-            copy.jar.set_cookie(cookie)
-        return copy
-
-    def get(self, name: str, url: str) -> RequestTiming:
-        """Issue one GET and read the whole response.
-
-        ``Connection: close`` goes with every request, because gthread counts an idle
-        keep-alive connection against a worker's connections.
-
-        Parameters:
-            name: The request's name.
-            url: Its URL, relative to the server's root.
-
-        Returns:
-            Its timing and status.
-        """
-        request = urllib.request.Request(  # nosec B310 - a fixed http URL on 127.0.0.1
-            f'{self.base_url}/{url}', headers={'Connection': 'close'}
-        )
-        started = time.perf_counter()
-        status = 0
-        body = b''
-        try:
-            with self._opener.open(request, timeout=REQUEST_TIMEOUT_S) as response:  # nosec B310 - http on 127.0.0.1
-                body = response.read()
-                status = response.status
-        except urllib.error.HTTPError as err:
-            body = err.read()
-            status = err.code
-        except (urllib.error.URLError, OSError):
-            status = 0
-        return RequestTiming(name, url, started, time.perf_counter() - started, status, body)
-
-
-def result_count(timing: RequestTiming) -> int:
-    """Read the count out of a result-count response.
-
-    Parameters:
-        timing: The response to ``__api/meta/result_count.json``.
-
-    Returns:
-        The count.
-
-    Raises:
-        WebRunError: If the request failed or the response holds no count.
-    """
-    if timing.failed:
-        raise WebRunError(f'{timing.url} answered {timing.status}')
-    return int(json.loads(timing.body)['data'][0]['result_count'])
-
-
-#: What `run_sequence` can wrap each request in: given the request, its completed URL,
-#: and a function that issues it, return what issuing it returned.
-Around = Callable[[Request, str, Callable[[], RequestTiming]], RequestTiming]
-
-
-def run_sequence(
-    client: Client, scenario: Scenario, *, around: Around | None = None
-) -> list[RequestTiming]:
-    """Issue a scenario's requests one after another.
-
-    A ``pages`` scenario's last-page request is completed from its untimed result
-    count; a search with fewer than ten pages asks for its last page as the tenth.
-
-    Parameters:
-        client: The scenario's client.
-        scenario: The scenario.
-        around: Wraps each request, as the query capture does to log its statements,
-            or None.
-
-    Returns:
-        Every request's timing, untimed ones included, in order.
-    """
-    timings: list[RequestTiming] = []
-    last_page = 1
-    for request in scenario.requests:
-        url = request.url
-        if scenario.last_page_of is not None:
-            url = url.replace('{last}', str(last_page))
-            if request.name == 'page_10':
-                url = url.replace('page=10&', f'page={min(10, last_page)}&')
-
-        def issue(name: str = request.name, url: str = url) -> RequestTiming:
-            """Issue the request."""
-            return client.get(name, url)
-
-        timing = issue() if around is None else around(request, url, issue)
-        timings.append(timing)
-        if scenario.last_page_of is not None and request.name == 'build':
-            last_page = max(1, math.ceil(result_count(timing) / PAGE_LIMIT))
-    return timings
-
-
-@dataclass
-class ConcurrencyOutcome:
-    """What one half of the concurrency scenario produced.
-
-    Attributes:
-        latencies: Every request's latency.
-        failed: The requests that failed.
-        throughput_per_s: Requests per second, from the first start to the last end.
-        issued: Each request's client and URL, for the warm-up.
-    """
-
-    latencies: list[float] = field(default_factory=list)
-    failed: list[RequestTiming] = field(default_factory=list)
-    throughput_per_s: float = 0.0
-    issued: list[tuple[Client, str]] = field(default_factory=list)
-
-
-def run_concurrency_half(
-    clients: Sequence[Client], searches: Sequence[str], fanout: Sequence[Request]
-) -> ConcurrencyOutcome:
-    """Have one simulated user per search issue its fan-out, all starting together.
-
-    Parameters:
-        clients: One client per user, and so one cookie jar and session each.
-        searches: Each user's search, as a query string, in the clients' order.
-        fanout: The fan-out's requests, with ``{search}`` for the search.
-
-    Returns:
-        The latencies, failures and throughput of every user's requests together.
-    """
-    barrier = threading.Barrier(len(searches))
-    results: list[list[RequestTiming]] = [[] for _ in searches]
-
-    def user(position: int) -> None:
-        """Issue one user's fan-out once every user is ready."""
-        client = clients[position]
-        barrier.wait()
-        for request in fanout:
-            url = request.url.replace('{search}', searches[position])
-            results[position].append(client.get(request.name, url))
-
-    threads = [threading.Thread(target=user, args=(position,)) for position in range(len(searches))]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    timings = [timing for user_timings in results for timing in user_timings]
-    first = min(timing.started for timing in timings)
-    last = max(timing.started + timing.latency_s for timing in timings)
-    return ConcurrencyOutcome(
-        latencies=[timing.latency_s for timing in timings],
-        failed=[timing for timing in timings if timing.failed],
-        throughput_per_s=len(timings) / (last - first) if last > first else 0.0,
-        issued=[
-            (clients[position], timing.url)
-            for position, user_timings in enumerate(results)
-            for timing in user_timings
-        ],
-    )
-
-
-def require_clean_scenario(prefix: str, failed: Sequence[RequestTiming], evictions: int) -> None:
-    """Refuse a scenario whose timings did not measure the work it asks for.
-
-    A failed request usually answers sooner than a served one, so a change that broke a
-    scenario would time as faster; an eviction means the harness memcached was too small
-    for the scenario, so its cache state was not the one the run sets out to measure.
-
-    Parameters:
-        prefix: The scenario's metric prefix, ``web.<state>.<scenario>``.
-        failed: The scenario's requests that failed.
-        evictions: The memcached evictions during the scenario.
-
-    Raises:
-        WebRunError: If any request failed or memcached evicted anything.
-    """
-    if len(failed) > 0:
-        first = failed[0]
-        raise WebRunError(
-            f'{prefix}: {len(failed)} request(s) failed; the first, {first.name} '
-            f'({first.url}), answered {first.status or "nothing"}'
-        )
-    if evictions > 0:
-        raise WebRunError(
-            f'{prefix}: memcached evicted {evictions} item(s); raise memcached_mb in '
-            'web.toml so the scenario fits'
-        )
-
-
-def issue_concurrently(tasks: Sequence[tuple[Client, str]], concurrency: int) -> int:
-    """Issue requests, each from a copy of its client, so many at a time.
-
-    Parameters:
-        tasks: Each request's client, whose cookies it carries, and URL.
-        concurrency: How many are in flight at once.
-
-    Returns:
-        How many failed.
-    """
-    with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-        timings = list(pool.map(lambda task: task[0].clone().get('warm-up', task[1]), tasks))
-    return sum(1 for timing in timings if timing.failed)
-
-
-def warm_every_worker(
-    issued: Sequence[tuple[Client, str]],
-    *,
-    workers: Sequence[int],
-    concurrency: int,
-    served_by: Callable[[], Mapping[str, set[int]]],
-    issue: Callable[[Sequence[tuple[Client, str]], int], int],
-) -> dict[str, int]:
-    """Reissue a scenario's requests until every worker has served every one of them.
-
-    Each round reissues each request some worker has not yet served, as many times as
-    `concurrency` and with its own client's cookies, `concurrency` at a time, then asks
-    again which workers have served what. With as many requests in flight as the server
-    has request slots, no worker can take them all.
-
-    Parameters:
-        issued: Each request's client and URL, as the scenario issued them.
-        workers: Every worker's process id.
-        concurrency: The server's request slots, workers times threads.
-        served_by: Returns which workers have served each path and query string.
-        issue: Issues requests, so many at a time, and returns how many failed
-            (`issue_concurrently`).
-
-    Returns:
-        The rounds it took and the requests it issued.
-
-    Raises:
-        WebRunError: If a warm-up request fails, or `WARMUP_MAX_ROUNDS` rounds leave a
-            request some worker has not served.
-    """
-    clients: dict[str, Client] = {}
-    for client, url in issued:
-        clients.setdefault(url, client)
-    requests = 0
-    rounds = 0
-    pending = unserved(list(clients), served_by(), workers)
-    while len(pending) > 0:
-        if rounds == WARMUP_MAX_ROUNDS:
-            raise WebRunError(
-                f'after {WARMUP_MAX_ROUNDS} warm-up rounds some worker has still not '
-                f'served {pending[:5]}'
-            )
-        tasks = [(clients[url], url) for url in pending for _ in range(concurrency)]
-        failed = issue(tasks, concurrency)
-        requests += len(tasks)
-        rounds += 1
-        if failed > 0:
-            raise WebRunError(f'{failed} warm-up requests failed')
-        pending = unserved(list(clients), served_by(), workers)
-    return {'rounds': rounds, 'requests': requests}
-
-
-def unserved(
-    urls: Sequence[str], served_by: Mapping[str, set[int]], workers: Sequence[int]
-) -> list[str]:
-    """Return the URLs some worker has not served yet.
-
-    Parameters:
-        urls: The URLs, relative to the server's root, as a client issues them.
-        served_by: The workers that served each path and query string.
-        workers: Every worker's process id.
-
-    Returns:
-        The URLs, in the order given, that at least one of the workers has not served.
-    """
-    every = set(workers)
-    return [url for url in urls if not every <= served_by.get(f'/{url}', set())]
 
 
 def base_table_count(connection: Any, schema: str) -> int:
@@ -513,99 +202,6 @@ def base_table_count(connection: Any, schema: str) -> int:
     return int(tables[0][0])
 
 
-def run_import_step(
-    side: Side, arguments: Sequence[str], env: Mapping[str, str], errors_log: Path
-) -> None:
-    """Run one of the side's import steps against the served schema.
-
-    The step is held to the rule an import run is: it may log an error and still exit
-    zero, so ``ERRORS.log`` growing during it fails it too.
-
-    Parameters:
-        side: The side whose import runs the step.
-        arguments: The step's options, as the side spells them.
-        env: The environment, whose ``OPUS_CONFIG`` names the schema.
-        errors_log: The ``ERRORS.log`` under that configuration's import log directory.
-
-    Raises:
-        WebRunError: If the step exits non-zero or logs an error.
-    """
-    name = ' '.join(arguments)
-    size = errors_log.stat().st_size if errors_log.exists() else 0
-    finished = side.run(['-m', 'opus_import', *arguments], env=env)
-    if finished.returncode != 0:
-        raise WebRunError(f'{name} exited {finished.returncode}:\n{finished.stderr[-4000:]}')
-    if errors_log.exists() and errors_log.stat().st_size > size:
-        logged = errors_log.read_text(encoding='utf-8', errors='replace')[size:][:4000]
-        raise WebRunError(f'{name} logged an error:\n{logged}')
-
-
-def reset_search_tables(
-    side: Side, spelling: Spelling, env: Mapping[str, str], errors_log: Path
-) -> None:
-    """Empty a schema's search tables with the side's own reset option (`run_import_step`).
-
-    Parameters:
-        side: The side whose import runs the reset.
-        spelling: The side's spelling of it.
-        env: The environment, whose ``OPUS_CONFIG`` names the schema.
-        errors_log: The ``ERRORS.log`` under that configuration's import log directory.
-    """
-    run_import_step(side, [spelling.reset_search_tables], env, errors_log)
-
-
-def stamp_schema_version(
-    server: MysqlServer,
-    schema: str,
-    side: Side,
-    spelling: Spelling,
-    env: Mapping[str, str],
-    errors_log: Path,
-) -> int | None:
-    """Give the served schema the version row the side's web application checks for.
-
-    A schema both sides serve carries at most one version, and the two sides expect
-    different ones whenever a change raises it, so before a side's server starts the row
-    is set to that side's version (`restamp_version`). A schema with no row, which an
-    import before the version step built, gets one from the side's own
-    ``--write-schema-version``.
-
-    Parameters:
-        server: The owned server.
-        schema: The schema the side serves.
-        side: The side about to serve it.
-        spelling: The side's spelling of the version step.
-        env: The environment, whose ``OPUS_CONFIG`` names the schema.
-        errors_log: The ``ERRORS.log`` under that configuration's import log directory.
-
-    Returns:
-        The side's version, or None for a side whose code has none, which checks nothing
-        and whose schema is left as it is.
-
-    Raises:
-        WebRunError: If the side has a version but no step that writes the row, the step
-            fails, or the row's state is not ``ready``, which the harness does not
-            change, since only a finished import may set it.
-    """
-    version = side.schema_version()
-    if version is None:
-        return None
-    state = restamp_version(server, schema, version)
-    if state is None:
-        if len(spelling.write_schema_version) == 0:
-            raise WebRunError(
-                f'the side is schema version {version} but its import has no --write-schema-version'
-            )
-        run_import_step(side, spelling.write_schema_version, env, errors_log)
-    elif state != SCHEMA_ROW_READY_STATE:
-        raise WebRunError(
-            f"schema {schema}'s version row is {state!r}, not {SCHEMA_ROW_READY_STATE!r}: an import or "
-            "append to it did not finish, and the side's application would answer every "
-            'request 503'
-        )
-    return version
-
-
 class WebBench:
     """Runs one side's web runs against one schema."""
 
@@ -623,11 +219,16 @@ class WebBench:
         single_worker: bool = False,
         warm_states: frozenset[str] = frozenset(),
         cold_states: tuple[str, ...] = COLD_STATES,
+        postgres: PostgresWeb | None = None,
+        scope_reader: Callable[[], ScopeMemory] | None = None,
     ) -> None:
-        """Prepare the servers for one side; nothing is started.
+        """Prepare the servers for one side; nothing is started, and nothing written.
+
+        The side's ``OPUS_CONFIG`` is named here and written by `write_configuration`,
+        which a command calls once it holds the server it serves from.
 
         Parameters:
-            server: The owned MySQL server, running.
+            server: The owned MySQL server, running unless the run serves PostgreSQL.
             memcached: The owned memcached, not yet started.
             side: The side being measured.
             spelling: The side's spelling of the search-table reset.
@@ -642,6 +243,12 @@ class WebBench:
                 ``warm_search``.
             cold_states: The cold states a run's passes reset to, in order: both, or
                 ``app-cold`` alone for a run that never restarts the MySQL server.
+            postgres: The PostgreSQL server and copy the run serves instead of the MySQL
+                server's schema, or None to serve MySQL. Its scratch directory is then
+                ``web_postgresql`` beside MySQL's ``web``.
+            scope_reader: Reads the served server's memory scope, checked against its
+                budget, for a run to record the largest peak the scope reached; None for
+                a server outside any scope.
         """
         self.server = server
         self.memcached = memcached
@@ -650,16 +257,24 @@ class WebBench:
         self.label = label
         self.config = config
         self.schema = schema
-        run_dir = label.scratch_dir / 'web'
-        self.config_file = write_opus_config(
-            run_dir / 'opus.toml',
-            schema=schema,
-            pds3_holdings=holdings[0],
-            pds4_holdings=holdings[1],
-            run_dir=run_dir,
-            cache_location=memcached.location,
+        self.postgres = postgres
+        self.scope_reader = scope_reader
+        self.scope: ScopePeak | None = None
+        run_dir = label.scratch_dir / ('web' if postgres is None else f'web_{web_postgresql.BRAND}')
+        self.config_file = run_dir / 'opus.toml'
+        self._config_arguments: dict[str, Any] = {
+            'schema': schema,
+            'pds3_holdings': holdings[0],
+            'pds4_holdings': holdings[1],
+            'run_dir': run_dir,
+            'cache_location': memcached.location,
+            'server': MYSQL_SECTION if postgres is None else postgres.database_section(),
+        }
+        self.env = (
+            server.client_environment(self.config_file)
+            if postgres is None
+            else postgres.client_environment(self.config_file)
         )
-        self.env = server.client_environment(self.config_file)
         self.errors_log = run_dir / 'logs' / build_run.ERRORS_LOG
         self.gunicorn = GunicornServer(
             python=side.python,
@@ -679,11 +294,25 @@ class WebBench:
         self.promotion_source: str | None = None
         self.restore_pending = False
 
+    def write_configuration(self) -> None:
+        """Write the side's ``OPUS_CONFIG``, which every gunicorn start reads.
+
+        The file is the label's, so a command writes it only once it holds the server it
+        serves from: on PostgreSQL that lock is exclusive, and a second command of the
+        same label, refused the lock, has not replaced the file of the one running.
+        """
+        write_opus_config(self.config_file, **self._config_arguments)
+
     @property
     def connection(self) -> Any:
-        """The harness's own connection, opened again after a database restart."""
+        """The harness's own connection, opened again after a database restart.
+
+        On PostgreSQL it is to the copy's database.
+        """
         if self._connection is None:
-            self._connection = self.server.connect()
+            self._connection = (
+                self.server.connect() if self.postgres is None else self.postgres.connect()
+            )
         return self._connection
 
     def _close_connection(self) -> None:
@@ -719,24 +348,94 @@ class WebBench:
         return settings
 
     def reset_search_tables(self) -> None:
-        """Empty the search tables with the side's own reset option."""
-        reset_search_tables(self.side, self.spelling, self.env, self.errors_log)
+        """Empty the search tables before a scenario.
+
+        On MySQL the side's own reset option empties them; on PostgreSQL, whose import
+        refuses the side's option, the harness does
+        (`benchmarks.web_postgresql.PostgresWeb.reset_search_tables`).
+        """
+        if self.postgres is None:
+            reset_search_tables(self.side, self.spelling, self.env, self.errors_log)
+        else:
+            self.postgres.reset_search_tables(self.connection)
 
     def stamp_schema_version(self) -> int | None:
         """Give the schema the version row this side checks for (`stamp_schema_version`).
 
+        On PostgreSQL the copy's row is restamped the same way
+        (`benchmarks.web_postgresql.PostgresWeb.restamp_version`); a copy without one is
+        refused, since only the import, which refuses PostgreSQL, writes one.
+
         Returns:
             The side's version, or None for a side whose code has none.
-        """
-        return stamp_schema_version(
-            self.server, self.schema, self.side, self.spelling, self.env, self.errors_log
-        )
 
-    def reset(self, state: str) -> float | None:
+        Raises:
+            WebRunError: As `stamp_schema_version` raises, or on PostgreSQL when the copy
+                has no version row or its state is not ``ready``.
+        """
+        if self.postgres is None:
+            return stamp_schema_version(
+                self.server, self.schema, self.side, self.spelling, self.env, self.errors_log
+            )
+        version = self.side.schema_version()
+        if version is None:
+            return None
+        state = self.postgres.restamp_version(self.connection, version)
+        if state is None:
+            raise WebRunError(
+                f'the copy {self.schema} has no schema_version row, and the side is schema '
+                f'version {version}: copy an import whose --write-schema-version ran'
+            )
+        if state != SCHEMA_ROW_READY_STATE:
+            raise WebRunError(
+                f"the copy {self.schema}'s version row is {state!r}, not "
+                f"{SCHEMA_ROW_READY_STATE!r}, and the side's application would answer every "
+                'request 503'
+            )
+        return version
+
+    def read_scope(self) -> None:
+        """Read the served server's memory scope into `scope`, starting it if need be.
+
+        Nothing is read for a server outside any scope (`scope_reader` None).
+        """
+        if self.scope_reader is None:
+            return
+        reading = self.scope_reader()
+        if self.scope is None:
+            self.scope = ScopePeak(reading)
+        else:
+            self.scope.add(reading)
+
+    def restart_database(self, prefix: str) -> None:
+        """Restart the database server cold before a scenario.
+
+        On MySQL the restart alone is cold (``O_DIRECT``, no buffer pool dump). On
+        PostgreSQL it is the server's cold restart, checked
+        (`benchmarks.web_postgresql.PostgresWeb.cold_restart`). A restart makes a new
+        memory scope, so the scope is read just after it, and just before it too once the
+        run has restarted the server: the scope then holds the run's work alone, while
+        before the run's first restart it holds whatever the server did before the run.
+
+        Parameters:
+            prefix: The scenario the restart comes before, ``web.<state>.<scenario>``.
+        """
+        self._close_connection()
+        if self.scope is not None:
+            self.read_scope()
+        if self.postgres is None:
+            self.server.restart()
+        else:
+            self.postgres.cold_restart(prefix)
+        self.read_scope()
+
+    def reset(self, state: str, *, prefix: str = '') -> float | None:
         """Bring the servers to a cold state before a scenario.
 
         Parameters:
             state: ``db-cold`` or ``app-cold``.
+            prefix: The scenario the reset comes before, ``web.<state>.<scenario>``,
+                which a PostgreSQL cold start is recorded under.
 
         Returns:
             The wall-clock of the side's ``warm_search``, which runs last when the state
@@ -749,9 +448,8 @@ class WebBench:
         """
         self.reset_search_tables()
         self.gunicorn.stop()
-        if state == 'db-cold':
-            self._close_connection()
-            self.server.restart()
+        if state == DB_COLD:
+            self.restart_database(prefix)
         self.gunicorn.start()
         self.memcached.restart()
         self.require_cold()
@@ -778,282 +476,6 @@ class WebBench:
                 f'{(finished.stdout + finished.stderr)[-4000:]}'
             )
         return seconds
-
-    def prepare_promotion(self, cart_rows: int) -> int:
-        """Make the schema a promotion carries sessions and carts over from.
-
-        The schema is named after the served one with `PROMOTION_SOURCE_SUFFIX`. A schema
-        of that name left by an earlier run of the harness, which holds the
-        `PROMOTION_SOURCE_MARK` table, is dropped first, once any saved rows it holds are
-        put back (`drop_leftover_promotion_source`); any other schema of that name is
-        refused and left as it is. The schema made holds that mark, empty and
-        transactional, ``django_session`` and ``cart`` as the served schema declares them
-        (``CREATE TABLE ... LIKE`` copies no foreign key), with `cart_rows` cart rows
-        naming the served schema's first observations, `PROMOTION_CART_ROWS_PER_SESSION`
-        to an unexpired session, and an empty copy of each of the two tables named with
-        `PROMOTION_SAVED_PREFIX`, which `time_promotion` saves the served schema's own
-        rows into.
-
-        Parameters:
-            cart_rows: The cart rows to plant.
-
-        Returns:
-            The cart rows planted: fewer than asked when the served schema holds fewer
-            observations.
-
-        Raises:
-            WebRunError: Naming the schema, if one of its name exists without the mark, or
-                holds saved rows that cannot be put back.
-        """
-        source = f'{self.schema}{PROMOTION_SOURCE_SUFFIX}'
-        served = f'`{self.schema}`'
-        quoted = f'`{source}`'
-        self.drop_leftover_promotion_source(source)
-        query(self.connection, f'CREATE DATABASE {quoted}')
-        # Named as soon as it exists, so that a failure below still has it dropped.
-        self.promotion_source = source
-        statements = (
-            f'CREATE TABLE {quoted}.`{PROMOTION_SOURCE_MARK}` (`id` INT) ENGINE=InnoDB',
-            *(
-                f'CREATE TABLE {quoted}.`{prefix}{table}` LIKE {served}.`{table}`'
-                for table in PROMOTION_TABLES
-                for prefix in ('', PROMOTION_SAVED_PREFIX)
-            ),
-            # The names are the harness's own; the row count is bound.
-            f'INSERT INTO {quoted}.cart (session_id, obs_general_id, opus_id, recycled) '  # nosec B608
-            f"SELECT CONCAT('{PROMOTION_SESSION_PREFIX}', (ROW_NUMBER() OVER (ORDER BY id) - 1) DIV "
-            f'{PROMOTION_CART_ROWS_PER_SESSION}), id, opus_id, 0 FROM {served}.obs_general '
-            'ORDER BY id LIMIT %s',
-            f'INSERT INTO {quoted}.django_session (session_key, session_data, expire_date) '  # nosec B608
-            f"SELECT DISTINCT session_id, '', UTC_TIMESTAMP() + INTERVAL 1 DAY FROM {quoted}.cart",
-        )
-        for statement in statements:
-            query(self.connection, statement, [cart_rows] if '%s' in statement else [])
-        planted = query(self.connection, f'SELECT COUNT(*) FROM {quoted}.cart')  # nosec B608
-        return int(planted[0][0])
-
-    def drop_leftover_promotion_source(self, source: str) -> None:
-        """Drop a schema an earlier run of the harness made to carry over from.
-
-        When its `PROMOTION_SOURCE_MARK` table holds a row, that run saved the served
-        schema's sessions and cart rows and ended before it put them back, so the served
-        schema holds the planted rows and the schema the only copy of its own. They are put
-        back first (`restore_served_rows`'s transaction), and the schema is dropped only
-        once they are.
-
-        Parameters:
-            source: The schema's name.
-
-        Raises:
-            WebRunError: Naming the schema, if it exists without the
-                `PROMOTION_SOURCE_MARK` table, so that the harness did not make it, or if
-                putting back the rows it saved fails; either way it is left as it is.
-        """
-        found = query(
-            self.connection,
-            'SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s',
-            [source],
-        )
-        if int(found[0][0]) == 0:
-            return
-        marked = query(
-            self.connection,
-            'SELECT COUNT(*) FROM information_schema.TABLES '
-            'WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s',
-            [source, PROMOTION_SOURCE_MARK],
-        )
-        if int(marked[0][0]) == 0:
-            raise WebRunError(
-                f'schema {source} exists and the harness did not make it (it holds no '
-                f'{PROMOTION_SOURCE_MARK} table): drop or rename it to time a promotion'
-            )
-        # The name is the harness's own; the statement carries no values.
-        pending = query(
-            self.connection,
-            f'SELECT COUNT(*) FROM `{source}`.`{PROMOTION_SOURCE_MARK}`',  # nosec B608
-        )
-        if int(pending[0][0]) > 0:
-            try:
-                self._restore_rows(source)
-            except Exception as err:
-                raise WebRunError(
-                    f'schema {source} holds the sessions and cart rows a promotion saved from '
-                    f'schema {self.schema} and did not put back, and putting them back failed '
-                    f'({err}): copy them from its {PROMOTION_SAVED_PREFIX}* tables into '
-                    f'{self.schema}, then drop {source}'
-                ) from err
-            sys.stdout.write(
-                f'put back the sessions and cart rows schema {source} held for schema '
-                f'{self.schema}, saved by a promotion that did not finish\n'
-            )
-        query(self.connection, f'DROP DATABASE `{source}`')
-
-    def drop_promotion_source(self) -> None:
-        """Drop the schema `prepare_promotion` made, if it made one.
-
-        A schema whose saved rows were not put back (`restore_pending`) holds the only copy
-        of the served schema's sessions and cart rows, and is kept.
-
-        Raises:
-            WebRunError: Naming the schema, when it is kept; the next run that times a
-                promotion puts its rows back (`drop_leftover_promotion_source`).
-        """
-        source = self.promotion_source
-        if source is None:
-            return
-        if self.restore_pending:
-            raise WebRunError(
-                f'schema {source} is kept: it holds the only copy of the sessions and cart '
-                f'rows of schema {self.schema}, which were not put back; the next run with '
-                f'--promotion-carts puts them back, or copy them from its '
-                f'{PROMOTION_SAVED_PREFIX}* tables'
-            )
-        query(self.connection, f'DROP DATABASE IF EXISTS `{source}`')
-        self.promotion_source = None
-
-    def time_promotion(self, run: dict[str, Any]) -> None:
-        """Time a promotion's window, from the application's stop to its start.
-
-        The window opens as the application is told to stop and closes when it has
-        started again, which is when every worker has loaded the application. Between
-        the two it holds what ``_promote.sh`` holds there: the side's carry-over from
-        `promotion_source` into the served schema, then memcached's restart (the symlink
-        switch, one rename, is not simulated). ``web.promotion.carry_over_s`` is the
-        carry-over alone.
-
-        Before the window opens, the served schema's ``cart`` and ``django_session`` are
-        saved into `promotion_source` (`save_served_rows`); once it has closed, however
-        it closes, a failed step included, they are put back (`restore_served_rows`), so
-        the next run and the other side find those tables as before. Neither is timed. A
-        save that fails raises before the application is stopped, and nothing is put
-        back. A restore that fails leaves `restore_pending` set, so the source is kept.
-
-        Parameters:
-            run: The run to record ``web.promotion.window_s`` and
-                ``web.promotion.carry_over_s`` into.
-
-        Raises:
-            WebRunError: If the carry-over exits non-zero or logs an error.
-            ServerError: If memcached or the application does not start again.
-        """
-        assert self.promotion_source is not None
-        assert self.spelling.carry_over is not None
-        self.save_served_rows()
-        started = time.perf_counter()
-        try:
-            self.gunicorn.stop()
-            stopped = time.perf_counter()
-            run_import_step(
-                self.side,
-                [self.spelling.carry_over, self.promotion_source],
-                self.env,
-                self.errors_log,
-            )
-            carried = time.perf_counter()
-            self.memcached.restart()
-            self.gunicorn.start()
-            ended = time.perf_counter()
-        finally:
-            self.restore_served_rows()
-        run['metrics']['web.promotion.carry_over_s'] = carried - stopped
-        run['metrics']['web.promotion.window_s'] = ended - started
-
-    def save_served_rows(self) -> None:
-        """Copy the served schema's sessions and cart rows into `promotion_source`.
-
-        Each of `PROMOTION_TABLES` replaces the rows of its copy named with
-        `PROMOTION_SAVED_PREFIX`, which `prepare_promotion` made, and a row goes into the
-        `PROMOTION_SOURCE_MARK` table, in one transaction; `restore_pending` is set once it
-        has committed.
-        """
-        source = self.promotion_source
-        assert source is not None
-        self._replace_rows(
-            self._saved_tables(source),
-            self._served_tables(),
-            f'INSERT INTO `{source}`.`{PROMOTION_SOURCE_MARK}` (`id`) VALUES (1)',  # nosec B608
-        )
-        self.restore_pending = True
-
-    def restore_served_rows(self) -> None:
-        """Put back the served schema's sessions and cart rows `save_served_rows` saved.
-
-        The served schema's `PROMOTION_TABLES` are emptied and filled from the saved
-        copies, and the `PROMOTION_SOURCE_MARK` table is emptied, in one transaction, so
-        their rows are either all put back, with no restore left pending, or left as the
-        promotion left them, with the restore still pending; `restore_pending` is cleared
-        once it has committed.
-        """
-        assert self.promotion_source is not None
-        self._restore_rows(self.promotion_source)
-        self.restore_pending = False
-
-    def _restore_rows(self, source: str) -> None:
-        """Put back the served schema's rows a schema saved, and clear its mark's row.
-
-        Parameters:
-            source: The schema that holds the saved copies.
-        """
-        self._replace_rows(
-            self._served_tables(),
-            self._saved_tables(source),
-            f'DELETE FROM `{source}`.`{PROMOTION_SOURCE_MARK}`',  # nosec B608
-        )
-
-    def _served_tables(self) -> dict[str, str]:
-        """Return each of `PROMOTION_TABLES`' qualified name in the served schema."""
-        return {table: f'`{self.schema}`.`{table}`' for table in PROMOTION_TABLES}
-
-    @staticmethod
-    def _saved_tables(source: str) -> dict[str, str]:
-        """Return the qualified name of each of `PROMOTION_TABLES`' saved copy.
-
-        Parameters:
-            source: The schema that holds the saved copies.
-
-        Returns:
-            Each table's saved copy, by the table's name.
-        """
-        return {
-            table: f'`{source}`.`{PROMOTION_SAVED_PREFIX}{table}`' for table in PROMOTION_TABLES
-        }
-
-    def _replace_rows(
-        self, target: Mapping[str, str], source: Mapping[str, str], mark: str
-    ) -> None:
-        """Replace the rows of each of `PROMOTION_TABLES` with another table's, atomically.
-
-        The tables are emptied in the reverse of `PROMOTION_TABLES`' order and filled in
-        it, and `mark` runs last, in one transaction that is rolled back if a statement
-        fails.
-
-        Parameters:
-            target: The qualified name of each table whose rows are replaced.
-            source: The qualified name of each table its rows are copied from, which has
-                the same columns in the same order.
-            mark: The statement that records, in the `PROMOTION_SOURCE_MARK` table,
-                whether a restore is pending once the rows are replaced.
-        """
-        # The names are the harness's own; the statements carry no values.
-        statements = [
-            *(
-                f'DELETE FROM {target[table]}'  # nosec B608
-                for table in reversed(PROMOTION_TABLES)
-            ),
-            *(
-                f'INSERT INTO {target[table]} SELECT * FROM {source[table]}'  # nosec B608
-                for table in PROMOTION_TABLES
-            ),
-            mark,
-        ]
-        query(self.connection, 'START TRANSACTION')
-        try:
-            for statement in statements:
-                query(self.connection, statement)
-        except Exception:
-            query(self.connection, 'ROLLBACK')
-            raise
-        query(self.connection, 'COMMIT')
 
     def require_cold(self) -> None:
         """Check that no worker has served a request since the application started.
@@ -1087,9 +509,14 @@ class WebBench:
     def _scenario_start(self) -> tuple[dict[str, int], dict[str, str]]:
         """Snapshot the counters and empty the statement statistics before a scenario.
 
+        On PostgreSQL there are neither MySQL's counters nor its statement statistics
+        (`benchmarks.web_postgresql.NOT_APPLICABLE`).
+
         Returns:
-            The server's counters and memcached's statistics.
+            The server's counters, empty on PostgreSQL, and memcached's statistics.
         """
+        if self.postgres is not None:
+            return {}, self.memcached.stats()
         query(self.connection, 'TRUNCATE performance_schema.events_statements_summary_by_digest')
         return global_status(self.connection), self.memcached.stats()
 
@@ -1108,8 +535,32 @@ class WebBench:
             checks rather than the run recording them.
         """
         metrics = run['metrics']
+        if self.postgres is None:
+            self._record_mysql_statements(prefix, run, before[0])
+        metrics[f'{prefix}.table_count'] = base_table_count(self.connection, self.schema)
+        stats = self.memcached.stats()
+        self._cache_gets += int(stats['cmd_get']) - int(before[1]['cmd_get'])
+        metrics[f'{prefix}.worker_peak_rss_kb'] = max(
+            (read_kb(Path(f'/proc/{pid}/status'), 'VmHWM') for pid in self.gunicorn.worker_pids()),
+            default=0,
+        )
+        return int(stats['evictions']) - int(before[1]['evictions'])
+
+    def _record_mysql_statements(
+        self, prefix: str, run: dict[str, Any], before: Mapping[str, int]
+    ) -> None:
+        """Record what the MySQL server's counters and statement statistics say of a scenario.
+
+        Parameters:
+            prefix: The scenario's metric prefix, ``web.<state>.<scenario>``.
+            run: The run to record into: each of `SCENARIO_COUNTERS`' movement, the
+                statements executed against the schema, and the `TOP_DIGESTS` statement
+                shapes with the most total latency.
+            before: The counters `_scenario_start` read.
+        """
+        metrics = run['metrics']
         after = global_status(self.connection)
-        for name, delta in counter_deltas(before[0], after, SCENARIO_COUNTERS).items():
+        for name, delta in counter_deltas(before, after, SCENARIO_COUNTERS).items():
             metrics[f'{prefix}.server.{name}'] = delta
         statements = query(
             self.connection,
@@ -1137,14 +588,6 @@ class WebBench:
             }
             for text, count, total, quantile, merges, disk in digests
         ]
-        metrics[f'{prefix}.table_count'] = base_table_count(self.connection, self.schema)
-        stats = self.memcached.stats()
-        self._cache_gets += int(stats['cmd_get']) - int(before[1]['cmd_get'])
-        metrics[f'{prefix}.worker_peak_rss_kb'] = max(
-            (read_kb(Path(f'/proc/{pid}/status'), 'VmHWM') for pid in self.gunicorn.worker_pids()),
-            default=0,
-        )
-        return int(stats['evictions']) - int(before[1]['evictions'])
 
     def run_scenario(
         self, state: str, scenario: Scenario, run: dict[str, Any], client: Client
@@ -1223,6 +666,15 @@ class WebBench:
     def one_run(self) -> dict[str, Any]:
         """Make one run: a pass for each of `cold_states`, the db-cold pass first.
 
+        A run whose server is in a memory scope (`scope_reader`) records in its details,
+        as ``memory_scope``, the scope's limit and the largest ``memory.peak`` the run's
+        own work reached (`restart_database`): read just after each database restart,
+        just before every restart but the run's first, and when the run ends. A run that
+        never restarts the server also reads it when it starts, so its peak is the
+        scope's since the server started; ``memory_scope`` then says so, with ``since``
+        ``server_start`` rather than ``first_restart``. A run on PostgreSQL records each db-cold reset's cold start under
+        the scenario it came before, as ``cold_start``.
+
         Returns:
             The result run.
 
@@ -1232,17 +684,22 @@ class WebBench:
         """
         run = new_run('web')
         self._cache_gets = 0
+        self.scope = None
+        restarts = DB_COLD in self.cold_states
+        if not restarts:
+            self.read_scope()
         base_url = self.gunicorn.base_url
         concurrency = self.config.concurrency
         warmups = run['details'].setdefault('warmup', {})
         warm_searches = run['details'].setdefault('warm_search_s', {})
         if self.promotion_source is not None:
-            self.time_promotion(run)
+            time_promotion(self, run)
         for state in self.cold_states:
             for scenario in self.config.scenarios:
-                warmed = self.reset(state)
+                prefix = f'web.{state}.{scenario.name}'
+                warmed = self.reset(state, prefix=prefix)
                 if warmed is not None:
-                    warm_searches[f'web.{state}.{scenario.name}'] = warmed
+                    warm_searches[prefix] = warmed
                 # One cookie jar per scenario, emptied only by the reset.
                 client = Client(base_url)
                 issued = self.run_scenario(state, scenario, run, client)
@@ -1253,9 +710,10 @@ class WebBench:
                 continue
             # Each half starts cold, so neither is measured on what the other loaded.
             for half in ('distinct', 'shared'):
-                warmed = self.reset(state)
+                prefix = f'web.{state}.concurrency.{half}'
+                warmed = self.reset(state, prefix=prefix)
                 if warmed is not None:
-                    warm_searches[f'web.{state}.concurrency.{half}'] = warmed
+                    warm_searches[prefix] = warmed
                 clients = [Client(base_url) for _ in range(concurrency.users)]
                 issued = self.run_concurrency_half(state, concurrency, half, run, clients)
                 if state == APP_COLD:
@@ -1266,139 +724,15 @@ class WebBench:
                 'memcached answered no lookup in any scenario of the run: the application '
                 'is not using the harness memcached'
             )
+        self.read_scope()
+        if self.scope is not None:
+            run['details']['memory_scope'] = {
+                **self.scope.record(),
+                'since': 'first_restart' if restarts else 'server_start',
+            }
+        if self.postgres is not None:
+            run['details']['cold_start'] = self.postgres.take_cold_starts()
         return run
-
-
-@dataclass(frozen=True)
-class DeploySteps:
-    """The steps of a deploy a side's web runs simulate.
-
-    Attributes:
-        warm_states: The cold states whose resets end with the side's ``warm_search``.
-        promotion_carts: The cart rows each run's timed promotion carries over, or None
-            for no promotion.
-        skipped: The steps asked for that the side does not have, by name.
-    """
-
-    warm_states: frozenset[str]
-    promotion_carts: int | None
-    skipped: tuple[str, ...]
-
-    def environment(self) -> dict[str, Any]:
-        """Return the result environment's entries for what the side runs.
-
-        Returns:
-            ``warm_states``, the states that warm (none on a side without the command),
-            and ``promotion_carts``, the cart rows each promotion carries over (None on a
-            side without the option); the steps skipped are recorded beside them.
-        """
-        return {'warm_states': sorted(self.warm_states), 'promotion_carts': self.promotion_carts}
-
-
-def deploy_steps(
-    warm_states: frozenset[str],
-    promotion_carts: int | None,
-    *,
-    has_warm_search: bool,
-    spelling: Spelling,
-) -> DeploySteps:
-    """Choose which of the deploy steps asked for a side runs.
-
-    Parameters:
-        warm_states: The cold states asked to warm.
-        promotion_carts: The cart rows asked for in a timed promotion, or None.
-        has_warm_search: Whether the side has ``opus_manage warm_search``.
-        spelling: The side's import options, which name its carry-over, if any.
-
-    Returns:
-        What the side runs: no warm-up without the command and no promotion without the
-        option, each then named among the skipped steps, ``warm_search`` and
-        ``carry_over_sessions``.
-    """
-    skipped = []
-    if len(warm_states) > 0 and not has_warm_search:
-        skipped.append('warm_search')
-        warm_states = frozenset()
-    if promotion_carts is not None and spelling.carry_over is None:
-        skipped.append('carry_over_sessions')
-        promotion_carts = None
-    return DeploySteps(warm_states, promotion_carts, tuple(skipped))
-
-
-def hold_server(server: MysqlServer, *, app_cold_only: bool) -> contextlib.ExitStack:
-    """Take what a command's web runs need of the owned MySQL server.
-
-    The server's web-runs lock is held shared (`MysqlServer.web_runs_held`), so no
-    generation switch runs meanwhile. A command making every pass is the server's user:
-    it starts the server if it is down, and stops it on exit if so. An app-cold-only
-    command shares the server with another process, an incremental update say, so it
-    needs the server running already and never stops it, since stopping it would stop
-    that process's work.
-
-    Parameters:
-        server: The owned server.
-        app_cold_only: Whether the command makes only the app-cold pass.
-
-    Returns:
-        A stack that releases what was taken when it closes.
-
-    Raises:
-        ServerError: If an app-cold-only command finds the server down, a generation
-            switch holds the lock, or the server cannot be started.
-    """
-    if app_cold_only and not server.is_running():
-        raise ServerError(
-            'the owned MySQL server is not running: start it with '
-            '`python -m benchmarks.bench_server start`; with --app-cold-only this command '
-            'never starts or stops it'
-        )
-    stack = contextlib.ExitStack()
-    try:
-        stack.enter_context(server.web_runs_held(exclusive=False))
-        if not app_cold_only:
-            stack.enter_context(server.running())
-    except BaseException:
-        stack.close()
-        raise
-    return stack
-
-
-def cold_states(*, app_cold_only: bool) -> tuple[str, ...]:
-    """Return the cold states a run's passes reset to.
-
-    Parameters:
-        app_cold_only: Whether to leave out the db-cold pass, the only one that restarts
-            the MySQL server.
-
-    Returns:
-        Every state of `COLD_STATES`, in order, or `APP_COLD` alone.
-    """
-    return (APP_COLD,) if app_cold_only else COLD_STATES
-
-
-def side_schema(label: Label, override: str | None) -> tuple[str, tuple[Path, Path]]:
-    """Find the schema a side's web runs serve, and the holdings they are given.
-
-    The holdings come from the scale, never from a result file
-    (`benchmarks.import_scenarios.holdings_for`).
-
-    Parameters:
-        label: The side's label, whose result file names the schema its import built.
-        override: A schema to use instead, or None.
-
-    Returns:
-        The schema, and the PDS3 and PDS4 holdings roots.
-
-    Raises:
-        WebRunError: If no schema is named and the label has no result file naming one.
-    """
-    schema = override
-    if schema is None:
-        path = RESULTS_DIR / label.file_name
-        if not path.exists():
-            raise WebRunError(f'{path} does not exist: run bench_import for this label first')
-        schema = str(load_result(path)['environment']['schema'])
-    return schema, holdings_for(label)
 
 
 def _parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -1467,7 +801,58 @@ def _parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         'MySQL server already running, which the command never starts, restarts or stops, '
         'so another process can use it meanwhile',
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        '--brand',
+        choices=BRANDS,
+        default=BRANDS[0],
+        help='the database the application runs on: the MySQL schema, or its copy on the '
+        "harness's PostgreSQL server in the application layout; names the result file",
+    )
+    parser.add_argument(
+        '--database',
+        default=None,
+        help=f'PostgreSQL: the database holding the copy (default {DEFAULT_DATABASE})',
+    )
+    parser.add_argument(
+        '--memory-scope',
+        action='store_true',
+        help='MySQL: serve from a server held to the memory budget in its scope, as '
+        "PostgreSQL's always is, with the PostgreSQL server stopped, and record the "
+        "scope's peak; the form of a MySQL run compared with PostgreSQL",
+    )
+    parser.add_argument(
+        '--server-file',
+        type=Path,
+        default=SERVER_TOML,
+        help='a file in the form of server.toml to read the PostgreSQL server a '
+        'PostgreSQL run serves from, in place of scenarios/server.toml',
+    )
+    args = parser.parse_args(argv)
+    args.server_file = args.server_file.expanduser()
+    return args
+
+
+def postgres_web(args: argparse.Namespace, schema: str) -> PostgresWeb:
+    """Describe the PostgreSQL server and copy a PostgreSQL run serves.
+
+    Parameters:
+        args: The command line, whose ``--server-file`` names the server and whose
+            ``--database`` the copy's database.
+        schema: The copy's schema.
+
+    Returns:
+        The server and copy; nothing is connected.
+
+    Raises:
+        ServerError: If the server file cannot be used, or the schema's saved name would
+            be cut short.
+    """
+    return PostgresWeb(
+        PostgresServer(load_postgres_config(path=args.server_file)),
+        database=DEFAULT_DATABASE if args.database is None else args.database,
+        schema=schema,
+        cold_start_limit=web_postgresql.cold_start_limit(load_cold_start_limits()),
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -1477,6 +862,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         argv: The arguments, or None for the command line's.
     """
     args = _parse_arguments(argv)
+    refusals = brand_refusals(args)
+    if len(refusals) > 0:
+        sys.exit('\n'.join(refusals))
     require_no_pythonpath()
     server_config, memcached_binary = load_server_config()
     reexec_with_socket(
@@ -1491,14 +879,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     except ScenarioError as e:
         sys.exit(str(e))
-    server = MysqlServer(server_config)
+    server = MysqlServer(server_config, memory_scope=args.memory_scope)
     memcached = MemcachedServer(
         memcached_binary, config.server.memcached_port, config.server.memcached_mb
     )
-    side = Side(python=args.python.absolute(), repo_root=args.repo_root.resolve())
+    side = measured_side(args.python, args.repo_root)
     spelling = Spelling.from_help(side.import_help())
     label = make_label(
-        pr=args.pr, side=args.side, scale=args.scale, session=args.session, date=args.date
+        pr=args.pr,
+        side=args.side,
+        scale=args.scale,
+        session=args.session,
+        date=args.date,
+        brand=args.brand,
     )
     schema, holdings = side_schema(label, args.schema)
     warm_states = config.warm | frozenset(args.warm)
@@ -1508,6 +901,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         has_warm_search=len(warm_states) > 0 and side.has_warm_search(),
         spelling=spelling,
     )
+    postgres: PostgresWeb | None = None
+    scope_reader: Callable[[], ScopeMemory] | None = (
+        server.held_to_budget if args.memory_scope else None
+    )
+    if args.brand == web_postgresql.BRAND:
+        try:
+            postgres = postgres_web(args, schema)
+        except ServerError as e:
+            sys.exit(str(e))
+        scope_reader = postgres.memory_scope
     bench = WebBench(
         server=server,
         memcached=memcached,
@@ -1519,58 +922,40 @@ def main(argv: Sequence[str] | None = None) -> None:
         holdings=holdings,
         warm_states=steps.warm_states,
         cold_states=cold_states(app_cold_only=args.app_cold_only),
+        postgres=postgres,
+        scope_reader=scope_reader,
     )
     count = config.runs[args.scale] if args.runs is None else args.runs
     try:
-        held = hold_server(server, app_cold_only=args.app_cold_only)
+        held = hold_served_server(server, postgres, app_cold_only=args.app_cold_only)
     except ServerError as e:
         sys.exit(str(e))
     with held:
-        environment: dict[str, Any] = {
-            **host_environment(),
-            **side.environment(),
-            **server_environment(server),
-            'skipped_steps': [*spelling.skipped_steps, *steps.skipped],
-            **steps.environment(),
-            'web_scenario_hash': scenario_hash([config.path]),
-            'server_model': bench.gunicorn.server_model,
-            'concurrency_users': None if config.concurrency is None else config.concurrency.users,
-            'concurrency_only': args.concurrency_only,
-            'cold_states': list(bench.cold_states),
-            'app_loading': 'eager',
-            'cache_owned': True,
-        }
+        bench.write_configuration()
         try:
-            require_connection_room(
-                bench.connection, bench.gunicorn.workers * bench.gunicorn.threads
-            )
+            environment: dict[str, Any] = {
+                **host_environment(),
+                **side.environment(),
+                **served_server_facts(bench, server),
+                'skipped_steps': [*spelling.skipped_steps, *steps.skipped],
+                **steps.environment(),
+                'web_scenario_hash': scenario_hash([config.path]),
+                'server_model': bench.gunicorn.server_model,
+                'concurrency_users': None
+                if config.concurrency is None
+                else config.concurrency.users,
+                'concurrency_only': args.concurrency_only,
+                'cold_states': list(bench.cold_states),
+                'app_loading': 'eager',
+                'cache_owned': True,
+            }
+            require_connection_room(bench)
         except ServerError as e:
             sys.exit(str(e))
-        bench.stamp_schema_version()
-        memcached.start()
-        try:
-            settings = bench.application_settings()
-            environment.update(
-                {
-                    'cache_backend': settings['cache_backend'],
-                    'cache_location': settings['cache_location'],
-                    'cache_middleware_seconds': settings['cache_middleware_seconds'],
-                    'isolation_level': settings['isolation_level'],
-                    'memcached_limit_maxbytes': int(memcached.stats()['limit_maxbytes']),
-                }
-            )
-            if steps.promotion_carts is not None:
-                environment['promotion_cart_rows'] = bench.prepare_promotion(steps.promotion_carts)
-            for position in range(count):
-                run = bench.one_run()
-                path = append_runs(label, environment, [run])
-                sys.stdout.write(f'web run {position + 1} of {count} recorded in {path}\n')
-        except (SideError, ServerError) as err:
-            raise WebRunError(str(err)) from err
-        finally:
-            bench.gunicorn.stop()
-            memcached.stop()
-            bench.drop_promotion_source()
+        if postgres is None:
+            make_runs(bench, environment, steps, count)
+        else:
+            make_runs_on_copy(bench, environment, steps, count)
 
 
 if __name__ == '__main__':

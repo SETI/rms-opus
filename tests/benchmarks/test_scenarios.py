@@ -265,6 +265,43 @@ def test_the_written_configuration_is_one_opus_reads(tmp_path: Path) -> None:
     assert config.paths.import_log_dir == str(tmp_path / 'run' / 'logs')
 
 
+def test_the_written_configuration_is_readable_by_its_owner_alone(tmp_path: Path) -> None:
+    """It names a database user and, on MySQL, that user's password."""
+    path = opus_config_file.write_opus_config(
+        tmp_path / 'opus.toml',
+        schema='bench_x',
+        pds3_holdings=tmp_path / 'holdings',
+        pds4_holdings=tmp_path / 'pds4-holdings',
+        run_dir=tmp_path / 'run',
+        cache_location='127.0.0.1:21211',
+    )
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_postgresql_configuration_is_one_opus_reads(tmp_path: Path) -> None:
+    """The brand, the socket directory, the copy's database and a user with no password."""
+    section = opus_config_file.DatabaseSection(
+        brand='PostgreSQL', host='/data/pg', database='opus_probe', user='runner', password=''
+    )
+    path = opus_config_file.write_opus_config(
+        tmp_path / 'opus.toml',
+        schema='bench_x',
+        pds3_holdings=tmp_path / 'holdings',
+        pds4_holdings=tmp_path / 'pds4-holdings',
+        run_dir=tmp_path / 'run',
+        cache_location='127.0.0.1:21211',
+        server=section,
+    )
+    database = load_config(path).database
+    assert (database.brand, database.host, database.database, database.user) == (
+        'PostgreSQL',
+        '/data/pg',
+        'opus_probe',
+        'runner',
+    )
+    assert database.schema == 'bench_x'
+
+
 def test_a_session_sets_import_keys_the_loader_reads(tmp_path: Path) -> None:
     """``--import-key`` values reach the side's configuration with their types."""
     path = opus_config_file.write_opus_config(
