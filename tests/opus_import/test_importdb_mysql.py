@@ -24,6 +24,7 @@ import pytest
 
 import opus_import
 from opus_import import bundle_registry, import_processes
+from opus_import.importdb.settings import ConnectionSettings
 from opus_import.importdb.super import ImportDBError, ImportDBSuper, RollbackError
 
 # mysqlclient is a runtime dependency, but `importdb/mysql.py` guards its own import so
@@ -68,7 +69,9 @@ class _RecordingDB(ImportDBMySQL):
 
     def __init__(self) -> None:
         # Deliberately skips ImportDBMySQL.__init__, which connects to a server.
-        ImportDBSuper.__init__(self, 'host', 'db', 'schema', 'user', 'password', logger=None)
+        ImportDBSuper.__init__(
+            self, ConnectionSettings('host', 'db', 'schema', 'user', 'password'), logger=None
+        )
         self.conn = _SilentConnection()
         self.executed: list[tuple[str, list[Any] | None]] = []
 
@@ -951,7 +954,7 @@ def test_an_empty_load_does_nothing(tmp_path: Path) -> None:
 def test_a_transaction_size_below_one_is_refused_before_connecting(rows: int) -> None:
     """A direct caller's bad size would otherwise load nothing, or fail mid-import."""
     with pytest.raises(ValueError, match='transaction_rows must be at least 1'):
-        ImportDBMySQL('h', 'd', 's', 'u', 'p', transaction_rows=rows)
+        ImportDBMySQL(ConnectionSettings('h', 'd', 's', 'u', 'p'), transaction_rows=rows)
 
 
 class _NoSchemaConnection:
@@ -986,7 +989,9 @@ def test_a_read_only_connection_does_not_create_an_absent_schema(
     monkeypatch.setattr(MySQLdb, 'connect', lambda **kwargs: connection)
 
     with pytest.raises(ImportDBError, match='"absent" does not exist'):
-        ImportDBMySQL('host', 'db', 'absent', 'user', 'password', read_only=True)
+        ImportDBMySQL(
+            ConnectionSettings('host', 'db', 'absent', 'user', 'password'), read_only=True
+        )
 
     assert connection.executed == ['USE `absent`']
 
@@ -1086,7 +1091,9 @@ class _ConnectedDB(ImportDBMySQL):
     """An ImportDBMySQL over a scripted connection, running statements through it."""
 
     def __init__(self, conn: _ScriptedConnection) -> None:
-        ImportDBSuper.__init__(self, 'host', 'db', 'schema', 'user', 'password', logger=None)
+        ImportDBSuper.__init__(
+            self, ConnectionSettings('host', 'db', 'schema', 'user', 'password'), logger=None
+        )
         self.conn = conn
 
 
@@ -1105,7 +1112,7 @@ def test_a_connection_reads_at_read_committed(monkeypatch: pytest.MonkeyPatch) -
     conn = _ScriptedConnection({'SELECT VERSION()': [('8.0.36',)], 'SELECT @@GLOBAL': [(1, 0)]})
     monkeypatch.setattr(MySQLdb, 'connect', lambda **kwargs: conn)
 
-    ImportDBMySQL('host', 'db', 'schema', 'user', 'password')
+    ImportDBMySQL(ConnectionSettings('host', 'db', 'schema', 'user', 'password'))
 
     statements = [cmd for cmd, _ in conn.executed]
     assert 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED' in statements

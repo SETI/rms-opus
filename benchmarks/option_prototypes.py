@@ -92,6 +92,7 @@ from benchmarks.schema_copy import clone_schema
 from benchmarks.sides import measured_side, require_no_pythonpath
 from opus_import import generations, import_util, mult_fields, table_keys
 from opus_import.importdb.mysql import MYSQL_FIELD_TYPE_SQL, STATS_SAMPLE_PAGES, ImportDBMySQL
+from opus_import.importdb.settings import ConnectionSettings
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -304,7 +305,9 @@ def recreate_view(schema: str) -> None:
     Parameters:
         schema: The copy, whose ``obs_general_rows`` has the rank column.
     """
-    db = ImportDBMySQL(DB_HOST, '', schema, DB_USER, DB_PASSWORD, bulk_load=False)
+    db = ImportDBMySQL(
+        ConnectionSettings(DB_HOST, '', schema, DB_USER, DB_PASSWORD), bulk_load=False
+    )
     try:
         db.create_obs_general_view(view_schema_with_rank())
     finally:

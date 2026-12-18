@@ -205,3 +205,32 @@ unchanged. "Opus" and "Sonnet" name the class of agent the step suits.
   changing MySQL's DDL. Then the difference goes to rfrench as a list.
 - A complete-scale import on PostgreSQL is slower than MySQL's by enough to matter.
   That is a result for the gate, not a reason to stop early.
+
+## Execution notes
+
+Facts a later step needs that the plan above does not hold. Each is as of the step that
+wrote it.
+
+### I1
+
+- The capture tool is `import_tests/tools/sql_capture`: a pytest plugin that records, and
+  `compare`, which exits 1 on a difference. `docs/dev_guide_testing.rst` says how to run
+  both. It hooks `MySQLdb`'s connection class, in the suite's process and in every
+  process the suite starts, so the pipeline's, Django's and the suite's own statements
+  are all in it.
+- Two captures of one tree do not hold the same statements: the tests that start racing
+  importers, kill them or poll send a different number each run. The comparer therefore
+  compares those tests (`TIMING_DEPENDENT_TESTS`) by the set of distinct statement texts
+  alone, and there a statement only one side sent is a difference only when the other
+  side also sent one of its own. A statement added to or dropped from those tests alone
+  can pass unseen; a changed text cannot. Every other test is compared statement by
+  statement within each connection.
+- A lock's name holds a digest of the schema's name, which differs by run, so lock names
+  are compared by their order of first use on a connection and not by text. A step that
+  changes how a lock is named must check that by a unit test.
+- `importdb/postgresql.py`, the stub the facts above mention, is gone, and the base
+  class's methods are abstract: a brand that lacks one cannot be instantiated.
+- A brand's constructor takes one frozen `ConnectionSettings`
+  (`importdb/settings.py`); `get_db`'s signature is unchanged.
+- `super.py` and `mysql.py` are both over the 1000-line limit, as they were before; I3
+  splits the first.

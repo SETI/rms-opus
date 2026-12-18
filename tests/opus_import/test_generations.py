@@ -32,6 +32,7 @@ from opus_import.generations import (
 )
 from opus_import.import_fault import IMPORT_FAULT_ENV_VAR, InjectedImportFaultError
 from opus_import.importdb.mysql import ImportDBMySQL
+from opus_import.importdb.settings import ConnectionSettings
 from opus_import.importdb.super import ImportDBError, ImportDBSuper
 from opus_import.schema_version import SCHEMA_STATE_READY, SCHEMA_VERSION
 from opus_import.steps import (
@@ -79,7 +80,9 @@ class _RecordingDB(ImportDBMySQL):
 
     def __init__(self, tables: set[str] | None = None) -> None:
         # Deliberately skips ImportDBMySQL.__init__, which connects to a server.
-        ImportDBSuper.__init__(self, 'host', 'db', 'schema', 'user', 'password', logger=None)
+        ImportDBSuper.__init__(
+            self, ConnectionSettings('host', 'db', 'schema', 'user', 'password'), logger=None
+        )
         self.conn = _Connection()
         self.executed: list[tuple[str, Any]] = []
         self._table_names = set(tables or ())

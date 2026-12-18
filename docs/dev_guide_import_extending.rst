@@ -247,12 +247,13 @@ Adding a database brand
 -----------------------
 
 The pipeline's database layer is written against an abstraction with room for a second
-brand, and :mod:`opus_import.importdb.postgresql` is the stub kept so that adding one is
-a matter of filling it in.
+brand.
 
 1. **Implement every abstract member** of
    :class:`~opus_import.importdb.super.ImportDBSuper`, listed in
-   :ref:`dev_guide_import_db_importdb`. Two of their contracts are not optional:
+   :ref:`dev_guide_import_db_importdb`; a class that lacks one cannot be instantiated. Its
+   constructor takes a :class:`~opus_import.importdb.settings.ConnectionSettings`. Two
+   of the contracts are not optional:
    :meth:`~opus_import.importdb.super.ImportDBSuper.table_names` must return its names
    **sorted**, or two imports of identical holdings will disagree about every row id;
    and every identifier must be validated before it is quoted, because quoting alone

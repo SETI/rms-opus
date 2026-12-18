@@ -27,6 +27,12 @@ rollback failed too. A failed database operation always aborts the import, excep
 ones :ref:`dev_guide_import_db_transactions` describes as run again or handled by their
 caller.
 
+A connection's identity -- the host, the database name, the schema, the user and the
+password -- is one frozen :class:`~opus_import.importdb.settings.ConnectionSettings`.
+:func:`~opus_import.importdb.get_db` builds it, a brand's constructor takes it, and
+:meth:`~opus_import.importdb.super.ImportDBSuper.open_sibling_connection` hands the same
+object to the connection it opens. The password is not part of its ``repr``.
+
 .. mermaid::
     :zoom:
 
@@ -34,11 +40,11 @@ caller.
         class ImportDBSuper {
             <<abstract>>
             +conn
+            +settings
             +log_sql
             +bulk_load
             +scratch_dir
             +transaction_rows
-            +tables_created
             +JOINED_PARENT_ALIAS
             +table_exists()
             +read_rows()
@@ -111,11 +117,6 @@ caller.
             +bulk_load_path
             implements every abstract member
         }
-        class ImportDBPostgreSQL {
-            <<abstract>>
-            a stub: inherits every
-            NotImplementedError unchanged
-        }
         class ImportDBError {
             Exception
         }
@@ -124,7 +125,6 @@ caller.
         }
 
         ImportDBSuper <|-- ImportDBMySQL
-        ImportDBSuper <|-- ImportDBPostgreSQL
         ImportDBError <|-- RollbackError
         ImportDBMySQL ..> ImportDBError : raises
 
@@ -231,13 +231,12 @@ The abstract contract
 
 :class:`~opus_import.importdb.super.ImportDBSuper` declares the whole database interface.
 Some members are implemented in the base class because they are the same for any brand;
-the rest raise :exc:`NotImplementedError` and are what a brand supplies. Like the obs
-hierarchy, this is an abstract class by convention rather than through :mod:`abc`. The
-table gives each abstract member's contract, and the docstrings in
-``src/opus_import/importdb/super.py`` give the full one. Every abstract member raises
-with a message naming it, so this lists them from the code::
+the rest are abstract methods (:mod:`abc`) and are what a brand supplies: a brand class
+that lacks one cannot be instantiated. The table gives each abstract member's contract,
+and the docstrings in ``src/opus_import/importdb/super.py`` give the full one. The class
+lists them itself, so this prints them from the code::
 
-    grep -o "ImportDBSuper::[a-z_]* must be overridden" src/opus_import/importdb/super.py
+    python -c "from opus_import.importdb.super import ImportDBSuper; print(*sorted(ImportDBSuper.__abstractmethods__), sep='\\n')"
 
 .. list-table::
    :header-rows: 1
@@ -541,7 +540,7 @@ because a row of nothing but the key has nothing to assign.
 
 Both :meth:`~opus_import.importdb.super.ImportDBSuper.insert_rows` and
 :meth:`~opus_import.importdb.super.ImportDBSuper.upsert_rows` write in packets of
-1000 rows.
+:data:`~opus_import.importdb.mysql.INSERT_PACKET_ROWS` rows.
 
 **Connecting.** The constructor connects without naming a database and then issues
 ``USE``; an unknown-database error makes it **create the schema** and retry, which is
@@ -637,20 +636,6 @@ The type mapping
 :meth:`~opus_import.importdb.super.ImportDBSuper.table_info` is the reverse.
 :ref:`dev_guide_table_schemas` lists the mapping. An unrecognized type raises
 :exc:`NotImplementedError` rather than being guessed at, in both directions.
-
-PostgreSQL: ImportDBPostgreSQL
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-:class:`opus_import.importdb.postgresql.ImportDBPostgreSQL`
-
-Nothing here is implemented. The class inherits every
-:exc:`NotImplementedError` stub unchanged and defines only a constructor, and
-:func:`~opus_import.importdb.get_db` has no branch that returns it. The module exists so
-that the brand abstraction has a second brand to point at, and so that adding one is a
-matter of filling this in and adding a branch. The web application is not bound by it:
-it runs on PostgreSQL, and :mod:`opus_app.settings` maps the brand to Django's
-PostgreSQL engine, against a copy of a MySQL import in
-:ref:`the application layout <dev_guide_benchmarks_application_layout>`.
 
 .. _dev_guide_import_db_import_util:
 

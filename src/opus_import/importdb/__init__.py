@@ -2,9 +2,7 @@
 
 `get_db` is the only way the pipeline opens a database: it dispatches on the brand named
 in the configuration and returns an `opus_import.importdb.super.ImportDBSuper`, so no
-step module names a brand. MySQL is the only brand implemented;
-`opus_import.importdb.postgresql` is a stub kept so that adding a second one is a matter
-of filling it in and adding a branch here.
+step module names a brand. MySQL is the only brand implemented.
 """
 
 from __future__ import annotations
@@ -14,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from opus_config.config import DEFAULT_TRANSACTION_ROWS
 from opus_import.importdb.mysql import ImportDBMySQL
+from opus_import.importdb.settings import ConnectionSettings
 from opus_import.importdb.super import ImportDBError
 
 if TYPE_CHECKING:
@@ -22,8 +21,6 @@ if TYPE_CHECKING:
     import pdslogger
 
     from opus_import.importdb.super import ImportDBSuper
-
-# from importdb.postgresql import ImportDBPostgreSQL
 
 # The package's surface: the pipeline opens a database with `get_db`, names a
 # server-wide lock with `lock_name`, and catches `ImportDBError`. The brand classes are
@@ -102,11 +99,7 @@ def get_db(
     """
     if db_brand.upper() == 'MYSQL':
         return ImportDBMySQL(
-            db_hostname,
-            db_name,
-            db_schema,
-            db_user,
-            db_password,
+            ConnectionSettings(db_hostname, db_name, db_schema, db_user, db_password),
             mult_form_types=mult_form_types,
             logger=logger,
             read_only=read_only,
@@ -114,11 +107,6 @@ def get_db(
             scratch_dir=scratch_dir,
             transaction_rows=transaction_rows,
         )
-    # if db_brand.upper() == 'POSTGRESQL':
-    #     return ImportDBPostgreSQL(db_hostname, db_name, db_schema,
-    #                               db_user, db_password,
-    #                               mult_form_types=mult_form_types,
-    #                               logger=logger, read_only=read_only)
     if logger:
         logger.log('fatal', f'Unknown database brand "{db_brand}"')
     raise ImportDBError('Unknown database brand ' + db_brand)

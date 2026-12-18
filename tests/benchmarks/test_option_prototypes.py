@@ -142,7 +142,7 @@ def test_the_view_is_made_by_the_imports_own_code(monkeypatch: pytest.MonkeyPatc
     )
     option_prototypes.recreate_view('copy')
     (entry,) = made
-    assert entry['args'][2] == 'copy'
+    assert entry['args'][0].schema == 'copy'
     assert entry['kwargs'] == {'bulk_load': False}
     assert entry['view'] == option_prototypes.view_schema_with_rank()
     assert entry['closed'] is True

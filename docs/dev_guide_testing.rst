@@ -177,6 +177,57 @@ executed-functions tests skipping because the report they read is not there. Mea
 coverage takes two commands, and under Python 3.12 several times as long;
 :ref:`dev_guide_import_fixture` gives both and says when each is wanted.
 
+.. _dev_guide_testing_sql_capture:
+
+Capturing the SQL the import suite sends
+----------------------------------------
+
+A change to the import's database layer is held to sending the statements it sent before.
+``import_tests/tools/sql_capture/`` is how that is shown: it records every statement a
+run of ``pytest import_tests`` sends to MySQL, grouped by test, and compares two
+recordings.
+
+Record with the plugin, naming an empty directory, and pin the hash seed so that a set of
+strings iterates in the same order in this process as it does in the pipeline's
+subprocesses, which the suite already pins::
+
+    export PYTHONHASHSEED=0
+    export OPUS_SQL_CAPTURE_DIR=/path/to/an/empty/directory
+    pytest import_tests -p import_tests.tools.sql_capture.plugin
+
+Compare two recordings; the exit status is 0 when they are equal and 1 when they differ::
+
+    python -m import_tests.tools.sql_capture.compare <before> <after>
+
+**Where it hooks in.** Every statement MySQLdb sends passes through a method of
+``MySQLdb.connections.Connection``, which every connection of every process in a run is
+an instance of: the pipeline's, Django's and the suite's own. The recording wraps the
+cursor's ``execute`` and ``executemany``, which give the statement as written -- its text
+with the placeholders, and its parameters -- and every connection method that puts a
+command on the wire, ``query``, ``commit``, ``rollback`` and the rest. A wire ``query``
+that no cursor method made is recorded as its own kind of entry, which is how a statement
+that went round the cursor would show. The plugin puts a ``sitecustomize.py`` on
+``PYTHONPATH``, so the processes the suite starts -- the pipeline's, its forked workers
+and ``manage.py migrate`` -- record too, each to a file of its own, and a statement
+carries the test that was running when its process was started.
+
+**What the comparer ignores.** Rows the server returned, and timing, which a recording
+never holds; the order in which several connections sent their statements, which is a
+race, though the order within one connection is compared; and the values that differ
+between two runs of the same code -- process ids, clock values, temporary file names, the
+order of a set -- which ``import_tests.tools.sql_capture.compare.NORMALIZERS`` lists with
+the reason for each. A server-wide lock's name hashes the schema's name, so it is replaced
+by a number for its first use on its connection: a change that made two locks one, or
+one lock two, shows, and a change to what a lock is named does not.
+
+The tests in ``TIMING_DEPENDENT_TESTS`` start several importers that race for the bundles
+of one schema, so which importer does what, with which ids and how many polls, is not the
+same twice, and how far one got before the test ended, or how often a poll ran, differs
+too. They are compared by the distinct statement texts they sent, and a recording that
+stopped short of the other's texts is not a difference; only each sending a text the
+other did not is. Everything else is compared statement by statement. A difference names the test, the process and the
+statements on each side.
+
 .. _running-the-integration-suites:
 
 Running the integration suite

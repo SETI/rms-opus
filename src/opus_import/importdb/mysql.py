@@ -67,6 +67,8 @@ if TYPE_CHECKING:
 
     import pdslogger
 
+    from opus_import.importdb.settings import ConnectionSettings
+
 ERR_UNKNOWN_DATABASE = 1049
 
 #: The SQL type each fixed ``field_type`` of a table schema renders as. Two more forms
@@ -102,6 +104,11 @@ MYSQL_FIELD_TYPE_SQL: dict[str, str] = {
 
 #: The rows `ImportDBMySQL.stream_select` asks the server for at a time.
 STREAM_FETCH_ROWS = 10_000
+
+#: The most rows one statement of `ImportDBMySQL.insert_rows` or
+#: `ImportDBMySQL.upsert_rows` carries; a larger batch is written as several statements,
+#: each a packet of this many rows but the last.
+INSERT_PACKET_ROWS = 1000
 
 #: The leaf pages InnoDB samples for a table's persistent statistics, set on every table
 #: `ImportDBMySQL.create_table` creates. The server's default of 20 pages estimates the
@@ -336,14 +343,9 @@ class ImportDBMySQL(ImportDBSuper):
             `BULK_LOAD_PATH_INSERT`.
     """
 
-    # Note that for MySQL, we ignore the db_name and only use the schema_name
     def __init__(
         self,
-        db_hostname: str,
-        db_name: str,
-        db_schema: str,
-        db_user: str,
-        db_password: str,
+        settings: ConnectionSettings,
         mult_form_types: Sequence[str] | None = None,
         logger: pdslogger.PdsLogger | None = None,
         read_only: bool = False,
@@ -355,17 +357,15 @@ class ImportDBMySQL(ImportDBSuper):
 
         A read-only connection never creates the schema: an absent one is an error.
 
-        The parameters are `ImportDBSuper`'s, and ``db_name`` is ignored: MySQL has no
-        level above the schema. Once connected, the session is set up for the import's
-        writes (`_prepare_import_session`).
+        The parameters are `ImportDBSuper`'s, and the settings' ``name`` is ignored: MySQL
+        has no level above the schema. Once connected, the session is set up for the
+        import's writes (`_prepare_import_session`).
 
         Parameters:
-            db_hostname: The MySQL server's host name.
-            db_name: Unused.
-            db_schema: The schema (MySQL database) holding the OPUS tables. It is
-                created if the server does not already have it, unless ``read_only``.
-            db_user: The user to connect as.
-            db_password: That user's password.
+            settings: The MySQL server's host name, the schema (MySQL database) holding
+                the OPUS tables, which is created if the server does not already have it
+                unless ``read_only``, and the account to connect as. The settings'
+                ``name`` is unused.
             mult_form_types: The ``param_info`` form types whose columns hold mult ids,
                 or None for none of them.
             logger: Where to report progress, statements and warnings, or None to report
@@ -384,11 +384,7 @@ class ImportDBMySQL(ImportDBSuper):
             ValueError: If `transaction_rows` is less than 1, before anything connects.
         """
         super().__init__(
-            db_hostname,
-            db_name,
-            db_schema,
-            db_user,
-            db_password,
+            settings,
             mult_form_types=mult_form_types,
             logger=logger,
             read_only=read_only,
@@ -419,14 +415,14 @@ class ImportDBMySQL(ImportDBSuper):
                     self.logger.log(
                         'info',
                         f'[SIM] Connected to MySQL server "{self.db_hostname}" '
-                        + f'as "{self.db_user}"',
+                        + f'as "{self.settings.user}"',
                     )
             else:
                 try:
                     self.conn = MySQLdb.connect(
                         host=self.db_hostname,
-                        user=self.db_user,
-                        passwd=self.db_password,
+                        user=self.settings.user,
+                        passwd=self.settings.password,
                         local_infile=self.bulk_load,
                     )
                 except MySQLdb.Error as e:
@@ -440,7 +436,8 @@ class ImportDBMySQL(ImportDBSuper):
                 if self.logger:
                     self.logger.log(
                         'info',
-                        f'Connected to MySQL server "{self.db_hostname}" ' + f'as "{self.db_user}"',
+                        f'Connected to MySQL server "{self.db_hostname}" '
+                        + f'as "{self.settings.user}"',
                     )
 
                 try:
@@ -498,10 +495,6 @@ class ImportDBMySQL(ImportDBSuper):
             self._table_names: set[str] | None = None
             self.table_names('all')
             assert self._table_names is not None
-
-            # A list of all the tables we've created so we know which ones we have
-            # to do post-processing on
-            self.tables_created = []
 
             if not MYSQLDB_AVAILABLE:
                 self.mysql_version = 'Simulated'
@@ -729,9 +722,6 @@ SELECT `TABLE_NAME` FROM `INFORMATION_SCHEMA`.`TABLES` WHERE
                 # query returns them in whatever case SQL returns them in.
                 # But table_exists does a case-insensitive match.
                 self._table_names = {generations.logical_table_name(x[0]) for x in res}
-                # if self.logger:
-                #     self.logger.log('debug',
-                #             f'  Current table names: {sorted(self._table_names)}')
 
         # Sorted, because the cache is a set filled from a query with no ORDER BY, so
         # its iteration order depends on both the hash seed and the order the server
@@ -831,8 +821,6 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
                     field_type = 'binary32'
                 elif data_type == 'text':
                     field_type = 'text'
-                elif data_type == 'mult_list':
-                    field_type = 'mult_list'
                 else:
                     raise NotImplementedError(data_type)
                 if field_type.startswith('int') and column_type.find('unsigned') != -1:
@@ -1080,7 +1068,6 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
                 assert self._table_names is not None
                 self._table_names.add(table_name)
 
-            self.tables_created.append(table_name)
             self._table_info_cache.clear()
 
         if table_name == generations.OBS_GENERAL_VIEW:
@@ -1856,13 +1843,11 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
             return
 
         with self._operation('insert_rows'):
-            packet_size = 1000  # Limit number of rows at a time - MySQL barfs
-
-            num_packets = ((len(rows) - 1) // packet_size) + 1
+            num_packets = ((len(rows) - 1) // INSERT_PACKET_ROWS) + 1
 
             for packet_num in range(num_packets):
-                start_row = packet_size * packet_num
-                end_row = min(len(rows), packet_size * (packet_num + 1))
+                start_row = INSERT_PACKET_ROWS * packet_num
+                end_row = min(len(rows), INSERT_PACKET_ROWS * (packet_num + 1))
 
                 sorted_column_names = sorted(rows[0].keys())
 
@@ -2279,8 +2264,6 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
             for row in rows:
                 groups.setdefault(tuple(sorted(row.keys())), []).append(row)
 
-            packet_size = 1000  # Limit number of rows at a time - MySQL barfs
-
             for sorted_column_names, group_rows in groups.items():
                 quoted_columns = self._quoted_column_list(sorted_column_names)
                 # ON DUPLICATE KEY UPDATE has to name each row's new value indirectly,
@@ -2305,10 +2288,10 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                     if c != key_name
                 )
 
-                num_packets = ((len(group_rows) - 1) // packet_size) + 1
+                num_packets = ((len(group_rows) - 1) // INSERT_PACKET_ROWS) + 1
                 for packet_num in range(num_packets):
-                    start_row = packet_size * packet_num
-                    end_row = min(len(group_rows), packet_size * (packet_num + 1))
+                    start_row = INSERT_PACKET_ROWS * packet_num
+                    end_row = min(len(group_rows), INSERT_PACKET_ROWS * (packet_num + 1))
 
                     value_tuples = []
                     param_list: list[Any] = []

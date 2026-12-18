@@ -4,7 +4,7 @@
 tables, reading and writing rows, and building keys -- and leaves the SQL to a subclass
 per database brand.
 `opus_import.importdb.mysql` is the implemented one; every method here that a brand must
-supply raises `NotImplementedError`.
+supply is abstract, so a brand that lacks one cannot be instantiated.
 
 Two behaviors are implemented here rather than per brand, because they are the same for
 any brand: `ImportDBSuper.build_indexes` runs key builds for several tables at once over
@@ -15,6 +15,7 @@ produced them.
 
 from __future__ import annotations
 
+import abc
 import contextlib
 import os
 import threading
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
 
     import pdslogger
 
+    from opus_import.importdb.settings import ConnectionSettings
     from opus_import.table_keys import TableKey
 
 DBRow = dict[str, Any]
@@ -114,11 +116,7 @@ def close_inherited_connections() -> None:
     kept the socket would keep the session alive after the import's process died.
     """
     for database in list(_OPEN_DATABASES):
-        try:
-            descriptor = database.socket_descriptor()
-        except NotImplementedError:
-            # A brand that is not implemented never connected.
-            descriptor = None
+        descriptor = database.socket_descriptor()
         if descriptor is not None:
             with contextlib.suppress(OSError):
                 os.close(descriptor)
@@ -228,14 +226,15 @@ class _SpaceBudget:
                 self._condition.notify_all()
 
 
-class ImportDBSuper:
+class ImportDBSuper(abc.ABC):
     """The brand-independent half of the import pipeline's database interface.
 
     A subclass supplies the SQL for one database brand; this class holds the connection
-    parameters and the warning collection its methods share.
+    settings and the warning collection its methods share.
     Instances are created through `opus_import.importdb.get_db` rather than directly.
 
     Attributes:
+        settings: Where and as whom this connection was made, as one frozen object.
         conn: The open DB-API connection the subclass created. It is declared but not
             assigned here, because opening it is the subclass's job and there is no
             connection before that.
@@ -246,9 +245,6 @@ class ImportDBSuper:
         scratch_dir: The directory the bulk load's scratch files go in, or None for the
             system temporary directory.
         transaction_rows: The most rows one bulk load writes in one transaction.
-        tables_created: The tables created through this instance, in creation order,
-            so a caller can post-process the ones an import run made. A read-only run
-            records the tables it would have created.
     """
 
     # Any DB-API 2.0 connection; the base class uses only `cursor()` and `commit()`, and
@@ -261,11 +257,7 @@ class ImportDBSuper:
 
     def __init__(
         self,
-        db_hostname: str,
-        db_name: str,
-        db_schema: str,
-        db_user: str,
-        db_password: str,
+        settings: ConnectionSettings,
         mult_form_types: Sequence[str] | None = None,
         logger: pdslogger.PdsLogger | None = None,
         read_only: bool = False,
@@ -276,12 +268,7 @@ class ImportDBSuper:
         """Record what a connection needs, without opening one.
 
         Parameters:
-            db_hostname: The database server's host name.
-            db_name: The database name. MySQL has no such concept above the schema and
-                ignores it.
-            db_schema: The schema (MySQL database) holding the OPUS tables.
-            db_user: The user to connect as.
-            db_password: That user's password.
+            settings: The server, the schema and the account to connect as.
             mult_form_types: The ``param_info`` form types whose columns hold mult ids,
                 or None for none of them.
             logger: Where to report progress, statements and warnings, or None to report
@@ -304,19 +291,13 @@ class ImportDBSuper:
         _OPEN_DATABASES.add(self)
         self.log_sql = False
 
-        self.db_hostname = db_hostname
-        self.db_name = db_name
-        self.db_schema = db_schema
-        self.db_user = db_user
-        self.db_password = db_password
+        self.settings = settings
         self.logger = logger
         self.read_only = read_only
         self._mult_form_types = [] if mult_form_types is None else mult_form_types
         self.bulk_load = bulk_load
         self.scratch_dir = scratch_dir
         self.transaction_rows = transaction_rows
-
-        self.tables_created: list[str] = []
 
         # True while `transaction` holds one open, so a statement does not commit itself.
         self._in_transaction = False
@@ -339,6 +320,16 @@ class ImportDBSuper:
         # _old_warning_handler is reset to None on restore, so it cannot serve
         # as both the sentinel and the saved value.
         self._warning_handler_installed = False
+
+    @property
+    def db_hostname(self) -> str:
+        """The database server's host name, from `settings`."""
+        return self.settings.hostname
+
+    @property
+    def db_schema(self) -> str:
+        """The schema (MySQL database) holding the OPUS tables, from `settings`."""
+        return self.settings.schema
 
     def _execute(
         self,
@@ -387,6 +378,7 @@ class ImportDBSuper:
                     if not self._in_transaction:
                         self.conn.commit()
 
+    @abc.abstractmethod
     def _execute_and_fetchall(
         self, cmd: str, func_name: str, param_list: Sequence[Any] | None = None
     ) -> Sequence[ResultRow]:
@@ -399,11 +391,7 @@ class ImportDBSuper:
 
         Returns:
             The result rows, in the order the server returned them.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::_execute_and_fetchall must be overridden')
 
     def _log_failure(self, message: str) -> None:
         """Log a failed statement as fatal, unless the caller expects and handles it.
@@ -532,6 +520,7 @@ class ImportDBSuper:
                     )
                 raise
 
+    @abc.abstractmethod
     def is_retryable_error(self, exc: BaseException) -> bool:
         """Return whether a failed transaction may succeed if it is run again.
 
@@ -540,12 +529,9 @@ class ImportDBSuper:
 
         Returns:
             True for a deadlock or a lock wait that timed out.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::is_retryable_error must be overridden')
 
+    @abc.abstractmethod
     def is_duplicate_key_error(self, exc: BaseException) -> bool:
         """Return whether a failed insert met a row already holding one of its keys.
 
@@ -554,12 +540,9 @@ class ImportDBSuper:
 
         Returns:
             True for a duplicate primary or unique key.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::is_duplicate_key_error must be overridden')
 
+    @abc.abstractmethod
     def named_lock(self, name: str) -> contextlib.AbstractContextManager[None]:
         """Hold a server-wide named lock while the body runs, waiting for it first.
 
@@ -571,12 +554,9 @@ class ImportDBSuper:
 
         Returns:
             A context manager the body runs inside, holding the lock.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::named_lock must be overridden')
 
+    @abc.abstractmethod
     def increment_counter(self, table_name: str, column: str, key_column: str, key: Any) -> int:
         """Add one to a counter column of one row, and return the new value.
 
@@ -593,11 +573,7 @@ class ImportDBSuper:
             The counter's value after the addition, as this connection set it. A
             read-only run changes nothing, and returns the stored value advanced by
             every addition the run has made to that row (`_simulated_count`).
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::increment_counter must be overridden')
 
     def _simulated_count(self, table_name: str, column: str, key_column: str, key: Any) -> int:
         """Advance a read-only run's copy of a counter, read from the row the first time.
@@ -627,6 +603,7 @@ class ImportDBSuper:
         self._simulated_counters[counter] += 1
         return self._simulated_counters[counter]
 
+    @abc.abstractmethod
     def insert_rows_keeping_existing(
         self, table_name: str, key_name: str, rows: Sequence[DBRow]
     ) -> None:
@@ -638,12 +615,9 @@ class ImportDBSuper:
             table_name: The table.
             key_name: A column of the key a stored row may already hold.
             rows: The rows, all with the same columns; none writes nothing.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::insert_rows_keeping_existing must be overridden')
 
+    @abc.abstractmethod
     def lock_first_row(
         self,
         table_name: str,
@@ -668,12 +642,9 @@ class ImportDBSuper:
         Returns:
             The column's value in the row locked, or None when every selected row is
             locked by another session or none is selected.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::lock_first_row must be overridden')
 
+    @abc.abstractmethod
     def lock_row(
         self, table_name: str, columns: Sequence[str], where: str, where_params: Sequence[Any]
     ) -> ResultRow | None:
@@ -691,34 +662,25 @@ class ImportDBSuper:
         Returns:
             The row's columns, or None when no row is selected or another session holds
             it.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::lock_row must be overridden')
 
+    @abc.abstractmethod
     def set_idle_timeout(self, seconds: int) -> None:
         """Set how long the server keeps this connection open while it sends nothing.
 
         Parameters:
             seconds: The idle time after which the server closes the connection.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::set_idle_timeout must be overridden')
 
+    @abc.abstractmethod
     def last_insert_id(self) -> int:
         """Return the automatic key this connection's last insert generated.
 
         Returns:
             The key.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::last_insert_id must be overridden')
 
+    @abc.abstractmethod
     def try_named_lock(self, name: str) -> bool:
         """Take a server-wide named lock for this connection's life, without waiting.
 
@@ -730,23 +692,17 @@ class ImportDBSuper:
 
         Returns:
             True if the lock was granted; False if another connection holds it.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::try_named_lock must be overridden')
 
+    @abc.abstractmethod
     def release_named_lock(self, name: str) -> None:
         """Free a lock `try_named_lock` took on this connection.
 
         Parameters:
             name: The lock's name.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::release_named_lock must be overridden')
 
+    @abc.abstractmethod
     def create_obs_general_view(
         self,
         schema: Sequence[SchemaColumn],
@@ -765,20 +721,13 @@ class ImportDBSuper:
                 every transaction that has read the view holds, or None for the
                 session's own wait.
             attempts: How many times to try before a bounded wait is a failure.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::create_obs_general_view must be overridden')
 
+    @abc.abstractmethod
     def drop_obs_general_view(self) -> None:
-        """Drop the ``obs_general`` view, if the schema has it.
+        """Drop the ``obs_general`` view, if the schema has it."""
 
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
-        """
-        raise NotImplementedError('ImportDBSuper::drop_obs_general_view must be overridden')
-
+    @abc.abstractmethod
     def holds_named_lock(self, name: str) -> bool:
         """Return whether this connection holds a named lock.
 
@@ -787,12 +736,9 @@ class ImportDBSuper:
 
         Returns:
             True if this connection holds it; False if no connection or another does.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::holds_named_lock must be overridden')
 
+    @abc.abstractmethod
     def named_lock_holder(self, name: str) -> int | None:
         """Return the server's id of the connection holding a named lock, or None.
 
@@ -802,11 +748,7 @@ class ImportDBSuper:
         Returns:
             The holding connection's id, which ``KILL`` takes; None when the lock is
             free, which it is once its holder's connection has closed.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::named_lock_holder must be overridden')
 
     @staticmethod
     def _make_warning_handler(warning_list: list[str]) -> WarningHandler:
@@ -906,6 +848,7 @@ class ImportDBSuper:
                 self._old_warning_handler = None
                 self._warning_handler_installed = False
 
+    @abc.abstractmethod
     def quote_identifier(self, s: str) -> str:
         """Return a name quoted for use as an identifier in a statement.
 
@@ -914,11 +857,7 @@ class ImportDBSuper:
 
         Returns:
             The quoted name.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::quote_identifier must be overridden')
 
     def open_sibling_connection(self) -> ImportDBSuper:
         """Open a second connection to the same schema, configured as this one is.
@@ -934,11 +873,7 @@ class ImportDBSuper:
             ImportDBError: If the connection fails.
         """
         sibling = type(self)(
-            self.db_hostname,
-            self.db_name,
-            self.db_schema,
-            self.db_user,
-            self.db_password,
+            self.settings,
             mult_form_types=self._mult_form_types,
             logger=None,
             read_only=self.read_only,
@@ -1090,6 +1025,7 @@ class ImportDBSuper:
             raise ImportDBError(message)
         return durations
 
+    @abc.abstractmethod
     def _prepare_index_session(self, workers: int, server_tmpdir: str | None) -> None:
         """Set this connection's session up for building indexes.
 
@@ -1098,23 +1034,16 @@ class ImportDBSuper:
                 is divided among.
             server_tmpdir: The directory on the database server's host its sorts write
                 to, or None to leave the server's setting.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::_prepare_index_session must be overridden')
 
+    @abc.abstractmethod
     def _size_index_sort(self, sort_bytes: int, key_count: int) -> None:
         """Size this connection's sort memory for the next statement that builds indexes.
 
         Parameters:
             sort_bytes: The estimated sort of the largest key the statement builds.
             key_count: How many indexes the statement builds.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::_size_index_sort must be overridden')
 
     @contextlib.contextmanager
     def foreign_keys_unchecked(self) -> Iterator[None]:
@@ -1157,28 +1086,23 @@ class ImportDBSuper:
             raise
         restore()
 
+    @abc.abstractmethod
     def _set_foreign_key_checks(self, enabled: bool) -> None:
         """Turn this connection's foreign key checks on or off.
 
         Parameters:
             enabled: True to check foreign keys, False not to.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::_set_foreign_key_checks must be overridden')
 
+    @abc.abstractmethod
     def run_ddl(self, cmd: str) -> None:
         """Run one statement that changes a table's definition.
 
         Parameters:
             cmd: The statement, which carries no parameters.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::run_ddl must be overridden')
 
+    @abc.abstractmethod
     def repoint_cart(self, generation: int) -> tuple[int, int]:
         """Point every cart row at an observation of a generation, by OPUS id.
 
@@ -1187,12 +1111,9 @@ class ImportDBSuper:
 
         Returns:
             How many rows were pointed at another observation, and how many deleted.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::repoint_cart must be overridden')
 
+    @abc.abstractmethod
     def carry_over_sessions(self, source_schema: str) -> CarriedOver:
         """Replace this schema's sessions and cart rows with another schema's.
 
@@ -1209,54 +1130,38 @@ class ImportDBSuper:
 
         Returns:
             The sessions and cart rows copied, and the cart rows the source held.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::carry_over_sessions must be overridden')
 
+    @abc.abstractmethod
     def set_next_id(self, table_name: str, next_id: int) -> None:
         """Make the next row a table's auto-increment key hands out take a given id.
 
         Parameters:
             table_name: The table, whose primary key is an auto-increment column.
             next_id: The id the next row is given.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::set_next_id must be overridden')
 
+    @abc.abstractmethod
     def close(self) -> None:
-        """Close the connection.
+        """Close the connection."""
 
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
-        """
-        raise NotImplementedError('ImportDBSuper::close must be overridden')
-
+    @abc.abstractmethod
     def socket_descriptor(self) -> int | None:
         """Return the file descriptor of the connection's socket.
 
         Returns:
             The descriptor, or None when there is no open connection.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::socket_descriptor must be overridden')
 
+    @abc.abstractmethod
     def read_table_keys(self) -> dict[str, list[TableKey]]:
         """Return the keys every table in the schema has, as the server reports them.
 
         Returns:
             Each table's keys, keyed by table name; a table with no key is absent.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::read_table_keys must be overridden')
 
+    @abc.abstractmethod
     def add_keys_statement(self, table_name: str, keys: Sequence[TableKey]) -> str:
         """Return one statement that adds plain, unique or primary keys to a table.
 
@@ -1266,12 +1171,9 @@ class ImportDBSuper:
 
         Returns:
             The statement.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::add_keys_statement must be overridden')
 
+    @abc.abstractmethod
     def add_foreign_key_statement(self, table_name: str, key: TableKey) -> str:
         """Return one statement that adds a foreign key to a table.
 
@@ -1281,12 +1183,9 @@ class ImportDBSuper:
 
         Returns:
             The statement.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::add_foreign_key_statement must be overridden')
 
+    @abc.abstractmethod
     def add_foreign_keys(self, statements: Sequence[IndexStatement]) -> list[tuple[str, float]]:
         """Add foreign keys one at a time, without checking the rows already there.
 
@@ -1295,12 +1194,9 @@ class ImportDBSuper:
 
         Returns:
             Each statement's label and seconds, in the order they ran.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::add_foreign_keys must be overridden')
 
+    @abc.abstractmethod
     def key_space_bytes(
         self,
         table_name: str,
@@ -1316,12 +1212,9 @@ class ImportDBSuper:
 
         Returns:
             The estimate, in bytes.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::key_space_bytes must be overridden')
 
+    @abc.abstractmethod
     def index_space_budget(self, server_tmpdir: str | None) -> int | None:
         """Return the temporary space the index builds running at once may hold together.
 
@@ -1331,12 +1224,9 @@ class ImportDBSuper:
 
         Returns:
             The budget in bytes, or None when there is none to enforce.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::index_space_budget must be overridden')
 
+    @abc.abstractmethod
     def table_names(
         self, prefix: str | list[str] | tuple[str, ...] | None = None
     ) -> Collection[str]:
@@ -1350,22 +1240,15 @@ class ImportDBSuper:
             The matching table names, sorted. An implementation must sort them, because a
             caller handing out row ids while iterating this would otherwise produce a
             different database on a different machine.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::table_names must be overridden')
 
+    @abc.abstractmethod
     def forget_table_names(self) -> None:
         """Make the next `table_names` read the tables from the server again.
 
         A brand may cache the names; another process can create a table after they were
         read, which a cached read would not show.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::forget_table_names must be overridden')
 
     def table_exists(self, table_name: str) -> bool:
         """Return whether a table exists in the schema.
@@ -1381,6 +1264,7 @@ class ImportDBSuper:
             table_names = [x.lower() for x in self.table_names()]
         return table_name.lower() in table_names
 
+    @abc.abstractmethod
     def table_info(self, table_name: str) -> list[SchemaColumn]:
         """Return the columns of a table as the database currently defines them.
 
@@ -1389,12 +1273,9 @@ class ImportDBSuper:
 
         Returns:
             One dictionary per column, in the table's column order.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::table_info must be overridden')
 
+    @abc.abstractmethod
     def drop_table(self, table_name: str, ignore_if_not_exists: bool = True) -> None:
         """Delete a table.
 
@@ -1402,12 +1283,9 @@ class ImportDBSuper:
             table_name: The table.
             ignore_if_not_exists: True to do nothing when the table is absent, False to
                 treat that as a failure.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::drop_table must be overridden')
 
+    @abc.abstractmethod
     def rename_tables_atomically(
         self,
         renames: Sequence[tuple[str, str]],
@@ -1426,12 +1304,9 @@ class ImportDBSuper:
             lock_wait_timeout_s: How long one attempt waits for the tables' locks, which
                 a reader's open transaction holds, before it gives up.
             attempts: How many times to try before the wait is a failure.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::rename_tables_atomically must be overridden')
 
+    @abc.abstractmethod
     def create_table(
         self,
         table_name: str,
@@ -1450,22 +1325,15 @@ class ImportDBSuper:
         Returns:
             True if the table was created, False if it already existed and
             ``ignore_if_exists`` was True.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::create_table must be overridden')
 
+    @abc.abstractmethod
     def analyze_table(self, table_name: str) -> None:
         """Recompute a table's key distribution statistics.
 
         Parameters:
             table_name: The table.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::analyze_table must be overridden')
 
     def read_rows(
         self,
@@ -1502,30 +1370,25 @@ class ImportDBSuper:
             )
         return res
 
+    @abc.abstractmethod
     def insert_row(self, table_name: str, row: DBRow) -> None:
         """Insert one row.
 
         Parameters:
             table_name: The table.
             row: The values to write, keyed by column name.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::insert_row must be overridden')
 
+    @abc.abstractmethod
     def insert_rows(self, table_name: str, rows: Sequence[DBRow]) -> None:
         """Insert many rows.
 
         Parameters:
             table_name: The table.
             rows: The rows to write. Every row must have the same columns.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::insert_rows must be overridden')
 
+    @abc.abstractmethod
     def bulk_load_rows(
         self, table_name: str, rows: Sequence[DBRow], guard: LoadGuard | None = None
     ) -> None:
@@ -1541,12 +1404,9 @@ class ImportDBSuper:
             guard: What each chunk's transaction runs first and checks last, or None.
                 With a guard, every chunk is one transaction on either path, ``INSERT``
                 statements included, and a failure of the guard rolls the chunk back.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::bulk_load_rows must be overridden')
 
+    @abc.abstractmethod
     def update_row(
         self,
         table_name: str,
@@ -1566,12 +1426,9 @@ class ImportDBSuper:
         Returns:
             How many rows the WHERE clause matched, whether or not their values changed;
             0 in a run that does not execute it.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::update_row must be overridden')
 
+    @abc.abstractmethod
     def conditional_update(
         self, table_name: str, row: DBRow, where: str, where_params: Sequence[Any]
     ) -> int:
@@ -1587,12 +1444,9 @@ class ImportDBSuper:
         Returns:
             How many rows the statement changed; 0 when no row met the condition. A
             read-only run changes nothing and returns -1.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::conditional_update must be overridden')
 
+    @abc.abstractmethod
     def upsert_row(self, table_name: str, key_name: str, row: DBRow) -> None:
         """Insert one row, or update it if its key is already present.
 
@@ -1601,12 +1455,9 @@ class ImportDBSuper:
             key_name: The column identifying the row, which is written on an insert but
                 never assigned on an update.
             row: The values to write, keyed by column name.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::upsert_row must be overridden')
 
+    @abc.abstractmethod
     def upsert_rows(self, table_name: str, key_name: str, rows: Sequence[DBRow]) -> None:
         """Insert many rows, updating each one whose key is already present.
 
@@ -1615,12 +1466,9 @@ class ImportDBSuper:
             key_name: The column identifying a row, which is written on an insert but
                 never assigned on an update.
             rows: The rows to write. They need not share a column set.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::upsert_rows must be overridden')
 
+    @abc.abstractmethod
     def delete_rows(
         self,
         table_name: str,
@@ -1638,12 +1486,9 @@ class ImportDBSuper:
             where_params: The parameters that clause's placeholders consume.
             all_rows: True to delete every row, which is the only way to; ``where`` must
                 then be None.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::delete_rows must be overridden')
 
+    @abc.abstractmethod
     def delete_joined_rows(
         self,
         table_name: str,
@@ -1668,12 +1513,9 @@ class ImportDBSuper:
                 `quote_identifier`; any value it compares against must be a `%s`
                 placeholder, never text.
             where_params: The parameters that clause's placeholders consume.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::delete_joined_rows must be overridden')
 
+    @abc.abstractmethod
     def general_select(
         self, cmd: str, param_list: Sequence[Any] | None = None
     ) -> Sequence[ResultRow]:
@@ -1685,12 +1527,9 @@ class ImportDBSuper:
 
         Returns:
             One tuple per row, in the order the query named its columns.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::general_select must be overridden')
 
+    @abc.abstractmethod
     def stream_select(
         self, cmd: str, param_list: Sequence[Any] | None = None
     ) -> Iterator[ResultRow]:
@@ -1703,12 +1542,9 @@ class ImportDBSuper:
         Yields:
             One tuple per row, in the order the query named its columns. The caller
             reads every row before it issues another statement on this connection.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::stream_select must be overridden')
 
+    @abc.abstractmethod
     def list_junction_mismatches(
         self,
         table_name: str,
@@ -1734,12 +1570,9 @@ class ImportDBSuper:
         Returns:
             How many observations disagree, and the least ``obs_general`` id among them,
             or None when none does.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::list_junction_mismatches must be overridden')
 
+    @abc.abstractmethod
     def find_column_max(self, table_name: str, column_name: str) -> Any:
         """Return the largest value in a column.
 
@@ -1749,8 +1582,4 @@ class ImportDBSuper:
 
         Returns:
             The maximum, or None if the table has no rows.
-
-        Raises:
-            NotImplementedError: Always; a brand subclass must override this.
         """
-        raise NotImplementedError('ImportDBSuper::find_column_max must be overridden')
