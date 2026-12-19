@@ -64,7 +64,7 @@ from opus_app.apps.tools.sql_dialect.base import (
     LockWaitLimit,
     SQLDialect,
 )
-from opus_app.apps.tools.sql_dialect.folding import ascii_comparable, mysql_float
+from opus_app.apps.tools.sql_dialect.folding import ascii_comparable
 from opus_app.apps.tools.sql_dialect.mysql import MySQLDialect
 from opus_app.apps.tools.sql_dialect.postgresql import PostgreSQLDialect
 
@@ -87,7 +87,6 @@ __all__ = [
     'ascii_comparable',
     'current',
     'for_vendor',
-    'mysql_float',
 ]
 
 _DIALECTS: dict[str, SQLDialect] = {

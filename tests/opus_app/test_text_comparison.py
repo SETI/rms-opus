@@ -8,7 +8,6 @@ the MySQL suites pin. Whether the PostgreSQL text selects MySQL's rows is a prop
 the two servers, measured on them.
 """
 
-import struct
 from typing import Any
 
 import psycopg
@@ -740,33 +739,6 @@ def test__is_text_search_column(
 ) -> None:
     """A string field's column, or a field without a form type whose column is ASCII."""
     assert db_utils.is_text_search_column(table, column, form_type) is expected
-
-
-# Reading a real as MySQL reads a FLOAT
-
-
-@pytest.mark.parametrize(
-    ('text', 'expected'),
-    [
-        (b'0.2391209', 0.239121),
-        (b'0.118000016', 0.118),
-        (b'1', 1.0),
-        (b'1234567', 1234570.0),
-        (b'-3.4028235e+38', -3.40282e38),
-        (b'1e-45', 1.4013e-45),
-        (b'Infinity', float('inf')),
-    ],
-)
-def test__mysql_float(text: bytes, expected: float) -> None:
-    """The stored single-precision value, to 6 significant digits."""
-    assert sql_dialect.mysql_float(text) == expected
-    assert sql_dialect.mysql_float(memoryview(text)) == expected
-
-
-def test__mysql_float_rounds_the_stored_value_not_its_text() -> None:
-    """The text names a binary32 value; that value, not the text, is what is rounded."""
-    stored = struct.unpack('f', struct.pack('f', 0.1234565))[0]
-    assert sql_dialect.mysql_float(repr(stored).encode()) == float(f'{stored:.6g}')
 
 
 class _Wrapper:

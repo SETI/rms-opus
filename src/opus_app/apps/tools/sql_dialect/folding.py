@@ -2,22 +2,19 @@
 #
 # tools/sql_dialect/folding.py
 #
-# A caller's text folded toward ASCII, and a single-precision value's text as MySQL
-# gives it.
+# A caller's text folded toward ASCII.
 #
 ################################################################################
 
-"""A caller's text as an ASCII column compares it, and a ``FLOAT`` as MySQL's client reads it.
+"""A caller's text as an ASCII column compares it.
 
 `ascii_comparable` is the same on both brands. The tables and `_ascii_form` are what
 `opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect.search_comparable` folds a
 caller's text with for a string-search column that is not ASCII, toward the ASCII text
-MySQL's ``utf8mb4_0900_ai_ci`` would match it with. `mysql_float` gives a ``real``
-PostgreSQL sends the value MySQL's client would read for the ``FLOAT``.
+MySQL's ``utf8mb4_0900_ai_ci`` would match it with.
 """
 
 import string
-import struct
 import unicodedata
 
 from opus_support import UNSTORED_ASCII_CHARACTER
@@ -58,25 +55,6 @@ _UNMATCHED_CHARACTER = '\ufffd'
 
 #: The table that puts ASCII letters, and nothing else, in upper case.
 _ASCII_UPPER = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
-
-
-def mysql_float(text: bytes | bytearray | memoryview) -> float:
-    """Return a single-precision value's text as MySQL gives a ``FLOAT``: to 6 digits.
-
-    MySQL sends a ``FLOAT`` to its client rounded to 6 significant digits; PostgreSQL
-    sends a ``real`` with as many as it takes to name the stored value, up to 9. The text
-    is read back to the stored binary32 value, which it names exactly, and that value is
-    rounded to 6 significant digits. A search still compares the stored value with its
-    bounds on both brands; only what the client reads is rounded.
-
-    Parameters:
-        text: The ``real``'s text, as PostgreSQL sends it.
-
-    Returns:
-        The value MySQL's client would read.
-    """
-    stored = struct.unpack('f', struct.pack('f', float(bytes(text))))[0]
-    return float(f'{stored:.6g}')
 
 
 def ascii_comparable(text: str, *, compatibility: bool) -> str:

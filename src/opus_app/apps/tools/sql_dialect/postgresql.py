@@ -45,8 +45,8 @@ from opus_app.apps.tools.sql_dialect.folding import (
     _UNMATCHED_CHARACTER,
     _ascii_form,
     ascii_comparable,
-    mysql_float,
 )
+from opus_support import mysql_float
 
 log = logging.getLogger(__name__)
 

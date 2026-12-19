@@ -99,12 +99,15 @@ Environment variables
      - The live-database suites, whose coverage gate has its own configuration.
      - Set to ``integration_tests/.coveragerc`` by
        ``scripts/automated_tests/opus_run_unittests_coverage.sh``.
-   * - ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``, ``OPUS_TEST_DB_PASSWORD``
+   * - ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``, ``OPUS_TEST_DB_PASSWORD``,
+       ``OPUS_TEST_DB_BRAND``, ``OPUS_TEST_DB_DATABASE``
      - ``pytest import_tests`` and the golden generator beside it
-       (``python -m import_tests.tools.make_mini_goldens``), to name a MySQL server for
-       the import suite alone. No OPUS program reads them.
-     - None of the three. Read as a set: with none of them set, both take the host,
-       user and password out of the ``OPUS_CONFIG`` file instead.
+       (``python -m import_tests.tools.make_mini_goldens``), to name a database server for
+       the import suite alone; the brand and database are what
+       ``import_tests/test_session_layer.py`` runs on (:ref:`dev_guide_testing`). No OPUS
+       program reads them.
+     - None of them. Read as a set: with none of them set, both take the host, user,
+       password, brand and database out of the ``OPUS_CONFIG`` file instead.
 
 ``tests/fixtures/opus_ci.toml`` is a checked-in configuration holding dummy
 credentials and paths under ``/tmp``. No job connects to the database it names and no

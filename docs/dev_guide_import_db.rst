@@ -12,11 +12,14 @@ the steps and the obs classes share live.
 opus_import.importdb
 --------------------
 
-One module per database brand, behind one abstract interface.
+One module or package per database brand, behind one abstract interface.
 :func:`opus_import.importdb.get_db` is the only way the pipeline opens a database: it
 dispatches on the brand named in the configuration and returns an
 :class:`~opus_import.importdb.super.ImportDBSuper`, **so no step module names a brand**.
-MySQL is the only brand the pipeline implements.
+MySQL implements the whole interface. PostgreSQL implements the connection, the
+catalog's reads and the named locks, and raises :exc:`NotImplementedError` for every
+other operation (:ref:`dev_guide_import_db_postgresql`), so an import run against it
+connects, creates its schema, and stops at its first write.
 
 The package's whole public surface is :func:`~opus_import.importdb.get_db`,
 :func:`~opus_import.importdb.lock_name`, which names a server-wide lock belonging to one
@@ -158,6 +161,22 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
             +mysql_version
             implements every abstract member
         }
+        class PostgreSQLUnwritten {
+            <<abstract>>
+            raises NotImplementedError()
+        }
+        class PostgreSQLConnection {
+            +server_version
+            connection and session
+        }
+        class PostgreSQLCatalog {
+            catalog reads
+        }
+        class PostgreSQLLocks {
+            advisory locks
+        }
+        class ImportDBPostgreSQL {
+        }
         class ImportDBError {
             Exception
         }
@@ -172,8 +191,14 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
         ImportDBBulkLoad <|-- ImportDBIndexBuild
         ImportDBIndexBuild <|-- ImportDBSuper
         ImportDBSuper <|-- ImportDBMySQL
+        ImportDBSuper <|-- PostgreSQLUnwritten
+        PostgreSQLUnwritten <|-- PostgreSQLConnection
+        PostgreSQLConnection <|-- PostgreSQLCatalog
+        PostgreSQLCatalog <|-- PostgreSQLLocks
+        PostgreSQLLocks <|-- ImportDBPostgreSQL
         ImportDBError <|-- RollbackError
         ImportDBMySQL ..> ImportDBError : raises
+        ImportDBPostgreSQL ..> ImportDBError : raises
 
 .. _dev_guide_import_db_foreign_key_checks:
 
@@ -771,7 +796,7 @@ MySQL: ImportDBMySQL
 
 :class:`opus_import.importdb.mysql.ImportDBMySQL`
 
-The one implemented brand. It renders what the layers hand it -- a table definition,
+The brand that implements the whole interface. It renders what the layers hand it -- a table definition,
 keys, packets of rows, a bulk-load chunk -- as MySQL, reads MySQL's catalog, and writes
 whole the operations no layer shares. Four things about it are worth knowing before
 changing anything.
@@ -830,6 +855,183 @@ installed and a package-wide sweep -- Sphinx autodoc, or a test collection -- do
 fail on it. An instance built without the driver forces itself read-only and discards
 every statement rather than running it, so it reports no tables and reads no rows. **It
 is not a simulation anything can be driven through.**
+
+.. _dev_guide_import_db_postgresql:
+
+PostgreSQL: ImportDBPostgreSQL
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:class:`opus_import.importdb.postgresql.ImportDBPostgreSQL`
+
+The OPUS tables live in one schema of one database, as the web application reads them
+(:ref:`user_guide_installation_configuring`): the brand connects to the configuration's
+``database`` and puts its ``schema`` alone on the ``search_path``. The brand is a
+package, :mod:`opus_import.importdb.postgresql`, whose modules are layers in the way the
+brand-independent ones are, each the base class of the next:
+
+- :mod:`~opus_import.importdb.postgresql.unwritten`, directly above
+  :class:`~opus_import.importdb.super.ImportDBSuper`, gives every abstract member no other
+  layer implements a body that raises :exc:`NotImplementedError` naming the member. The
+  brand can therefore be constructed, and an operation it lacks fails at its call, by
+  name, before anything is sent. A layer that implements one of them overrides it; this
+  prints the ones left::
+
+      python -c "import inspect; from opus_import.importdb.postgresql.unwritten import PostgreSQLUnwritten as U; print(*sorted(n for n, m in vars(U).items() if inspect.isfunction(m)), sep='\\n')"
+
+- :mod:`~opus_import.importdb.postgresql.connection`: connecting, the session, quoting,
+  the statement runner's two driver hooks, which failures mean what, and the idle
+  timeout.
+- :mod:`~opus_import.importdb.postgresql.catalog`: the table names and a table's
+  columns.
+- :mod:`~opus_import.importdb.postgresql.locks`: the named locks.
+
+**Connecting.** The brand connects with psycopg, the driver the ``postgresql`` extra
+installs, and nothing else. The driver is imported defensively, so :mod:`opus_import`
+imports without it; the brand constructed without it raises
+:exc:`~opus_import.importdb.errors.ImportDBError` naming the extra to install, and never
+simulates. The configuration's ``host`` is libpq's: a host name, an address, or the
+directory of the server's Unix socket, whose port libpq takes from ``PGPORT`` when the
+host does not name one. Everything the session needs is given in the connection's
+``options``, so that it holds from the first statement and no rollback undoes it:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Setting
+     - Why
+   * - ``search_path``, the schema alone, quoted
+     - Every unqualified name the layers send resolves in the schema, as a MySQL
+       connection's ``USE`` makes it.
+   * - ``TimeZone`` ``UTC``
+     - A ``timestamp with time zone`` is read and written in UTC, as a ``DATETIME``
+       holds the time.
+   * - ``default_transaction_isolation`` ``read committed``
+     - What :ref:`dev_guide_import_db_transactions` asks of every connection.
+   * - ``lock_timeout`` 50 seconds
+     - InnoDB's default ``innodb_lock_wait_timeout``, so that a wait for a row lock fails,
+       and :meth:`~opus_import.importdb.super.ImportDBSuper.retrying` runs its
+       transaction again, when it would on MySQL. It bounds a wait for any lock, a
+       table's included; a wait for a named lock lifts it (below).
+
+The client encoding is UTF-8 and the application name ``opus_import``, which
+``pg_stat_activity`` shows. A server older than PostgreSQL 16 is refused. The
+constructor then looks for the schema in ``pg_namespace`` and, if it is absent, creates
+it with ``CREATE SCHEMA``, logging a warning; a read-only connection never creates it,
+and an absent schema fails the run. The database itself is never created. Last, it
+fills the cache of the schema's table names.
+
+**Values read as MySQL's driver gives them.** Loaders registered on the connection alone
+read a ``real`` to six significant digits (:func:`opus_support.postgresql.mysql_float`),
+as MySQL's client reads a ``FLOAT``; a ``json`` or ``jsonb`` value as its text, unparsed,
+as a ``JSON`` is read; and a ``timestamp with time zone`` as a naive
+:class:`datetime.datetime` in UTC, as a ``DATETIME`` is read.
+
+**Statements.** Outside a transaction each statement commits as it runs, as on MySQL:
+the connection is not in autocommit, and the statement layer commits each unit. A
+statement that fails outside a transaction is rolled back at once, because PostgreSQL
+refuses every later statement of a transaction one has failed in, where MySQL goes on;
+inside :meth:`~opus_import.importdb.connection.ImportDBConnection.transaction` the
+transaction's own rollback does it, so a failure inside a transaction ends the whole
+transaction. Every identifier is matched against ``[A-Za-z0-9_]+``, refused past
+PostgreSQL's 63 bytes, which it would otherwise cut to name another object, and
+double-quoted in its exact case; ``obs_general`` is rendered as ``obs_general_rows``.
+
+**Which failures mean what.** Any of psycopg's errors becomes an
+:exc:`~opus_import.importdb.errors.ImportDBError` raised from it, with its text, and its
+SQLSTATE decides what :meth:`~opus_import.importdb.super.ImportDBSuper.retrying` and the
+callers of :meth:`~opus_import.importdb.super.ImportDBSuper.is_duplicate_key_error` do,
+where MySQL's error number does:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 25 45
+
+   * - MySQL
+     - PostgreSQL
+     - Read as
+   * - 1213, a deadlock
+     - ``40P01``, and ``40001``
+     - Retryable. ``40001`` is the SQLSTATE MySQL gives 1213, and PostgreSQL's failed
+       serialization, which no isolation level the import uses raises.
+   * - 1205, a lock wait timeout
+     - ``55P03``
+     - Retryable: ``lock_timeout`` ran out.
+   * - 1062, a duplicate key
+     - ``23505``
+     - A duplicate key.
+   * - 1049, an unknown database
+     - none
+     - The constructor finds an absent schema in the catalog rather than by a failure.
+       An absent database fails the connection.
+   * - 1148, 2068, 3948, a refused ``LOAD DATA LOCAL``
+     - none
+     - The brand loads no file.
+
+**The catalog.** ``_read_table_names`` reads the schema's base tables from
+``information_schema.tables``, as MySQL's does, and so does ``_obs_general_type``, which
+says whether ``obs_general`` is a view, a table, or absent. ``_read_columns`` reads a
+table's or a view's columns from ``pg_catalog``: each column's name, its default's
+expression, its nullability as ``attnotnull`` holds it -- which a ``NOT NULL`` constraint
+PostgreSQL 18 and later record in ``pg_constraint`` under a name of its own leaves as it
+is -- and its type. A type maps back to the ``field_type`` the layout gives it: an integer
+the signed ``field_type`` of the widest width its type stands for (``smallint``
+``int2``, ``integer`` ``int4``, ``bigint`` ``int8``), ``real`` ``real4``, ``double
+precision`` ``real8``, ``character varying(N)`` ``varcharN``, ``text`` ``text``,
+``jsonb`` ``json``, ``bytea`` ``binary32``, a ``timestamp`` ``datetime``, an enum type
+``enum``. Any other type raises :exc:`NotImplementedError`. A default that is a literal
+cast to its column's type is read as the literal's text, a null default as none, and any
+other, such as a number, as it is written. No column carries a ``field_charset``.
+
+**Named locks** are session-level advisory locks on a 64-bit key: the first 16
+hexadecimal digits of the SHA-1 digest a :func:`~opus_import.importdb.lock_name` ends in,
+read as a signed integer (:func:`~opus_import.importdb.postgresql.locks.advisory_lock_key`).
+A name not from :func:`~opus_import.importdb.lock_name` has no key and is refused. They
+behave as ``GET_LOCK``'s locks do in what the callers rely on: a lock belongs to the
+connection, not to a transaction, so a commit or a rollback leaves it held; the server
+frees it when the connection ends, however its process ends; a connection may take it
+again, and frees it as many times; and a wait for one takes part in the server's
+deadlock detection.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - Operation
+     - MySQL
+     - PostgreSQL
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.named_lock`
+     - ``GET_LOCK`` with no timeout, ``RELEASE_LOCK``
+     - ``pg_advisory_lock``, with ``lock_timeout`` set to no limit, transaction-locally,
+       for the wait alone; ``pg_advisory_unlock``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.try_named_lock`
+     - ``GET_LOCK`` with no wait
+     - ``pg_try_advisory_lock``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.release_named_lock`
+     - ``RELEASE_LOCK``
+     - ``pg_advisory_unlock``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.holds_named_lock`
+     - ``IS_USED_LOCK`` is ``CONNECTION_ID()``
+     - ``pg_locks`` shows the key granted to ``pg_backend_pid()``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.named_lock_holder`
+     - ``IS_USED_LOCK``: a connection id, which ``KILL`` takes
+     - ``pg_locks``: a backend's process id, which ``pg_terminate_backend`` takes
+
+``pg_locks`` shows a 64-bit key as its high half in ``classid`` and its low half in
+``objid``, with ``objsubid`` 1. Two things differ from MySQL: an advisory lock is the
+database's, where ``GET_LOCK``'s is the server's, so two databases on one server hold
+separate locks of one name -- two schemas of one database share every lock that names
+them both, as two MySQL schemas on one server do; and freeing a lock the connection does
+not hold sends a warning to the client, which the import discards, where MySQL returns
+NULL silently.
+
+**The idle timeout.**
+:meth:`~opus_import.importdb.super.ImportDBSuper.set_idle_timeout` sets both
+``idle_session_timeout`` and ``idle_in_transaction_session_timeout``, since MySQL's one
+``wait_timeout`` limits a connection idle outside a transaction and inside one. A
+timeout past the largest PostgreSQL takes, about 24.8 days, is set to 0, which is no
+limit; a year (:data:`~opus_import.import_processes.LOCK_CONNECTION_IDLE_SECONDS`) is
+therefore no limit.
 
 .. _dev_guide_import_db_bulk_load:
 
@@ -906,7 +1108,12 @@ The MySQL brand's ``_column_clause``, which renders one column of a definition f
 ``field_type`` becomes a MySQL type, and its ``_read_columns``, behind
 :meth:`~opus_import.importdb.catalog.ImportDBCatalog.table_info`, is the reverse.
 :ref:`dev_guide_table_schemas` lists the mapping. An unrecognized type raises
-:exc:`NotImplementedError` rather than being guessed at, in both directions.
+:exc:`NotImplementedError` rather than being guessed at, in both directions. On
+PostgreSQL, :mod:`~opus_import.importdb.pg_layout.column_types` gives a ``field_type``
+its type, and the brand's ``_read_columns`` maps a type back to the ``field_type`` the
+layout gives it (:ref:`dev_guide_import_db_postgresql`); since the layout gives types
+of several ``field_type`` values one PostgreSQL type, that reverse is not the schema's
+``field_type`` for each column.
 
 .. _dev_guide_import_db_import_util:
 

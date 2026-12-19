@@ -1,0 +1,485 @@
+"""How the PostgreSQL brand connects, what its session is, and which failures mean what.
+
+`PostgreSQLConnection` connects with psycopg, the driver the ``postgresql`` extra
+installs, outside autocommit, so that a statement run outside
+`opus_import.importdb.connection.ImportDBConnection.transaction` commits itself, as the
+layers expect, and one inside it waits for the transaction's commit. Everything the
+session needs is given at connect, in the connection's ``options``
+(`opus_support.libpq_options`), so that it holds from the first statement and no
+rollback undoes it: the schema alone on the ``search_path``, the time zone UTC, the
+``READ COMMITTED`` isolation level, and a ``lock_timeout`` of InnoDB's default lock
+wait (`LOCK_TIMEOUT_MS`). Loaders registered on the connection alone give a ``real``, a
+JSON value and a ``timestamp with time zone`` the forms MySQL's driver gives a
+``FLOAT``, a ``JSON`` and a ``DATETIME``.
+
+A failed statement outside a transaction is rolled back at once, because PostgreSQL
+refuses every later statement of a transaction one has failed in, where MySQL goes on;
+inside a transaction the transaction's own rollback does it. A driver's failure becomes
+the import's `opus_import.importdb.errors.ImportDBError`, and its SQLSTATE says which of
+them a retry may cure and which is a duplicate key, as MySQL's error numbers do there.
+
+The driver is imported defensively, so that `opus_import` imports without it. Without
+it the brand refuses to construct, naming the extra to install; it never simulates.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import re
+from typing import TYPE_CHECKING, Any
+
+try:
+    import psycopg
+    import psycopg.adapt
+    from psycopg.types.datetime import TimestamptzLoader
+
+    PSYCOPG_AVAILABLE = True
+except ImportError:
+    PSYCOPG_AVAILABLE = False
+
+from opus_config.config import DEFAULT_TRANSACTION_ROWS
+from opus_import import generations
+from opus_import.importdb.errors import ImportDBError
+from opus_import.importdb.pg_layout.names import PG_NAME_BYTES
+from opus_import.importdb.pg_layout.names import quote_identifier as quoted_name
+from opus_import.importdb.postgresql.unwritten import PostgreSQLUnwritten
+from opus_support import libpq_options, mysql_float
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    import pdslogger
+    from psycopg.abc import Buffer
+
+    from opus_import.importdb.settings import ConnectionSettings
+
+#: What a PostgreSQL brand constructed without its driver says, naming what to install.
+NO_DRIVER_MESSAGE = (
+    'The PostgreSQL brand needs the psycopg driver, which the "postgresql" extra '
+    'installs: pip install "rms-opus[postgresql]"'
+)
+
+#: The oldest server the brand connects to, as ``server_version_num`` gives it: 16.0.
+MIN_SERVER_VERSION = 160000
+
+#: The session's time zone. A ``timestamp with time zone`` is read and written in it,
+#: as a ``DATETIME`` holds the time in UTC.
+SESSION_TIME_ZONE = 'UTC'
+
+#: The session's isolation level. A locking read locks only the rows it returns, as
+#: several import processes writing one schema need.
+SESSION_ISOLATION = 'read committed'
+
+#: The session's ``lock_timeout``, in milliseconds: InnoDB's default
+#: ``innodb_lock_wait_timeout`` of 50 seconds, so that a wait for a row lock fails, and
+#: a transaction is run again, when it would on MySQL. A wait for a named lock lifts it
+#: (`opus_import.importdb.postgresql.locks.PostgreSQLLocks`).
+LOCK_TIMEOUT_MS = 50_000
+
+#: The text encoding the client sends and reads.
+CLIENT_ENCODING = 'UTF8'
+
+#: The name the server shows for the import's connections, as in ``pg_stat_activity``.
+APPLICATION_NAME = 'opus_import'
+
+#: The largest timeout PostgreSQL accepts in milliseconds, about 24.8 days.
+MAX_TIMEOUT_MS = 2**31 - 1
+
+#: The statement that sets both idle timeouts for the session, outside a transaction
+#: and inside one, since MySQL's ``wait_timeout`` limits both.
+IDLE_TIMEOUT_STATEMENT = (
+    "SELECT set_config('idle_session_timeout', %s, false), "
+    "set_config('idle_in_transaction_session_timeout', %s, false)"
+)
+
+#: The SQLSTATE of a duplicate primary or unique key, MySQL's error 1062.
+SQLSTATE_UNIQUE_VIOLATION = '23505'
+
+#: The SQLSTATE of a lock wait that ran past ``lock_timeout``, MySQL's error 1205.
+SQLSTATE_LOCK_NOT_AVAILABLE = '55P03'
+
+#: The SQLSTATE of a deadlock, MySQL's error 1213.
+SQLSTATE_DEADLOCK_DETECTED = '40P01'
+
+#: The SQLSTATE of a transaction that could not be serialized, the one MySQL's error
+#: 1213 carries as its own.
+SQLSTATE_SERIALIZATION_FAILURE = '40001'
+
+#: The SQLSTATEs after which a transaction may succeed if it is run again.
+RETRYABLE_SQLSTATES = frozenset(
+    {SQLSTATE_DEADLOCK_DETECTED, SQLSTATE_SERIALIZATION_FAILURE, SQLSTATE_LOCK_NOT_AVAILABLE}
+)
+
+# The only identifier shape OPUS uses: table, column and schema names come from the
+# checked-in table schemas, from the configuration, and from bundle ids.
+_IDENTIFIER_RE = re.compile(r'\A[A-Za-z0-9_]+\Z')
+
+
+if PSYCOPG_AVAILABLE:
+
+    class _MySQLFloatLoader(psycopg.adapt.Loader):
+        """Loads a ``real`` as MySQL's driver gives a ``FLOAT`` (`opus_support.mysql_float`)."""
+
+        def load(self, data: Buffer) -> float:
+            """Return the value MySQL's client would read for the text.
+
+            Parameters:
+                data: The ``real``'s text.
+
+            Returns:
+                The value, to 6 significant digits.
+            """
+            return mysql_float(data)
+
+    class _JSONTextLoader(psycopg.adapt.Loader):
+        """Loads a JSON value as its text, as MySQL's driver gives a ``JSON``."""
+
+        def load(self, data: Buffer) -> str:
+            """Return the value's text, unparsed.
+
+            Parameters:
+                data: The value as the server writes it.
+
+            Returns:
+                The text.
+            """
+            return bytes(data).decode('utf-8')
+
+    class _NaiveUTCLoader(TimestamptzLoader):
+        """Loads a ``timestamp with time zone`` as MySQL's driver gives a ``DATETIME``."""
+
+        def load(self, data: Buffer) -> datetime.datetime:
+            """Return the time in UTC, without a zone.
+
+            Parameters:
+                data: The value as the server writes it.
+
+            Returns:
+                The time in UTC, as a naive `datetime.datetime`.
+            """
+            return super().load(data).astimezone(datetime.UTC).replace(tzinfo=None)
+
+
+class PostgreSQLConnection(PostgreSQLUnwritten):
+    """The PostgreSQL brand's connection, session, quoting and failures.
+
+    Attributes:
+        server_version: The server's version, as it reports it.
+    """
+
+    def __init__(
+        self,
+        settings: ConnectionSettings,
+        mult_form_types: Sequence[str] | None = None,
+        logger: pdslogger.PdsLogger | None = None,
+        read_only: bool = False,
+        bulk_load: bool = True,
+        scratch_dir: str | None = None,
+        transaction_rows: int = DEFAULT_TRANSACTION_ROWS,
+    ) -> None:
+        """Connect to a PostgreSQL database, creating the schema in it if it is absent.
+
+        A read-only connection never creates the schema: an absent one is an error. The
+        database itself is never created. The session is set up as the connection opens
+        (`_session_options`), and the connection reads a ``real``, a JSON value and a
+        ``timestamp with time zone`` as MySQL's driver would (`_register_loaders`). The
+        cache of the schema's table names is filled before the constructor returns.
+
+        Parameters:
+            settings: The server's host -- a host name, an address, or the directory of
+                its Unix socket, as libpq reads one, whose port libpq takes from its
+                environment when the host does not name one --, the database to connect
+                to, the schema in it holding the OPUS tables, and the account.
+            mult_form_types: The ``param_info`` form types whose columns hold mult ids,
+                or None for none of them.
+            logger: Where to report progress, statements and warnings, or None to report
+                nothing.
+            read_only: True to log every mutating statement instead of executing it.
+            bulk_load: Whether a bulk load may take the brand's fast path.
+            scratch_dir: Unused: the brand writes no scratch file.
+            transaction_rows: The most rows one bulk load writes in one transaction.
+
+        Raises:
+            ImportDBError: If psycopg is not installed, the schema's name is not an OPUS
+                identifier, the server cannot be reached or is older than PostgreSQL 16,
+                or the schema can be neither found nor created, or is absent on a
+                read-only connection. The connection is closed first.
+            ValueError: If `transaction_rows` is less than 1, before anything connects.
+        """
+        super().__init__(
+            settings,
+            mult_form_types=mult_form_types,
+            logger=logger,
+            read_only=read_only,
+            bulk_load=bulk_load,
+            scratch_dir=scratch_dir,
+            transaction_rows=transaction_rows,
+        )
+        self.conn = None
+        self.server_version = ''
+        with self._operation('__init__'):
+            if not PSYCOPG_AVAILABLE:
+                self._log_failure(NO_DRIVER_MESSAGE)
+                raise ImportDBError(NO_DRIVER_MESSAGE)
+            options = self._session_options()
+            try:
+                self._connect(options)
+                self._use_schema()
+                # The table names are cached (`table_names`); fill the cache now.
+                self.table_names()
+            except BaseException:
+                self.close()
+                raise
+
+    def _session_options(self) -> str:
+        """Return the ``options`` the connection opens with, which set up its session.
+
+        Returns:
+            ``search_path`` set to the schema alone, quoted; ``TimeZone``
+            `SESSION_TIME_ZONE`; ``default_transaction_isolation`` `SESSION_ISOLATION`;
+            and ``lock_timeout`` `LOCK_TIMEOUT_MS`; as `opus_support.libpq_options`
+            writes them.
+
+        Raises:
+            ImportDBError: If the schema's name is not an OPUS identifier.
+        """
+        return libpq_options(
+            {
+                'search_path': self.quote_identifier(self.db_schema),
+                'TimeZone': SESSION_TIME_ZONE,
+                'default_transaction_isolation': SESSION_ISOLATION,
+                'lock_timeout': str(LOCK_TIMEOUT_MS),
+            }
+        )
+
+    def _connect(self, options: str) -> None:
+        """Open the connection, register its loaders, and refuse a server older than 16.
+
+        Parameters:
+            options: The session's settings (`_session_options`).
+
+        Raises:
+            ImportDBError: If the server cannot be reached, or is older than
+                `MIN_SERVER_VERSION`.
+        """
+        host = self.db_hostname
+        with self._statements(f'Unable to connect to PostgreSQL server "{host}"', commit=False):
+            self.conn = psycopg.connect(
+                host=host,
+                dbname=self.settings.name,
+                user=self.settings.user,
+                password=self.settings.password,
+                options=options,
+                client_encoding=CLIENT_ENCODING,
+                application_name=APPLICATION_NAME,
+            )
+        self._register_loaders()
+        self.server_version = str(self.conn.info.parameter_status('server_version'))
+        self.logger.log(
+            'info', f'Connected to PostgreSQL server "{host}" as "{self.settings.user}"'
+        )
+        self.logger.log('info', f'  PostgreSQL version: {self.server_version}')
+        if self.conn.info.server_version < MIN_SERVER_VERSION:
+            message = (
+                f'PostgreSQL {self.server_version} is older than 16, the oldest the import supports'
+            )
+            self._log_failure(message)
+            raise ImportDBError(message)
+
+    def _register_loaders(self) -> None:
+        """Have this connection alone read values as MySQL's driver gives them.
+
+        A ``real`` is read to 6 significant digits (`opus_support.mysql_float`), a
+        ``json`` or ``jsonb`` value as its text, and a ``timestamp with time zone`` as a
+        naive `datetime.datetime` in UTC, as MySQL's driver gives a ``FLOAT``, a ``JSON``
+        and a ``DATETIME``. Each loader reads the text format, which the brand's cursors
+        read in.
+        """
+        adapters = self.conn.adapters
+        adapters.register_loader('float4', _MySQLFloatLoader)
+        adapters.register_loader('json', _JSONTextLoader)
+        adapters.register_loader('jsonb', _JSONTextLoader)
+        adapters.register_loader('timestamptz', _NaiveUTCLoader)
+
+    def _use_schema(self) -> None:
+        """Create the schema if the database lacks it; the ``search_path`` already names it.
+
+        A read-only connection never creates it: an absent schema is an error.
+
+        Raises:
+            ImportDBError: If the schema can be neither found nor created, or is absent
+                on a read-only connection.
+        """
+        schema = self.db_schema
+        found = self._execute_and_fetchall(
+            'SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = %s)', '__init__', [schema]
+        )
+        if not found[0][0]:
+            if self.read_only:
+                message = (
+                    f'Schema "{schema}" does not exist, and a read-only run does not create it'
+                )
+                self._log_failure(message)
+                raise ImportDBError(message)
+            self._run(
+                f'CREATE SCHEMA {self.quote_identifier(schema)}',
+                failure=f'Unable to create new schema "{schema}"',
+            )
+            self.logger.log('warning', f'  Created new schema "{schema}"')
+        self.logger.log('info', f'  Using database "{self.settings.name}", schema "{schema}"')
+
+    def _run_statement(self, cur: Any, cmd: str, param_list: Sequence[Any] | None) -> None:
+        """Run one statement on a psycopg cursor, rolling a failed one back outside a transaction.
+
+        PostgreSQL refuses every statement after a failed one until the transaction ends,
+        so a statement that fails outside `transaction` ends the transaction psycopg
+        opened for it at once: the connection goes on as a MySQL one does after a failed
+        statement. Inside `transaction` the transaction's own rollback ends it.
+
+        Parameters:
+            cur: An open cursor.
+            cmd: The statement, its values `%s` placeholders.
+            param_list: The parameters its placeholders consume, or None.
+
+        Raises:
+            psycopg.Error: If the server rejects it.
+        """
+        try:
+            cur.execute(cmd, param_list)
+        except psycopg.Error:
+            if not self._in_transaction:
+                # The statement's failure is the one to report; a connection too broken
+                # to roll back reports it on the next statement.
+                with contextlib.suppress(psycopg.Error):
+                    self.conn.rollback()
+            raise
+
+    def _translate_error(self, error: Exception) -> ImportDBError | None:
+        """Return an `ImportDBError` for a psycopg error, which it is raised from.
+
+        Parameters:
+            error: A failure raised while statements ran.
+
+        Returns:
+            The import's error, whose text is the driver's, for a `psycopg.Error`; None
+            for any other failure.
+        """
+        if PSYCOPG_AVAILABLE and isinstance(error, psycopg.Error):
+            return ImportDBError(error)
+        return None
+
+    @staticmethod
+    def _sqlstate(exc: BaseException) -> str | None:
+        """Return the SQLSTATE behind a failure, or None.
+
+        Parameters:
+            exc: The driver's error, or an `ImportDBError` raised from one.
+
+        Returns:
+            The code, read from the driver's error or the one the failure was raised
+            from; None when neither is a driver error or the driver's carries no code.
+        """
+        for candidate in (exc, exc.__cause__):
+            if PSYCOPG_AVAILABLE and isinstance(candidate, psycopg.Error):
+                sqlstate: str | None = candidate.sqlstate
+                return sqlstate
+        return None
+
+    def is_retryable_error(self, exc: BaseException) -> bool:
+        """Return whether a failure is a deadlock, a failed serialization or a lock timeout.
+
+        Parameters:
+            exc: The driver's error, or an `ImportDBError` raised from one.
+
+        Returns:
+            True for SQLSTATE 40P01, 40001 or 55P03 (`RETRYABLE_SQLSTATES`).
+        """
+        return self._sqlstate(exc) in RETRYABLE_SQLSTATES
+
+    def is_duplicate_key_error(self, exc: BaseException) -> bool:
+        """Return whether a failure is a duplicate primary or unique key (SQLSTATE 23505).
+
+        Parameters:
+            exc: The driver's error, or an `ImportDBError` raised from one.
+
+        Returns:
+            True for that error.
+        """
+        return self._sqlstate(exc) == SQLSTATE_UNIQUE_VIOLATION
+
+    def quote_identifier(self, s: str) -> str:
+        """Return `s` double-quoted for use as an identifier.
+
+        The import reads and writes ``obs_general``'s base table, so the name
+        ``obs_general`` is rendered as ``obs_general_rows``
+        (`opus_import.generations.physical_table_name`); no column or schema has that
+        name.
+
+        Parameters:
+            s: The table, column or schema name.
+
+        Returns:
+            The name in double quotes, in its exact case.
+
+        Raises:
+            ImportDBError: If the name is not made up solely of ASCII letters, digits and
+                underscores, or is longer than the `PG_NAME_BYTES` PostgreSQL keeps of
+                an identifier, which it would otherwise cut to name another object.
+        """
+        if not isinstance(s, str) or not _IDENTIFIER_RE.match(s):
+            raise ImportDBError(f'Unsafe SQL identifier: {s!r}')
+        name = generations.physical_table_name(s)
+        if len(name) > PG_NAME_BYTES:
+            raise ImportDBError(
+                f"SQL identifier longer than PostgreSQL's {PG_NAME_BYTES} bytes: {name!r}"
+            )
+        return quoted_name(name)
+
+    def close(self) -> None:
+        """Close the connection, if it is open."""
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+
+    def socket_descriptor(self) -> int | None:
+        """Return the file descriptor of the connection's socket.
+
+        Returns:
+            The descriptor, or None when there is no open connection.
+        """
+        if self.conn is None or self.conn.closed:
+            return None
+        descriptor: int = self.conn.fileno()
+        return descriptor
+
+    def set_idle_timeout(self, seconds: int) -> None:
+        """Set how long the server keeps the connection while it sends nothing.
+
+        PostgreSQL has a timeout for a connection idle outside a transaction,
+        ``idle_session_timeout``, and one for a connection idle inside one,
+        ``idle_in_transaction_session_timeout``; both are set, since MySQL's one
+        ``wait_timeout`` limits both. A timeout past the largest PostgreSQL takes
+        (`MAX_TIMEOUT_MS`) is set to 0, which PostgreSQL reads as no limit at all: the
+        longest a connection can be kept. Outside a transaction the setting is committed
+        at once, so no later rollback undoes it; inside one it lasts if the transaction
+        commits.
+
+        Parameters:
+            seconds: The idle time after which the server closes the connection.
+
+        Raises:
+            ImportDBError: If the server rejects the statement.
+            ValueError: If `seconds` is less than 1, which PostgreSQL would read as no
+                limit.
+        """
+        if seconds < 1:
+            raise ValueError(f'An idle timeout is at least 1 second, not {seconds}')
+        milliseconds = seconds * 1000
+        setting = str(0 if milliseconds > MAX_TIMEOUT_MS else milliseconds)
+        with self._operation('set_idle_timeout'):
+            self._run(
+                IDLE_TIMEOUT_STATEMENT,
+                [setting, setting],
+                failure='Failed to set the idle timeouts',
+            )

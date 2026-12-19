@@ -56,7 +56,8 @@ directory has a chapter of its own, it is named beside it.
     │   │                         #   opus.toml.template it writes out as
     │   │                         #   the opus_config_template command
     │   ├── opus_support/         # unit, time, clock, angle and orbit conversions,
-    │   │                         #   and the server's string collation
+    │   │                         #   the server's string collation, and what
+    │   │                         #   both PostgreSQL clients share
     │   ├── opus_import/          # the import pipeline
     │   │   ├── cli.py, __main__.py       # the command-line surface
     │   │   ├── context.py                # the per-run context every step is handed
@@ -92,7 +93,9 @@ directory has a chapter of its own, it is named beside it.
     │   │   │                             #   every brand takes), and pg_layout/ (the
     │   │   │                             #   PostgreSQL table layout: types, indexes
     │   │   │                             #   and names, from the table schemas or
-    │   │   │                             #   from a dump's MySQL catalog)
+    │   │   │                             #   from a dump's MySQL catalog), and
+    │   │   │                             #   postgresql/ (the PostgreSQL brand, a
+    │   │   │                             #   layer a module)
     │   │   ├── obs/                      # the obs_* class hierarchy, one row per observation
     │   │   ├── steps/                    # the do_* steps; the do_import_* modules are
     │   │   │                             #   internals of do_import, not steps

@@ -56,6 +56,13 @@ implementation, not what to import.
     :data:`~opus_support.collation.ASCII_COLLATION` is the collation of every ASCII
     column, which the import creates the column with and the models name.
 
+:mod:`opus_support.postgresql`
+    What the import's PostgreSQL brand and the web application's PostgreSQL connection
+    share. :func:`~opus_support.postgresql.mysql_float` reads a ``real`` as MySQL's
+    client reads a ``FLOAT``, to six significant digits, so that both programs see a
+    stored value as a MySQL connection would. :func:`~opus_support.postgresql.libpq_options`
+    writes session settings as libpq's ``options``, escaped as the server splits them.
+
 The package's header carries a standing demand for **100% test coverage**, and
 ``tests/opus_support/`` is where it is met. A new unit system, clock format or angle
 spelling comes with tests for its parse and its format, in both directions, including

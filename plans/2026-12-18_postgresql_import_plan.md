@@ -380,3 +380,83 @@ wrote it.
   `obs_files.size` at test scale.
 - Index order within a table is the description's, so the copy builds in the order it
   did; layouts are compared with indexes as sets.
+
+### I5
+
+- The brand is the package `src/opus_import/importdb/postgresql/`, a chain of layers:
+  `unwritten.py` (`PostgreSQLUnwritten`, directly on `ImportDBSuper`), `connection.py`,
+  `catalog.py`, `locks.py`, and `ImportDBPostgreSQL` in `__init__.py`. Every abstract
+  member no layer implements has a body in `unwritten.py` that raises
+  `NotImplementedError('The PostgreSQL brand does not implement <name>')`; the guide
+  gives the command that lists them. I6 and I7 add their own layer modules between
+  `unwritten.py` and `connection.py` -- or above `locks.py` -- and delete each stub they
+  replace; a unit test fails while a layer and the stub both define one member, and
+  another while `unwritten.py` holds anything but stubs. When it is empty, delete it and
+  derive `PostgreSQLConnection` from `ImportDBSuper`.
+- `get_db` opens the brand for `PostgreSQL`, so `opus_import` against PostgreSQL now
+  connects, creates the schema, and fails at its first unwritten operation; the user
+  guide, the template and `DATABASE_BRANDS`' comment say so. I9's `NotImplementedError`
+  count reaching zero is the end of that.
+- Session (ID7) is all in the connect call's `options` (`opus_support.libpq_options`):
+  `search_path` the quoted schema alone, `TimeZone=UTC`,
+  `default_transaction_isolation=read committed`, `lock_timeout=50000`;
+  `client_encoding=UTF8`, `application_name=opus_import`. Not autocommit. A server
+  below 16 is refused. The schema is created with `CREATE SCHEMA` if `pg_namespace`
+  lacks it; the database never is.
+- **`lock_timeout` 50 s bounds every lock wait, DDL's included.** MySQL's DDL waits on
+  `lock_wait_timeout` (a year by default) and `_execute_waiting_for_locks` bounds only
+  the swap's `RENAME`. I6 must decide, per DDL site, whether to lift it
+  (`set_config('lock_timeout', ..., true)` inside the unit, as `_wait_for_named_lock`
+  does) or let 55P03 end the wait; `_execute_waiting_for_locks` reads 55P03 as the
+  timeout.
+- Failure handling: `_run_statement` rolls back a failed statement outside a
+  transaction (PostgreSQL would refuse every later one); inside one, the failure aborts
+  the whole transaction. Today no caller goes on inside a transaction after a failure:
+  `retrying` rolls back before the mult insert reads its duplicate key back. **Code that
+  catches a failure inside a transaction and goes on needs a savepoint** on PostgreSQL.
+  One edge: `named_lock`'s release after a failed body would itself fail inside an
+  aborted transaction and is suppressed, leaving the lock held until the session ends;
+  no caller takes a named lock inside a transaction.
+- SQLSTATEs: retryable 40P01, 40001, 55P03; duplicate 23505. MySQL 1049 has no
+  counterpart (the schema is found in the catalog), nor 1148/2068/3948 (no file load).
+  The constants are repeated from `opus_app/apps/tools/sql_dialect/base.py`; no shared
+  home was made for four strings.
+- Loaders on the connection alone: `float4` -> `mysql_float` (moved to
+  `opus_support.postgresql`, which the web app's dialect now imports), `json` and
+  `jsonb` -> text, `timestamptz` -> naive UTC (a subclass of psycopg's
+  `TimestamptzLoader`). Text format only; a binary-format cursor (`COPY ... TO` in
+  binary, `cursor(binary=True)`) would bypass them.
+- Catalog: names and `obs_general`'s kind from `information_schema.tables`; columns from
+  `pg_attribute`/`pg_type`/`pg_attrdef` with `attnotnull` (unaffected by 18+'s named
+  NOT NULL constraints). Types map back through `pg_layout.column_types`
+  (`smallint` -> `int2`, `integer` -> `int4`, `bigint` -> `int8`, `real` -> `real4`,
+  `double precision` -> `real8`, `character varying(N)` -> `varcharN`, `text`, `jsonb`
+  -> `json`, `bytea` -> `binary32`, `timestamp...` -> `datetime`, enum -> `enum`); so
+  `uint*`, flags and `mult_idx` read back signed and a mult text column as `int2`.
+  **Any caller comparing `table_info` with a schema file's `field_type`** (the
+  generation and schema-version checks) must compare through the layout, not by
+  equality -- I6/I9's concern. Defaults: a cast literal as its text, `NULL` as None,
+  else the expression as written. No `field_charset`.
+- Named locks: key = first 16 hex digits of the `lock_name` digest as signed int64
+  (`advisory_lock_key`); session advisory locks; `pg_locks` read with
+  `((classid::bigint << 32) | objid::bigint)`, `objsubid = 1`, this database. Holder id
+  is a backend pid (`pg_terminate_backend`), not a MySQL connection id (`KILL`):
+  I9's `test_coordinator`/`test_concurrent_import` send `GET_LOCK`, `IS_USED_LOCK` and
+  `KILL` directly and need per-brand forms. Locks are per database, not per server.
+- `set_idle_timeout` sets `idle_session_timeout` and
+  `idle_in_transaction_session_timeout`, committed (a held-open transaction would be
+  idle in transaction); past 2,147,483 s it sets 0, no limit, so
+  `LOCK_CONNECTION_IDLE_SECONDS` (a year) is no limit on PostgreSQL.
+- `_set_foreign_key_checks` is left to I7: ID6 waits on I0's facts, which are not
+  recorded in this plan. Nor are I0's other open facts (idle-timeout range, `real`
+  text, `jsonb` key order against MySQL's JSON for preview images, 63-byte names with
+  `__new`/`__upper`); I5's live tests pin the first and that one JSON object reads the
+  same on both brands, not the preview images'.
+- ID10: `scratch_dir` is accepted and unused by the constructor; `server_tmpdir` is
+  for I6's index build.
+- The ICU collation `case_accent_insensitive` is not created by I5: I6 creates it with
+  the schema's first table.
+- Live tests: `import_tests/test_session_layer.py`, on the brand
+  `OPUS_TEST_DB_BRAND`/`[database] brand` names (with `OPUS_TEST_DB_DATABASE`);
+  `DatabaseCredentials` carries `brand` and `database`. Every other suite module
+  connects to MySQL regardless; I9 makes them read the brand.

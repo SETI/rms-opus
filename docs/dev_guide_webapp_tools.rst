@@ -748,7 +748,7 @@ raises its own exception from psycopg's, which carries a SQLSTATE
 (:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.prepare_connection`, called from
 :ref:`dev_guide_webapp_tools_apps`). A MySQL connection is left as it is. A PostgreSQL
 connection reads a ``real`` as MySQL's client reads a ``FLOAT``, rounded to six
-significant digits (:func:`~opus_app.apps.tools.sql_dialect.folding.mysql_float`); a search
+significant digits (:func:`~opus_support.postgresql.mysql_float`); a search
 still compares the stored value. psycopg is imported there alone, so an installation
 that serves from MySQL needs no ``postgresql`` extra.
 

@@ -163,20 +163,28 @@ def holds_observations(header: Sequence[str]) -> bool:
 
 @dataclass(frozen=True)
 class DatabaseCredentials:
-    """How to reach the MySQL server a run imports into.
+    """How to reach the database server a run imports into.
 
     Attributes:
         host: The server's host name. Use an address rather than ``localhost``: MySQLdb
             reads ``localhost`` as a request for a Unix socket, which exists on a
-            developer's machine and not beside a CI service container.
-        user: A user allowed to create and drop databases, because each run creates its
-            own schema.
+            developer's machine and not beside a CI service container. For PostgreSQL,
+            libpq's host, which may be the directory of the server's socket.
+        user: A user allowed to create and drop schemas, because each run creates its
+            own.
         password: That user's password.
+        brand: The server's brand, ``MySQL`` or ``PostgreSQL``, as
+            `opus_import.importdb.get_db` reads it. The helpers of this module and the
+            suite's import runs connect to MySQL whatever it says.
+        database: The database a PostgreSQL connection opens, in which a run creates its
+            schemas; MySQL has none.
     """
 
     host: str
     user: str
     password: str
+    brand: str = 'MySQL'
+    database: str = ''
 
 
 def connect(credentials: DatabaseCredentials, schema: str | None) -> Any:

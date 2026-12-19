@@ -188,9 +188,9 @@ benchmarks = [
   "pymemcache>=4",
   "rms-opus[postgresql]",
 ]
-# What the web application needs to run on PostgreSQL: psycopg, the driver Django's
-# postgresql backend uses. Its binary extra carries its own libpq, so no PostgreSQL
-# client headers or libraries need be installed.
+# What OPUS needs to run on PostgreSQL: psycopg, the driver Django's postgresql backend
+# and the import pipeline's PostgreSQL brand use. Its binary extra carries its own
+# libpq, so no PostgreSQL client headers or libraries need be installed.
 postgresql = [
   "psycopg[binary]>=3.2",
 ]

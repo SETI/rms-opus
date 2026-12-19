@@ -81,17 +81,17 @@ Running the import suite
 ``pytest import_tests`` needs a MySQL server and nothing else -- no holdings, no import,
 no prepared database.
 
-It looks for that server in two places. ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER`` and
-``OPUS_TEST_DB_PASSWORD`` name one for the suite alone, and are read as a set: if any of
-the three is set, the environment is what describes the server, and the other two default
-to ``root`` with no password on ``127.0.0.1``. If none of them is set, the host, user and
-password come from the ``[database]`` table of the ``OPUS_CONFIG`` file -- which every run
-of the suite already has, since ``pytest-django`` configures Django from it at collection
--- so a configuration that already names your own MySQL server needs no second set of
-variables.
+It looks for that server in two places. ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``,
+``OPUS_TEST_DB_PASSWORD``, ``OPUS_TEST_DB_BRAND`` and ``OPUS_TEST_DB_DATABASE`` name one
+for the suite alone, and are read as a set: if any of them is set, the environment is
+what describes the server, and the others default to ``root`` with no password on
+``127.0.0.1``, the ``MySQL`` brand and no database. If none of them is set, the host,
+user, password, brand and database come from the ``[database]`` table of the
+``OPUS_CONFIG`` file -- which every run of the suite already has, since ``pytest-django``
+configures Django from it at collection -- so a configuration that already names your
+own MySQL server needs no second set of variables.
 
-Only the host, user and password are taken from that file; the schema it names is never
-touched. Each run creates schemas named ``opus_import_test_<pid>`` and drops every one of
+Only those are taken from that file; the schema it names is never touched. Each run creates schemas named ``opus_import_test_<pid>`` and drops every one of
 them when the session ends, pass or fail, so nothing is left on the server to clean up.
 The account therefore needs every privilege on the schemas named
 ``opus_import_test_%``: it creates and drops them, and in them creates, alters and drops
@@ -103,6 +103,19 @@ when you have not exported one -- the suite tries to connect as that dummy confi
 ``opus_ci_user`` and fails rather than falling back to ``root``, and a file that cannot be
 read at all stops the session outright. Export a real configuration, or the three
 variables, to run against something else.
+
+**The brand** is what ``import_tests/test_session_layer.py`` runs on: the database
+layer's session, catalog reads, failures, named locks and idle timeout against a real
+server, each test in a schema of its own that it creates and drops. A test of something
+one brand alone has skips on the other. Every other module of the suite connects to
+MySQL whatever the brand says, so a run on PostgreSQL names that file alone, with the
+variables naming the server and the database to create the schema in, which must exist::
+
+    OPUS_TEST_DB_BRAND=PostgreSQL OPUS_TEST_DB_HOST=<host or socket directory> \
+    OPUS_TEST_DB_USER=<user> OPUS_TEST_DB_DATABASE=<database> \
+    pytest import_tests/test_session_layer.py
+
+On PostgreSQL the account needs to create schemas in that database.
 
 It runs serially: the run is one long import followed by fast assertions, so ``-n`` buys
 nothing, and a session-scoped fixture under xdist would run the import once per worker
@@ -452,8 +465,8 @@ it is.
 full run; alongside another ``--*`` flag, to that selection. It is opt-in because it is the
 one check that needs a reachable MySQL server, and because it is the slowest check by
 far. It uses the bare form, without
-coverage, and finds its server itself, from ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``
-and ``OPUS_TEST_DB_PASSWORD`` or, with none of those set, from the ``OPUS_CONFIG`` file --
+coverage, and finds its server itself, from the ``OPUS_TEST_DB_*`` variables or, with
+none of those set, from the ``OPUS_CONFIG`` file --
 which this script points at ``tests/fixtures/opus_ci.toml`` unless you exported one, and
 that file's credentials are dummies. A failure fails the script, like any other check.
 

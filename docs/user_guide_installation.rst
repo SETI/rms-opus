@@ -632,10 +632,10 @@ entirely.
      - ``"MySQL"`` or ``"PostgreSQL"``. Default ``"MySQL"``, which is what the deploy
        writes. It selects both the import pipeline's backend and the Django database
        engine. **The web application runs on either brand; the import pipeline writes
-       MySQL alone**: given ``"PostgreSQL"``, ``opus_import`` logs
-       ``Unknown database brand "PostgreSQL"`` and exits with a failure status, before it
-       connects to a database. A PostgreSQL database for OPUS to serve is a copy of a
-       MySQL import, in
+       MySQL alone**: given ``"PostgreSQL"``, ``opus_import`` connects, creates the
+       schema in ``database`` if it is absent, and exits with a failure status at its
+       first write, naming the operation the PostgreSQL brand does not implement. A
+       PostgreSQL database for OPUS to serve is a copy of a MySQL import, in
        :ref:`the application layout <dev_guide_benchmarks_application_layout>`, and an
        installation that serves from one installs the distribution with its
        ``postgresql`` extra, ``rms-opus[postgresql]``, which brings the PostgreSQL
