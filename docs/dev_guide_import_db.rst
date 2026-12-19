@@ -16,12 +16,10 @@ One module or package per database brand, behind one abstract interface.
 :func:`opus_import.importdb.get_db` is the only way the pipeline opens a database: it
 dispatches on the brand named in the configuration and returns an
 :class:`~opus_import.importdb.super.ImportDBSuper`, **so no step module names a brand**.
-MySQL implements the whole interface. PostgreSQL implements the connection, the
-catalog's reads, the named locks, creating, dropping, renaming and analyzing tables and
-the ``obs_general`` view, and reading and building keys, and raises
-:exc:`NotImplementedError` for every other operation
-(:ref:`dev_guide_import_db_postgresql`), so an import run against it connects, creates
-its schema and its tables, and stops at its first write of a row.
+MySQL and PostgreSQL each implement the whole interface
+(:ref:`dev_guide_import_db_mysql`, :ref:`dev_guide_import_db_postgresql`). A step that
+writes a query of its own takes each part whose form differs by brand from the database
+object (:ref:`dev_guide_import_db_step_queries`).
 
 The package's whole public surface is :func:`~opus_import.importdb.get_db`,
 :func:`~opus_import.importdb.lock_name`, which names a server-wide lock belonging to one
@@ -59,7 +57,8 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
 - :class:`~opus_import.importdb.index_build.ImportDBIndexBuild` builds keys on several
   tables at once over sibling connections (:ref:`dev_guide_import_db_siblings`).
 - :class:`~opus_import.importdb.super.ImportDBSuper` adds the retry of a transaction, the
-  named lock, and the operations each brand writes whole; it is the class the pipeline
+  named lock, the operations each brand writes whole, and the parts of a step's own
+  queries (:ref:`dev_guide_import_db_step_queries`); it is the class the pipeline
   holds.
 
 :mod:`opus_import.importdb.errors` holds the two exceptions, below every layer.
@@ -157,7 +156,13 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
             +named_lock()
             #_wait_for_named_lock()*
             #_free_named_lock()*
+            +count_nulls()
             +the operations a brand writes whole()*
+            +the parts of a step's queries()*
+        }
+        class MySQLQueries {
+            <<abstract>>
+            the parts of a step's queries
         }
         class ImportDBMySQL {
             +default_engine
@@ -193,6 +198,9 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
         class PostgreSQLSessions {
             carry-over
         }
+        class PostgreSQLQueries {
+            the parts of a step's queries
+        }
         class ImportDBPostgreSQL {
         }
         class ImportDBError {
@@ -208,7 +216,8 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
         ImportDBRows <|-- ImportDBBulkLoad
         ImportDBBulkLoad <|-- ImportDBIndexBuild
         ImportDBIndexBuild <|-- ImportDBSuper
-        ImportDBSuper <|-- ImportDBMySQL
+        ImportDBSuper <|-- MySQLQueries
+        MySQLQueries <|-- ImportDBMySQL
         ImportDBSuper <|-- PostgreSQLConnection
         PostgreSQLConnection <|-- PostgreSQLCatalog
         PostgreSQLCatalog <|-- PostgreSQLLocks
@@ -218,7 +227,8 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
         PostgreSQLWrites <|-- PostgreSQLReads
         PostgreSQLReads <|-- PostgreSQLCopyLoad
         PostgreSQLCopyLoad <|-- PostgreSQLSessions
-        PostgreSQLSessions <|-- ImportDBPostgreSQL
+        PostgreSQLSessions <|-- PostgreSQLQueries
+        PostgreSQLQueries <|-- ImportDBPostgreSQL
         ImportDBError <|-- RollbackError
         ImportDBMySQL ..> ImportDBError : raises
         ImportDBPostgreSQL ..> ImportDBError : raises
@@ -593,6 +603,63 @@ which puts back what its body changed however the body ends, and ``_operation`` 
 ``_enter``/``_exit`` pair it runs, together with the statement members
 :ref:`dev_guide_import_db_statements` describes.
 
+.. _dev_guide_import_db_step_queries:
+
+A step's own queries
+~~~~~~~~~~~~~~~~~~~~
+
+A step that assembles a query for
+:meth:`~opus_import.importdb.super.ImportDBSuper.general_select` or
+:meth:`~opus_import.importdb.super.ImportDBSuper.stream_select`, or a WHERE clause for a
+row operation, writes the SQL both brands read alike -- comparisons of numbers, ``=``
+between text columns whose values come from one source, ``EXISTS``, ``DISTINCT``,
+``MAX``, ``ORDER BY`` an integer, ``LIMIT``, a placeholder for every value -- and quotes
+every identifier with
+:meth:`~opus_import.importdb.connection.ImportDBConnection.quote_identifier`. Each part
+whose form differs by brand it takes from the database object, which gives MySQL the
+text MySQL has always been sent and PostgreSQL the form that selects, counts and orders
+the same rows:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 22 44
+
+   * - Method
+     - MySQL
+     - PostgreSQL
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.count_nulls`\ ``(columns, source, param_list=None)``
+     - ``SUM(<c> IS NULL)``, one per column
+     - ``COUNT(*) - COUNT(<c>)``; both return the counts as integers, 0 over no rows
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.value_or_null_text`\ ``(column, field_type)``
+     - ``IFNULL(<c>, 'NULL')``
+     - The number's text through ``numeric``, which writes it as MySQL does (a ``real4``
+       to 6 significant digits, a ``real8`` with its shortest digits) except where
+       MySQL writes an exponent, under ``"C"``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.null_safe_equal`\ ``(column)``
+     - ``<c> <=> %s``
+     - ``<c> IS NOT DISTINCT FROM %s``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.like_ignoring_case`\ ``(column)``
+     - ``<c> LIKE %s``
+     - ``upper(<c>) COLLATE "C" LIKE upper(%s)``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.folded_text`\ ``(column)``
+     - ``<c>``
+     - ``upper(<c>) COLLATE "C"``, to equate, group and order text without case
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.repeated_values_query`\ ``(column, source, condition)``
+     - ``SELECT <c> ... GROUP BY <c> HAVING COUNT(*) > 1``
+     - ``SELECT MIN(<c>) AS <c> ... GROUP BY upper(<c>) COLLATE "C" HAVING COUNT(*) > 1``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.largest_integer`\ ``(table_name, column)``
+     - The column's ``field_type``'s width, signed or not: 65,535 for ``mult.id``
+     - The column's type in the application layout, which is signed: 32,767 for
+       ``mult.id``
+
+MySQL's schema collations compare text without regard to case. PostgreSQL's
+application layout compares an ASCII column byte by byte and any other text column
+with a nondeterministic collation, which ``LIKE`` refuses; every value is ASCII and
+none in an ASCII column ends in a space, so ``upper()`` under ``"C"`` equates and groups
+text as MySQL does, and orders an ASCII column as MySQL's ``ascii_general_ci`` does,
+``_`` after every letter. A step names no brand: the methods are the whole of what
+differs.
+
 .. _dev_guide_import_db_definition:
 
 The table definition
@@ -836,10 +903,14 @@ inner operation does not clear an outer one's record. Because ``_exit`` runs on 
 too, an operation that fails leaves neither the handler installed nor the nesting stack
 unbalanced.
 
+.. _dev_guide_import_db_mysql:
+
 MySQL: ImportDBMySQL
 ~~~~~~~~~~~~~~~~~~~~
 
-:class:`opus_import.importdb.mysql.ImportDBMySQL`
+:class:`opus_import.importdb.mysql.ImportDBMySQL`, whose base
+:class:`~opus_import.importdb.mysql_queries.MySQLQueries` gives the parts of a step's own
+queries (:ref:`dev_guide_import_db_step_queries`).
 
 The brand that implements the whole interface. It renders what the layers hand it -- a table definition,
 keys, packets of rows, a bulk-load chunk -- as MySQL, reads MySQL's catalog, and writes
@@ -933,6 +1004,8 @@ brand-independent ones are, each the base class of the next:
   checks it keeps.
 - :mod:`~opus_import.importdb.postgresql.sessions`: the sessions and carts carried over
   from another schema.
+- :mod:`~opus_import.importdb.postgresql.queries`: the parts of a step's own queries
+  (:ref:`dev_guide_import_db_step_queries`).
 
 The brand implements every member of the interface.
 

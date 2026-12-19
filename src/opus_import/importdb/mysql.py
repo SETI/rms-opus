@@ -1,10 +1,12 @@
 """The MySQL implementation of the import pipeline's database interface.
 
-`ImportDBMySQL` is the one brand `opus_import.importdb.get_db` can return. It renders what
-the brand-independent layers hand it -- a neutral table definition
+`ImportDBMySQL` is what `opus_import.importdb.get_db` returns for the ``MySQL`` brand. It
+renders what the brand-independent layers hand it -- a neutral table definition
 (`opus_import.importdb.definition.TableDefinition`), neutral keys
 (`opus_import.table_keys.TableKey`), packets of rows, a bulk-load chunk -- as MySQL
 statements, reads MySQL's catalog, and writes whole the operations no other layer shares.
+Its base, `opus_import.importdb.mysql_queries.MySQLQueries`, gives MySQL's form of each
+part of a step's own query that differs by brand.
 
 Every identifier it emits is validated against a strict pattern and then backtick-quoted,
 and the row statements bind their values as parameters rather than formatting them into
@@ -49,7 +51,8 @@ from opus_import.importdb.bulk_load import BULK_LOAD_PATH_INSERT, BulkLoadRefuse
 from opus_import.importdb.definition import ColumnDefinition
 from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.index_build import IndexStatement, key_label
-from opus_import.importdb.super import CarriedOver, ImportDBSuper
+from opus_import.importdb.mysql_queries import MySQLQueries
+from opus_import.importdb.super import CarriedOver
 from opus_import.table_keys import KeyKind, OnDelete, TableKey, declared_keys
 from opus_support import ASCII_COLLATION
 
@@ -314,7 +317,7 @@ def load_data_text(value: Any) -> str:
     return str(value).translate(_LOAD_DATA_ESCAPES)
 
 
-class ImportDBMySQL(ImportDBSuper):
+class ImportDBMySQL(MySQLQueries):
     """The import pipeline's database interface, rendered as MySQL.
 
     Attributes:

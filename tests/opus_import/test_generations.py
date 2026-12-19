@@ -47,7 +47,7 @@ from opus_import.steps import (
     do_validate,
 )
 
-from .conftest import make_context
+from .conftest import MySQLForms, make_context
 
 if TYPE_CHECKING:
     from opus_import.context import ImportContext
@@ -1557,7 +1557,7 @@ def test_the_stamp_marks_only_a_validated_generation_ready(
     assert (db.row['version'], db.row['state']) == (SCHEMA_VERSION, SCHEMA_STATE_READY)
 
 
-class _ParamInfoDB:
+class _ParamInfoDB(MySQLForms):
     """A stand-in with one ``obs_general`` range pair, recording the queries it answers."""
 
     def __init__(self, tables: tuple[str, ...] = ()) -> None:
@@ -1661,7 +1661,7 @@ def test_the_duplicate_step_retires_a_served_copy_and_deletes_a_pending_one(
     updates: list[tuple[dict[str, Any], list[Any]]] = []
     answers = [[(3, 'a', 'B_1', 1), (9, 'a', 'B_2', 2), (7, 'b', 'B_2', 2), (8, 'b', 'B_2', 2)], []]
 
-    class _DB:
+    class _DB(MySQLForms):
         read_only = False
         transaction_rows = 100
 

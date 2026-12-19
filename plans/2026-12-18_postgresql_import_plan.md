@@ -634,3 +634,52 @@ wrote it.
   collation where MySQL's was `ascii_bin` or `utf8mb4_bin`.
 - For I9: the per-brand forms needed by the bulk-load, carry-over and mult tests are
   the three blockers above.
+
+### I8
+
+- **Sites.** Every statement a module outside `importdb` assembles goes to
+  `general_select`, `stream_select`, or a WHERE clause of `read_rows`, `update_row`,
+  `conditional_update`, `delete_rows`, `lock_row` or `lock_first_row`
+  (`grep -rnE "general_select\(|stream_select\(|read_rows\(|update_row\(|conditional_update\(|delete_rows\(|lock_row\(|lock_first_row\(" src/opus_import --include=*.py | grep -v importdb/`).
+  Every identifier was already quoted by `db.quote_identifier`. Most are the same on
+  both: `col=%s`, `IS NULL`, `IN`, numeric ranges, `EXISTS`, `DISTINCT`, `MAX`,
+  `ORDER BY` an integer, `LIMIT %s`, joins on integer ids, and `=` between text of one
+  source (bundle ids from the holdings' paths, `category_name`, `slug`).
+- **MySQL's, now methods of the database object** (`ImportDBSuper`, after
+  `find_column_max`; MySQL's forms in `importdb/mysql_queries.py`, the base of
+  `ImportDBMySQL`; PostgreSQL's in `importdb/postgresql/queries.py`, above
+  `sessions`): `count_nulls` (`SUM(c IS NULL)`), `value_or_null_text(column,
+  field_type)` (`IFNULL(c,'NULL')`), `null_safe_equal` (`<=>`), `like_ignoring_case`
+  (`LIKE` on `param_info.category_name`), `folded_text` and `repeated_values_query`
+  (`opus_id` grouped, joined and ordered, and the bundle-id comparison in
+  `validate_pds_bundle_ids`), and `largest_integer` (the `mult.id` and
+  `obs_general.id` ceilings, which were constants: `MAX_MULT_ID`, `PINNED_ABSENT_ID`
+  and `bundle_registry.MAX_OBSERVATION_ID` are gone; `largest_mult_id(db)`,
+  `pinned_absent_id(db)` and `plan_ranges(..., largest_id=)` replace them). MySQL's
+  text is unchanged (capture equal).
+- **PostgreSQL's forms.** `COUNT(*)-COUNT(c)`; `IS NOT DISTINCT FROM`; text without
+  case as `upper(c) COLLATE "C"` (PostgreSQL 16 refuses `LIKE` on the
+  nondeterministic collation, and `"C"` columns are case-sensitive where MySQL's
+  `ascii_general_ci` is not); a number's text through `numeric` (a `real` keeps 6
+  significant digits as MySQL's FLOAT does, a `double precision` its shortest text);
+  `largest_integer` from `INTEGER_LIMITS`: `mult.id` 32,767 and `obs_general.id`
+  2,147,483,647 against MySQL's 65,535 and 4,294,967,295, so the pinned absent id
+  differs by brand.
+- **Observable differences.** A number MySQL writes with an exponent (a FLOAT
+  outside 1e-10 to 1e12, a DOUBLE outside 1e-15 to 1e15) is written without one on
+  PostgreSQL; only the filter-wavelength error's text shows it. Rows a query does not
+  order come back in another order (the param_info duplicate reports, the filter
+  groups, `do_recover`'s held and running reads); each only orders log lines.
+- **numpy.bool_.** None reaches a write that MySQL accepts: a flag column maps it to
+  `Yes`/`No`; a `varchar` column of an observation table replaces any non-`str`; mult
+  values and labels are stored as `str`; the `text` and `json` columns' methods return
+  `str`. An integer or real column refuses it on both brands (MySQL: error 1366 for
+  the `'True'` MySQLdb sends; PostgreSQL: psycopg sends `boolean`, which the column
+  refuses). No `numpy.bool_` parameter appears in the import suite's capture. No
+  adapter added.
+- **Live tests:** `import_tests/test_query_forms_layer.py`, the fixtures of
+  `test_rows_layer.py`, one set of expectations on both brands. The after capture
+  runs without it, as I7's did.
+- The base capture shows 13 errors in `test_unit_layers.py` ("PdsLogger
+  pds.opus_import.import_tests already exists") when the whole suite runs in one
+  process; the same in the after capture. For I9.

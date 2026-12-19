@@ -15,6 +15,8 @@ types, character sets and collations is the brand's.
 
 from __future__ import annotations
 
+import functools
+import json
 import re
 from dataclasses import dataclass
 from importlib.resources import files
@@ -234,3 +236,20 @@ def table_definition(table_name: str, schema: Sequence[SchemaColumn]) -> TableDe
         elif 'field_name' in entry:
             entries.append(_column_definition(table_name, entry))
     return TableDefinition(table_name, tuple(entries), tuple(declared_keys(schema)))
+
+
+@functools.cache
+def packaged_table_definition(table_name: str) -> TableDefinition | None:
+    """Return the definition of a table the package ships a schema for.
+
+    Parameters:
+        table_name: The table, whose schema is ``<table_name>.json`` in
+            `TABLE_SCHEMA_DIR`.
+
+    Returns:
+        Its definition (`table_definition`), or None when no such schema is packaged.
+    """
+    path = TABLE_SCHEMA_DIR / f'{table_name}.json'
+    if not path.is_file():
+        return None
+    return table_definition(table_name, json.loads(path.read_text(encoding='utf-8')))

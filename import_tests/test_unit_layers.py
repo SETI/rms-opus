@@ -289,7 +289,9 @@ def test_a_requeue_returns_a_failed_bundle_to_the_queue(import_db: ImportDBSuper
     delete), and the move to ``pending``."""
     ctx = _context(import_db)
     bundle_registry.create_registry(ctx)
-    (row,) = bundle_registry.plan_ranges(0, [('COISS_2002', 10)], 1)
+    (row,) = bundle_registry.plan_ranges(
+        0, [('COISS_2002', 10)], 1, largest_id=import_db.largest_integer('obs_general', 'id')
+    )
     import_db.insert_rows(bundle_registry.BUNDLE_REGISTRY_TABLE, [row])
     quoted = import_db.quote_identifier
     import_db.update_row(

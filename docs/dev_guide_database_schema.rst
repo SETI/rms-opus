@@ -328,7 +328,8 @@ The fields are:
 The primary key is ``(field_id, id)``, and ``(field_id, value)`` is a unique key. The
 unique key compares values with the server's collation, which ignores case and accents,
 so two values that differ only in case are one value. The largest id a column can hold is
-65535; an import that would need a larger id stops with an error naming the field.
+65535 on MySQL and 32767 on PostgreSQL; an import that would need a larger id stops with
+an error naming the field.
 
 The ``mult_group`` table holds the groups:
 

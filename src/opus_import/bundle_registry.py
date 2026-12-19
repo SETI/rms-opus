@@ -69,9 +69,6 @@ BUNDLE_FAILED = 'failed'
 #: several observations.
 ID_CAPACITY_FACTOR = 100
 
-#: The largest id ``obs_general.id``, an ``INT UNSIGNED``, can hold.
-MAX_OBSERVATION_ID = 4_294_967_295
-
 #: The columns `registered_ranges` reads.
 _RANGE_COLUMNS = (
     'bundle_number',
@@ -165,7 +162,7 @@ class BundleIds:
 
 
 def plan_ranges(
-    start: int, estimates: Sequence[tuple[str, int]], generation: int
+    start: int, estimates: Sequence[tuple[str, int]], generation: int, *, largest_id: int
 ) -> list[dict[str, str | int]]:
     """Lay out the id ranges of bundles registered together, one after another.
 
@@ -173,6 +170,8 @@ def plan_ranges(
         start: The first id after every range already registered.
         estimates: Each bundle with its size estimate, in registration order.
         generation: The import generation the bundles are registered in.
+        largest_id: The largest id ``obs_general.id`` can hold
+            (`ImportDBSuper.largest_integer`).
 
     Returns:
         One registry row per bundle, in the same order, with ``bundle_id``,
@@ -180,17 +179,17 @@ def plan_ranges(
         ``generation``.
 
     Raises:
-        RegistrationError: If a range would pass `MAX_OBSERVATION_ID`, naming the
-            bundle; nothing is registered then.
+        RegistrationError: If a range would pass `largest_id`, naming the bundle; nothing
+            is registered then.
     """
     rows: list[dict[str, str | int]] = []
     first_id = start
     for bundle_id, size_estimate in estimates:
         capacity = ID_CAPACITY_FACTOR * size_estimate
-        if first_id + capacity - 1 > MAX_OBSERVATION_ID:
+        if first_id + capacity - 1 > largest_id:
             raise RegistrationError(
                 f'Bundle {bundle_id} cannot be registered: its range of {capacity} ids from '
-                f'{first_id} would pass {MAX_OBSERVATION_ID}, the largest obs_general.id; '
+                f'{first_id} would pass {largest_id}, the largest obs_general.id; '
                 'nothing is registered'
             )
         rows.append(

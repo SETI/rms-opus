@@ -35,7 +35,7 @@ from opus_import.steps import (
 )
 from opus_import.surface_geometry import StoredTarget
 
-from .conftest import default_arguments, make_context
+from .conftest import MySQLForms, default_arguments, make_context
 
 #: The surface geometry template, as it is packaged.
 _TEMPLATE: list[dict[str, Any]] = json.loads(
@@ -278,7 +278,7 @@ def test_param_info_rows_come_in_the_order_the_tables_gave_them() -> None:
 # ------------------------------------------------------------------------------------
 
 
-class _ValidationDB:
+class _ValidationDB(MySQLForms):
     """A stand-in whose ``param_info`` describes ``obs_surface_geometry_target``'s columns."""
 
     def __init__(self, body_category: str | None, *, has_rows: bool | None = None) -> None:

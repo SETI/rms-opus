@@ -47,8 +47,9 @@ def _duplicated_rows(ctx: ImportContext) -> Sequence[tuple[int, str, str, int]]:
 
     Returns:
         ``(id, opus_id, bundle_id, added_generation)`` rows, ordered by OPUS id and then
-        id. The OPUS id is the one the server grouped by, so two that differ only in case
-        under the column's collation come back as one.
+        id. OPUS ids are compared without regard to case
+        (`ImportDBSuper.repeated_values_query`), so two that differ only in case come back
+        as one, the spelling one of their rows holds.
     """
     db = ctx.db
     assert db is not None
@@ -57,15 +58,18 @@ def _duplicated_rows(ctx: ImportContext) -> Sequence[tuple[int, str, str, int]]:
     generation = ctx.import_generation
     # Every interpolation is an identifier produced by quote_identifier
     # (^[A-Za-z0-9_]+$); the generation is a parameter.
+    shared = db.repeated_values_query(
+        q('opus_id'), f'{obs_general} {q("i")}', generations.in_generation_condition(q, 'i')
+    )
+    shared_id = db.folded_text(f'{q("d")}.{q("opus_id")}')
+    row_id = db.folded_text(f'{q("g")}.{q("opus_id")}')
     rows = db.general_select(
         f'{q("g")}.{q("id")}, {q("d")}.{q("opus_id")}, {q("g")}.{q("bundle_id")}, '  # nosec B608
         f'{q("g")}.{q(generations.ADDED_GENERATION_COLUMN)} '
-        f'FROM {obs_general} {q("g")} JOIN (SELECT {q("opus_id")} FROM {obs_general} {q("i")} '
-        f'WHERE {generations.in_generation_condition(q, "i")} '
-        f'GROUP BY {q("opus_id")} HAVING COUNT(*) > 1) {q("d")} '
-        f'ON {q("d")}.{q("opus_id")} = {q("g")}.{q("opus_id")} '
+        f'FROM {obs_general} {q("g")} JOIN ({shared}) {q("d")} '
+        f'ON {shared_id} = {row_id} '
         f'WHERE {generations.in_generation_condition(q, "g")} '
-        f'ORDER BY {q("d")}.{q("opus_id")}, {q("g")}.{q("id")}',
+        f'ORDER BY {shared_id}, {q("g")}.{q("id")}',
         [generation] * 4,
     )
     return [(int(row[0]), str(row[1]), str(row[2]), int(row[3])) for row in rows]

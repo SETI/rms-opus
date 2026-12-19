@@ -27,16 +27,18 @@ next, as the brand-independent layers are:
   and the foreign key checks PostgreSQL keeps.
 - `opus_import.importdb.postgresql.sessions`: the web application's sessions and carts
   carried over from another schema.
+- `opus_import.importdb.postgresql.queries`: the form of each part of a step's own query
+  that differs by brand.
 """
 
 from __future__ import annotations
 
-from opus_import.importdb.postgresql.sessions import PostgreSQLSessions
+from opus_import.importdb.postgresql.queries import PostgreSQLQueries
 
 __all__ = ['ImportDBPostgreSQL']
 
 
-class ImportDBPostgreSQL(PostgreSQLSessions):
+class ImportDBPostgreSQL(PostgreSQLQueries):
     """The import pipeline's database interface, rendered as PostgreSQL.
 
     Its constructor is `opus_import.importdb.postgresql.connection.PostgreSQLConnection`'s,

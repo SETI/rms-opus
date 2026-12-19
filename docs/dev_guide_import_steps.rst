@@ -358,7 +358,8 @@ table's creation commits on its own, and then, in one transaction:
   estimate, room for a bundle that has grown and for an index row that gives several
   observations, and ``first_id`` is where the last registered range ends, so the ranges
   ascend in ``bundle_number`` order. A range that would pass ``obs_general.id``'s
-  largest value refuses the registration;
+  largest value (:meth:`~opus_import.importdb.super.ImportDBSuper.largest_integer`)
+  refuses the registration;
 * leaves the bundles it holds as they are, unless the caller asks for them back, which
   ``--import`` does: a ``done`` or ``failed`` one returns to ``pending``, and an
   ``importing`` one refuses the registration;
@@ -724,7 +725,7 @@ every append runs it again. It has three parts, in this order:
    leads with the id. A pinned field keeps every row its list gives, since the list is
    the intended set of choices; the absent value the import adds to a pinned field whose
    list has none, under
-   :data:`~opus_import.steps.do_import_mult.PINNED_ABSENT_ID`, is deleted once no
+   :func:`~opus_import.steps.do_import_mult.pinned_absent_id`, is deleted once no
    observation holds it, and an import that needs it again adds it under the same id.
    Any other deleted id is never handed out again: a new value takes the next id of the
    field's counter, ``mult_field.last_id``, which only goes up.
@@ -1561,9 +1562,10 @@ a field's first value is 0. The id is taken in a short transaction of its own
 (:meth:`~opus_import.importdb.rows.ImportDBRows.increment_counter`, run again on a
 deadlock), which locks the counter's row for one statement and reads no ``MAX``. A
 value that would need an id above
-:data:`~opus_import.steps.do_import_mult.MAX_MULT_ID` (the largest ``smallint
-unsigned``) raises :exc:`~opus_import.steps.do_import_mult.MultIdOverflowError`, whose
-message names the field.
+:func:`~opus_import.steps.do_import_mult.largest_mult_id` (the largest value of
+``mult.id``'s type: 65,535 on MySQL, a ``smallint unsigned``, and 32,767 on PostgreSQL,
+a ``smallint``) raises :exc:`~opus_import.steps.do_import_mult.MultIdOverflowError`,
+whose message names the field.
 
 **A value the field already holds** keeps its stored row. In an unpinned field, when
 the incoming label, display, pin, grouping or group pin differs from the stored one and
@@ -1574,7 +1576,7 @@ points at ``mult_overrides`` as the way to change the stored presentation.
 **A value outside a pinned list** is an error, logged once a run, which fails the
 bundle. The row is given the id of the field's absent value, so a run with
 ``--ignore-errors`` carries on. A list with no absent value has one added, labeled
-``N/A``, under :data:`~opus_import.steps.do_import_mult.PINNED_ABSENT_ID`, the largest
+``N/A``, under :func:`~opus_import.steps.do_import_mult.pinned_absent_id`, the largest
 id, which no ``mult_options`` entry may give; so a value a later release adds to the list
 never lands on it, and finalization deletes it once no observation holds it.
 

@@ -27,7 +27,7 @@ from opus_import.deferred import Capture, DeferredJson, LocalId, MultRef
 from opus_import.mult_fields import MultFieldInfo
 from opus_import.steps import do_import_mult, do_import_pool
 
-from .conftest import make_context
+from .conftest import MySQLForms, make_context
 
 #: The mult column every stand-in observation fills.
 PLANET = {'field_name': 'planet', 'pi_form_type': 'GROUP'}
@@ -46,7 +46,7 @@ SCHEMAS = {
 }
 
 
-class _FakeDB:
+class _FakeDB(MySQLForms):
     """A stand-in holding the mult rows the import writes, and each field's id counter."""
 
     def __init__(self) -> None:

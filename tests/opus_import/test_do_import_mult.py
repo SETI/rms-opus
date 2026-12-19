@@ -20,7 +20,7 @@ from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.super import RETRY_SLEEPS, ImportDBSuper
 from opus_import.mult_fields import MultFieldInfo
 from opus_import.steps import do_import_mult
-from opus_import.steps.do_import_mult import MAX_MULT_ID, PINNED_ABSENT_ID, MultIdOverflowError
+from opus_import.steps.do_import_mult import MultIdOverflowError
 from opus_support import collation_key
 
 from .conftest import RecordingLogger, make_context
@@ -38,6 +38,10 @@ PINNED: dict[str, Any] = {
 
 #: The stand-in field ids.
 QUALITY, KIND = 1, 2
+
+#: The largest id the stand-in server's ``mult.id`` holds, MySQL's: a pinned field's
+#: absent value takes it.
+LARGEST_ID = 65_535
 
 Row = tuple[Any, ...]
 """A stored row: ``(id, value, label, pin, display, grouping)``."""
@@ -74,7 +78,7 @@ class _Server:
     def __init__(self, rows: dict[int, list[Row]]) -> None:
         self.rows = {field_id: list(stored) for field_id, stored in rows.items()}
         self.last_id = {
-            field_id: max((row[0] for row in stored if row[0] != PINNED_ABSENT_ID), default=-1)
+            field_id: max((row[0] for row in stored if row[0] != LARGEST_ID), default=-1)
             for field_id, stored in self.rows.items()
         }
         self.groups: list[dict[str, Any]] = []
@@ -92,6 +96,11 @@ class _Server:
     @staticmethod
     def quote_identifier(name: str) -> str:
         return f'`{name}`'
+
+    @staticmethod
+    def largest_integer(table_name: str, column_name: str) -> int:
+        assert (table_name, column_name) == ('mult', 'id')
+        return LARGEST_ID
 
     def read_rows(
         self,
@@ -340,8 +349,8 @@ def test_a_value_outside_a_pinned_list_is_an_error_and_gets_the_absent_value() -
     first = _update(ctx, PINNED, 'Z', 'Zed')
     second = _update(ctx, PINNED, 'Y', 'Why')
 
-    assert first == second == PINNED_ABSENT_ID
-    assert _server(ctx).rows[KIND][-1] == (PINNED_ABSENT_ID, '', 'N/A', None, 'Y', None)
+    assert first == second == LARGEST_ID
+    assert _server(ctx).rows[KIND][-1] == (LARGEST_ID, '', 'N/A', None, 'Y', None)
     assert _server(ctx).last_id[KIND] == 1
     assert ctx.import_has_bad_data
     assert cast(RecordingLogger, ctx.logger).messages_at('error') == [
@@ -362,9 +371,9 @@ def test_a_value_outside_a_pinned_list_holding_the_absent_value_gets_its_id() ->
 
 def test_an_id_above_the_type_s_maximum_is_refused_naming_the_field() -> None:
     """The import stops rather than write an id the column cannot hold."""
-    ctx = _context([(MAX_MULT_ID, 'LAST', 'Last', None, 'Y', None)])
+    ctx = _context([(LARGEST_ID, 'LAST', 'Last', None, 'Y', None)])
     # The field is not pinned, so its counter reached the largest id handing it out.
-    _server(ctx).last_id[QUALITY] = MAX_MULT_ID
+    _server(ctx).last_id[QUALITY] = LARGEST_ID
     _update(ctx, COLUMN, 'LAST', 'Last')
 
     with pytest.raises(MultIdOverflowError, match=r'"obs_x\.quality"'):
@@ -457,7 +466,7 @@ def test_a_list_entry_whose_id_is_stored_under_another_value_is_refused() -> Non
 
 def test_a_list_entry_whose_value_is_stored_under_another_id_is_refused() -> None:
     ctx = _context()
-    cache = _pinned_cache([(PINNED_ABSENT_ID - 1, 'B', 'Beta', 20, 'Y', None)])
+    cache = _pinned_cache([(LARGEST_ID - 1, 'B', 'Beta', 20, 'Y', None)])
 
     changes = do_import_mult.lay_options_over(ctx, cache, PINNED)
 
@@ -465,7 +474,7 @@ def test_a_list_entry_whose_value_is_stored_under_another_id_is_refused() -> Non
     assert [row['id'] for row in changes.new_rows] == [0]
     assert _errors(ctx) == [
         'mult_options of mult field "obs_x.kind" gives the value "B" id 1, but the field '
-        f'stores it under id {PINNED_ABSENT_ID - 1}; the stored row stays'
+        f'stores it under id {LARGEST_ID - 1}; the stored row stays'
     ]
 
 

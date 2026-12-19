@@ -511,3 +511,132 @@ class ImportDBSuper(ImportDBIndexBuild):
         Returns:
             The maximum, or None if the table has no rows.
         """
+
+    # A step that writes its own query (`general_select`, or a WHERE clause) takes from
+    # the methods below each part of it whose form differs by brand. Each returns SQL text
+    # holding the caller's expression as it was given: a quoted column, qualified or not.
+
+    def count_nulls(
+        self, columns: Sequence[str], source: str, param_list: Sequence[Any] | None = None
+    ) -> list[int]:
+        """Count the NULLs of several columns over the rows one query selects, in one scan.
+
+        Parameters:
+            columns: The columns, each as the query names it, quoted
+                (`quote_identifier`).
+            source: Everything after the FROM keyword: the table, and any join and WHERE
+                clause. Any value it compares against must be a `%s` placeholder.
+            param_list: The values of those placeholders.
+
+        Returns:
+            How many selected rows hold NULL in each column, in the order of `columns`;
+            0 for each when no row is selected.
+        """
+        counts = ', '.join(self._null_count(column) for column in columns)
+        (row,) = self.general_select(f'{counts} FROM {source}', param_list)
+        return [0 if count is None else int(count) for count in row]
+
+    @abc.abstractmethod
+    def _null_count(self, column: str) -> str:
+        """Return the aggregate `count_nulls` counts one column's NULLs with.
+
+        Parameters:
+            column: The column, quoted.
+
+        Returns:
+            The aggregate: a count, or NULL when no row is selected.
+        """
+
+    @abc.abstractmethod
+    def value_or_null_text(self, column: str, field_type: str) -> str:
+        """Return a number column's value as MySQL writes it as text, ``NULL`` for NULL.
+
+        ``MIN`` and ``MAX`` over it count a NULL as one more value, so that they differ
+        exactly when the rows hold more than one value, NULL included, and order the
+        values as text, punctuation before digits before letters. A ``real4`` is written
+        to 6 significant digits, so two values that agree to 6 digits are one; a
+        ``real8`` with the fewest digits that name it; an integer as it is. A number
+        MySQL writes without an exponent -- a ``real4`` from 1e-10 to below 1e12, a
+        ``real8`` from 1e-15 to below 1e15 -- has that text on every brand.
+
+        Parameters:
+            column: The column, quoted.
+            field_type: Its type as its table schema names it, such as ``real4``.
+
+        Returns:
+            The expression.
+        """
+
+    @abc.abstractmethod
+    def null_safe_equal(self, column: str) -> str:
+        """Return the test that a column equals a value, NULL equalling NULL.
+
+        Parameters:
+            column: The column, quoted.
+
+        Returns:
+            The condition, with one `%s` placeholder, the value.
+        """
+
+    @abc.abstractmethod
+    def like_ignoring_case(self, column: str) -> str:
+        """Return the test that a text column matches a ``LIKE`` pattern, ignoring case.
+
+        The column's text is ASCII. The pattern's ``%`` and ``_`` match as ``LIKE``'s
+        do, and a backslash escapes the character after it.
+
+        Parameters:
+            column: The column, quoted.
+
+        Returns:
+            The condition, with one `%s` placeholder, the pattern.
+        """
+
+    @abc.abstractmethod
+    def folded_text(self, column: str) -> str:
+        """Return what an ASCII column is compared, grouped and ordered by, ignoring case.
+
+        The column's schema gives it the ``ascii`` ``field_charset``. Two values are
+        equal when they differ only in the case of their letters; values are ordered as
+        their upper case is, byte by byte, so that ``_`` sorts after every letter.
+
+        Parameters:
+            column: The column, quoted.
+
+        Returns:
+            The expression.
+        """
+
+    @abc.abstractmethod
+    def repeated_values_query(self, column: str, source: str, condition: str) -> str:
+        """Return the query for the values of an ASCII column more than one row holds.
+
+        Values are compared as `folded_text` compares them. The query's one column is
+        named `column` and holds, for each repeated value, the text one of its rows
+        holds.
+
+        Parameters:
+            column: The column, quoted and unqualified.
+            source: The table, quoted, and its alias, if any.
+            condition: The WHERE clause selecting the rows compared, with `%s`
+                placeholders.
+
+        Returns:
+            The query, beginning with SELECT; it takes the condition's parameters.
+        """
+
+    @abc.abstractmethod
+    def largest_integer(self, table_name: str, column_name: str) -> int:
+        """Return the largest value an integer column of a packaged table can hold.
+
+        Parameters:
+            table_name: A table whose schema the package ships.
+            column_name: One of its integer columns.
+
+        Returns:
+            The largest value of the column's type on this brand.
+
+        Raises:
+            ImportDBError: If the package ships no schema for the table, or the table has
+                no integer column of that name.
+        """

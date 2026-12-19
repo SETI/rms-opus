@@ -38,7 +38,7 @@ from opus_import.table_keys import (
     declared_keys,
 )
 
-from .conftest import default_arguments, make_context
+from .conftest import MySQLForms, default_arguments, make_context
 
 MySQLdb = pytest.importorskip('MySQLdb')
 
@@ -738,7 +738,7 @@ def test_an_interrupted_finalization_refuses_the_import() -> None:
 # ------------------------------------------------------------------------------------
 
 
-class _DeletingDB:
+class _DeletingDB(MySQLForms):
     """A stand-in that answers each table's ids for a bundle and records each delete."""
 
     def __init__(
@@ -1120,7 +1120,7 @@ def test_rows_whose_obs_general_row_is_missing_are_errors() -> None:
     assert all('IS NULL' in query for query in db.queries)
 
 
-class _NullCountDB:
+class _NullCountDB(MySQLForms):
     """A stand-in with two nullable columns in each of obs_pds and the surface table."""
 
     def __init__(self, counts: tuple[int | None, ...]) -> None:

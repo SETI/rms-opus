@@ -45,6 +45,7 @@ from opus_support import collation_key
 
 if TYPE_CHECKING:
     from opus_import.context import ImportContext
+    from opus_import.importdb.super import ImportDBSuper
 
 MultRow = dict[str, Any]
 """One ``mult`` row: ``id``, ``value``, ``label``, ``pin``, ``display`` and ``grouping``."""
@@ -64,18 +65,37 @@ ABSENT_VALUE = ''
 #: The label of the absent value when a field has to be given one.
 ABSENT_LABEL = 'N/A'
 
-#: The largest id ``mult.id`` and the observation columns that hold it can store, a
-#: ``SMALLINT UNSIGNED``.
-MAX_MULT_ID = 65_535
 
-#: The id a pinned field's absent value takes when its ``mult_options`` list has none:
-#: the largest id, which no list may give (the schema check refuses it), so a value a
-#: later release adds to the list can never land on it.
-PINNED_ABSENT_ID = MAX_MULT_ID
+def largest_mult_id(db: ImportDBSuper) -> int:
+    """Return the largest id ``mult.id``, and the observation columns that hold one, can store.
+
+    Parameters:
+        db: The open database, whose brand types the columns
+            (`ImportDBSuper.largest_integer`).
+
+    Returns:
+        The largest id.
+    """
+    return db.largest_integer(MULT_TABLE, 'id')
+
+
+def pinned_absent_id(db: ImportDBSuper) -> int:
+    """Return the id a pinned field's absent value takes when its ``mult_options`` list has none.
+
+    It is the largest id (`largest_mult_id`), which no list may give (the schema check
+    refuses it), so a value a later release adds to the list can never land on it.
+
+    Parameters:
+        db: The open database.
+
+    Returns:
+        The id.
+    """
+    return largest_mult_id(db)
 
 
 class MultIdOverflowError(ValueError):
-    """A field has run out of ids: a new value would need one above `MAX_MULT_ID`."""
+    """A field has run out of ids: a new value would need one above `largest_mult_id`."""
 
 
 @dataclass
@@ -269,7 +289,7 @@ def register_pinned_fields(ctx: ImportContext) -> None:
     Each field's list is laid over its stored rows (`lay_options_over`): an entry the
     field lacks is inserted, a stored row whose presentation the list changes is updated
     by id, and each group is written with its pin. The field's ``last_id`` is then set to
-    the highest id it holds, leaving out `PINNED_ABSENT_ID`.
+    the highest id it holds, leaving out `pinned_absent_id`.
 
     Parameters:
         ctx: The import run's context, for the open database and the log.
@@ -296,7 +316,8 @@ def register_pinned_fields(ctx: ImportContext) -> None:
                 where_params=[cache.field_id, row['id']],
             )
         db.upsert_rows(MULT_GROUP_TABLE, 'grouping', changes.group_rows)
-        ids = [row['id'] for row in cache.rows if row['id'] != PINNED_ABSENT_ID]
+        absent_id = pinned_absent_id(db)
+        ids = [row['id'] for row in cache.rows if row['id'] != absent_id]
         if ids:
             db.update_row(
                 MULT_FIELD_TABLE,
@@ -495,14 +516,14 @@ def update_mult_table(
         The row id. A value missing from a pinned field is an error, logged once a run,
         which fails the bundle; the row is given the id of the field's absent value, so
         an import run with ``--ignore-errors`` carries on. A pinned field whose list has
-        no absent value is given one under `PINNED_ABSENT_ID`, which finalization deletes
+        no absent value is given one under `pinned_absent_id`, which finalization deletes
         once no observation holds it. In a pool worker, the
         `opus_import.deferred.MultRef` standing for the call, which the import's process
         makes where the serial loop would have.
 
     Raises:
-        MultIdOverflowError: If a new value would need an id above `MAX_MULT_ID`. The
-            message names the field.
+        MultIdOverflowError: If a new value would need an id above `largest_mult_id`.
+            The message names the field.
     """
     if ctx.capture is not None:
         values = (val, label, disp, pin, grouping, group_pin)
@@ -547,7 +568,8 @@ def update_mult_table(
             'display': 'Y',
             'grouping': None,
         }
-        return _add_value(ctx, cache, incoming, None, PINNED_ABSENT_ID)
+        assert ctx.db is not None
+        return _add_value(ctx, cache, incoming, None, pinned_absent_id(ctx.db))
 
     return _add_value(ctx, cache, incoming, group_pin, None)
 
@@ -597,20 +619,21 @@ def _add_value(
         The id the value is stored under.
 
     Raises:
-        MultIdOverflowError: If the id would exceed `MAX_MULT_ID`.
+        MultIdOverflowError: If the id would exceed `largest_mult_id`.
         ImportDBError: If the insert fails for another reason, such as a value the
             server's collation calls equal to one the field holds under another key;
             the message names the field and the value.
     """
-    if new_id is None:
-        new_id = _take_id(ctx, cache)
-    if new_id > MAX_MULT_ID:
-        raise MultIdOverflowError(
-            f'Mult field "{cache.name}" has no id left for value "{incoming["value"]}": '
-            f'its ids are a SMALLINT UNSIGNED, whose largest is {MAX_MULT_ID}'
-        )
     db = ctx.db
     assert db is not None
+    if new_id is None:
+        new_id = _take_id(ctx, cache)
+    largest = largest_mult_id(db)
+    if new_id > largest:
+        raise MultIdOverflowError(
+            f'Mult field "{cache.name}" has no id left for value "{incoming["value"]}": '
+            f'its ids are integers whose largest is {largest}'
+        )
     row = {'id': new_id, **incoming}
     grouping = row['grouping']
     new_group = (

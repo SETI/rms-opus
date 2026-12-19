@@ -633,10 +633,9 @@ entirely.
        writes. It selects both the import pipeline's backend and the Django database
        engine. **The web application runs on either brand; an import is supported on
        MySQL alone**: given ``"PostgreSQL"``, ``opus_import`` connects, creates the
-       schema in ``database`` if it is absent, and writes through the PostgreSQL brand
-       of its database layer, but some of its steps send statements written for MySQL.
-       A
-       PostgreSQL database for OPUS to serve is a copy of a MySQL import, in
+       schema in ``database`` if it is absent, and sends every statement, its steps'
+       own queries included, in the PostgreSQL brand's form. A PostgreSQL database for
+       OPUS to serve is a copy of a MySQL import, in
        :ref:`the application layout <dev_guide_benchmarks_application_layout>`, and an
        installation that serves from one installs the distribution with its
        ``postgresql`` extra, ``rms-opus[postgresql]``, which brings the PostgreSQL

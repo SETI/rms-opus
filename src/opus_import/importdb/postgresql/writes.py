@@ -33,12 +33,11 @@ columns' collations, which the layout gives by class.
 from __future__ import annotations
 
 import functools
-import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from opus_import import generations
-from opus_import.importdb.definition import TABLE_SCHEMA_DIR, table_definition
+from opus_import.importdb.definition import packaged_table_definition
 from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.pg_layout.column_types import (
     C_COLLATION_NAME,
@@ -138,11 +137,10 @@ def conflict_target(table_name: str) -> tuple[str, ...]:
             key beside the primary key, so that no one conflict target stands for every
             key MySQL's ``ON DUPLICATE KEY UPDATE`` updates on.
     """
-    path = TABLE_SCHEMA_DIR / f'{table_name}.json'
-    if not path.is_file():
+    definition = packaged_table_definition(table_name)
+    if definition is None:
         raise ImportDBError(f'"{table_name}" has no packaged schema to name an upsert\'s key')
-    schema = json.loads(path.read_text(encoding='utf-8'))
-    layout = described_table_layout(table_definition(table_name, schema))
+    layout = described_table_layout(definition)
     unique = [index.name for index in layout.indexes if index.unique]
     if unique:
         raise ImportDBError(

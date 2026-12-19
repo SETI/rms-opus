@@ -23,12 +23,15 @@ from opus_import.cli import _create_argument_parser
 from opus_import.config_data import GROUP_FORM_TYPES
 from opus_import.context import ImportContext
 from opus_import.steps import do_finalize_mult, do_update_mult_info
-from opus_import.steps.do_import_mult import PINNED_ABSENT_ID
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from import_tests.tools.golden_io import DatabaseCredentials
+
+#: The id a pinned field's absent value takes on the suite's MySQL server, the largest
+#: ``mult.id`` holds (`opus_import.steps.do_import_mult.pinned_absent_id`).
+_PINNED_ABSENT_ID = 65_535
 
 #: The unpinned field the planted value is added to.
 _PLANTED_FIELD = 'obs_general.target_name'
@@ -297,7 +300,7 @@ def test_finalize_drops_what_an_override_empties_and_an_unused_pinned_absent_row
         copy.schema,
         'INSERT INTO `mult` (`field_id`, `id`, `value`, `label`, `display`) '
         "VALUES (%s, %s, '', 'N/A', 'Y')",
-        [pinned_id, PINNED_ABSENT_ID],
+        [pinned_id, _PINNED_ABSENT_ID],
     )
     pinned_before = _values(db_credentials, copy.schema, _PINNED_FIELD)
     overrides = [{'value': value, 'grouping': 'Moved by the mult test'} for value in moved]
