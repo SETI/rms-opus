@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from opus_app.apps.tools import sql_dialect
-from opus_app.apps.tools.sql_builder import Expr, FromSource, join_exprs, quote_identifier
+from opus_app.apps.tools.sql_builder import Expr, FromSource, combine_exprs, quote_identifier
 
 
 def search_comparable(text: str, *, equality: bool) -> str:
@@ -210,7 +210,9 @@ def distinct_values(
     quote_identifier(column_name)
     quote_identifier(alias)
     source = from_source.render()
-    condition = join_exprs(list(conditions), 'AND') if conditions else None
+    # Each of several conditions is one term of their AND, in parentheses, since one may be
+    # clauses joined by OR; a single condition is passed as it is.
+    condition = combine_exprs(list(conditions), 'AND') if conditions else None
     return sql_dialect.current().distinct_values(
         (alias, column_name),
         source,

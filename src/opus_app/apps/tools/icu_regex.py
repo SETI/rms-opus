@@ -25,8 +25,9 @@ Translated:
 - ``.``, any character but a line terminator, is the set of every character but ICU's
   line terminators (LF, VT, FF, CR, NEL, LS and PS).
 - ``$`` and ``\Z``, the end of the text or the place before a final line terminator,
-  are a lookahead for an optional terminator (CR LF or one of the line terminators) and
-  the end; ``\z``, the end, is ``\Z``.
+  are a lookahead for an optional terminator (CR LF, an LF that no CR precedes, or one
+  of the other line terminators) and the end, so that CR LF is one terminator, as in
+  ICU; ``\z``, the end, is ``\Z``.
 - ``\b`` and ``\B``, a word boundary and its opposite, are ``\y`` and ``\Y``.
 - ``\v``, a vertical space, is the set of the line terminators.
 - ``\xhh`` (exactly two hexadecimal digits), ``\x{h...}`` (one to seven), ``\uhhhh``,
@@ -35,7 +36,8 @@ Translated:
   character that is not printable.
 - A named group, ``(?<name>...)``, is a capturing group; a capturing group inside a
   lookaround, which PostgreSQL does not capture, is written as a non-capturing one.
-- ``\Q...\E`` is its characters, each escaped; a comment, ``(?#...)``, is dropped.
+- ``\Q...\E`` is its characters, each escaped; a comment, ``(?#...)``, is dropped, and a
+  quantifier after it repeats what came before it.
 - ``(?i)`` at the very start is dropped, since the comparison ignores case already, and
   ``(?-i)`` there is ``(?c)``.
 - ``[:punct:]`` inside a set is the ASCII characters ICU counts as punctuation, which
@@ -79,15 +81,18 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
+#: ICU's line terminators but the line feed, as PostgreSQL writes them inside a set.
+_LINE_TERMINATORS_BUT_LF = r'\v\f\r\u0085\u2028\u2029'
+
 #: ICU's line terminators, as PostgreSQL writes them inside a set.
-_LINE_TERMINATORS = r'\n\v\f\r\u0085\u2028\u2029'
+_LINE_TERMINATORS = r'\n' + _LINE_TERMINATORS_BUT_LF
 
 #: ICU's ``.``: any character but a line terminator.
 _ANY_BUT_LINE_TERMINATOR = f'[^{_LINE_TERMINATORS}]'
 
 #: ICU's ``$`` and ``\Z``: the end of the text, or the place before a final line
-#: terminator.
-_END = rf'(?=(?:\r\n|[{_LINE_TERMINATORS}])?\Z)'
+#: terminator. CR LF is one terminator, so the place between its CR and its LF is neither.
+_END = rf'(?=(?:\r\n|(?<!\r)\n|[{_LINE_TERMINATORS_BUT_LF}])?\Z)'
 
 #: The digits ICU reads in a bound and a numeric escape: ASCII's alone.
 _DIGITS = frozenset('0123456789')
@@ -397,16 +402,18 @@ class _Translator:
         """Translate the group opening at the position.
 
         A named group's name is an ASCII letter followed by ASCII letters and digits, as
-        ICU requires, and is not one an earlier group has.
+        ICU requires, and is not one an earlier group has. A comment, ``(?#...)``, is
+        dropped, and a quantifier after it repeats what came before it, as in ICU.
         """
         position = self.position
-        self.operand = False
         if self.pattern.startswith('(?#', position):
             end = self.pattern.find(')', position)
             if end < 0:
                 raise UnsupportedPatternError('An unclosed comment')
             self.position = end + 1
-        elif self.pattern.startswith('(?:', position):
+            return
+        self.operand = False
+        if self.pattern.startswith('(?:', position):
             self.out.append('(?:')
             self.open_groups.append('group')
             self.position += 3

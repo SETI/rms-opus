@@ -188,6 +188,14 @@ class MySQLDialect(SQLDialect):
         """
         return f'{left_sql} = {right_sql}'
 
+    def session_key(self, session_id: str) -> str:
+        """Return the session id unchanged.
+
+        The cart's column has a collation that ignores case and trailing spaces, in its
+        unique key as in every comparison, so every spelling of a session id is one key.
+        """
+        return session_id
+
     def text_sort_keys(self, column_sql: str) -> list[str]:
         """Return the column alone: its collation sorts as MySQL sorts."""
         return [column_sql]

@@ -12,6 +12,7 @@ one OPUS process reads at startup.
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -239,16 +240,20 @@ def _settings_for(tmp_path: Path, brand: str, *names: str, **database: str) -> d
         brand: The configured brand.
         names: The settings to return.
         database: Each ``[database]`` key to change, and its value, written as a TOML
-            string.
+            string in a file of UTF-8.
 
     Returns:
         The settings, by name.
     """
     text = DISTINCT_CONFIG.replace('brand = "MySQL"', f'brand = "{brand}"')
     for key, value in database.items():
-        text = text.replace(f'{key} = "database-{key}"', f'{key} = {json.dumps(value)}')
+        # TOML takes a JSON string's escapes but for a surrogate pair, so a character
+        # outside ASCII is written as itself.
+        text = text.replace(
+            f'{key} = "database-{key}"', f'{key} = {json.dumps(value, ensure_ascii=False)}'
+        )
     path = tmp_path / 'opus.toml'
-    path.write_text(text)
+    path.write_text(text, encoding='utf-8')
     result = _import_settings(path, tmp_path, *names)
     assert result.returncode == 0, result.stderr
     loaded: dict[str, Any] = json.loads(result.stdout)
@@ -264,8 +269,17 @@ def _settings_for(tmp_path: Path, brand: str, *names: str, **database: str) -> d
         ('back\\slash', '-c search_path="back\\\\slash"'),
         ('tab\tline\nfeed', '-c search_path="tab\\\tline\\\nfeed"'),
         ('comma,dot.', '-c search_path="comma,dot."'),
+        ('\U00010400\u00e9', '-c search_path="\U00010400\u00e9"'),
     ],
-    ids=['case', 'space', 'double-quote', 'backslash', 'tab-and-newline', 'punctuation'],
+    ids=[
+        'case',
+        'space',
+        'double-quote',
+        'backslash',
+        'tab-and-newline',
+        'punctuation',
+        'outside-the-bmp',
+    ],
 )
 def test_postgresql_search_path_is_quoted_and_escaped(
     tmp_path: Path, schema: str, option: str
@@ -288,33 +302,71 @@ def test_postgresql_search_path_is_quoted_and_escaped(
             'PostgreSQL',
             'database-database',
             'database-schema',
-            'opus:database-database:database-schema',
+            'opus:644b4a854a0c93b983225649300594eae60c5258010e725e5f012f86d61ea2f7',
         ),
-        ('PostgreSQL', 'a:b', 'database-schema', 'opus:a%3Ab:database-schema'),
-        ('PostgreSQL', 'database-database', 'two words', 'opus:database-database:two%20words'),
-        ('PostgreSQL', 'database-database', 'c:d\te', 'opus:database-database:c%3Ad%09e'),
+        (
+            'PostgreSQL',
+            'a:b',
+            'c',
+            'opus:2a8b547246743af1b169b6fa0b59a3d694bb8fff270aff83a1bf107987db97e3',
+        ),
+        (
+            'PostgreSQL',
+            'a',
+            'b:c',
+            'opus:69788377bb87063c71e1d8202e2fa3bb2b93c07e934f1648d7645a32e63503f6',
+        ),
     ],
     ids=[
         'mysql-schema',
         'mysql-schema-with-underscore',
         'postgresql-database-and-schema',
-        'postgresql-database-with-colon',
-        'postgresql-schema-with-space',
-        'postgresql-schema-with-colon-and-tab',
+        'postgresql-colon-in-the-database',
+        'postgresql-colon-in-the-schema',
     ],
 )
 def test_cache_key_prefix_names_the_data(
     tmp_path: Path, brand: str, database: str, schema: str, prefix: str
 ) -> None:
-    """MySQL's schema is its database; PostgreSQL's prefix names the database as well.
+    """MySQL's schema is its database; PostgreSQL's prefix is a digest of both names.
 
     Two PostgreSQL databases on one server may each hold a schema of the same name, so
-    the schema alone would let two installations read each other's cached values. Each
-    PostgreSQL name is percent-encoded, so the prefix holds no white space memcached
-    would refuse and no ':' of a name.
+    the schema alone would let two installations read each other's cached values. The
+    digest is of the JSON list of the two names, so a ':' in either cannot make two
+    pairs' prefixes the same.
     """
     loaded = _settings_for(tmp_path, brand, 'CACHE_KEY_PREFIX', database=database, schema=schema)
     assert loaded['CACHE_KEY_PREFIX'] == prefix
+
+
+#: The longest prefix memcached could be handed on PostgreSQL: ``opus:`` and 64
+#: hexadecimal digits, as long as ``opus:`` and the longest MySQL schema name.
+_POSTGRESQL_PREFIX_PATTERN = r'opus:[0-9a-f]{64}'
+
+
+@pytest.mark.parametrize(
+    ('database', 'schema'),
+    [
+        ('database-database', 'two words'),
+        ('database-database', 'c:d\te'),
+        ('\u00e9' * 31, '\u00e9' * 31),
+        ('d' * 63, '\U00010400' * 15),
+        ('line\nfeed', 'nul\u0000name'),
+    ],
+    ids=['space', 'colon-and-tab', 'longest-accented', 'longest-non-bmp', 'control-characters'],
+)
+def test_postgresql_cache_key_prefix_is_a_fixed_length_key(
+    tmp_path: Path, database: str, schema: str
+) -> None:
+    """Whatever names the loader accepts, the prefix is 69 characters memcached takes in a key.
+
+    Memcached refuses white space and control characters in a key and a key longer than
+    250 bytes; percent-encoding a name the loader accepts, of 63 bytes, could triple it.
+    """
+    loaded = _settings_for(
+        tmp_path, 'PostgreSQL', 'CACHE_KEY_PREFIX', database=database, schema=schema
+    )
+    assert re.fullmatch(_POSTGRESQL_PREFIX_PATTERN, loaded['CACHE_KEY_PREFIX'])
 
 
 def test_settings_omit_static_root_when_the_file_does(tmp_path: Path) -> None:

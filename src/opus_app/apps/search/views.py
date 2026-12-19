@@ -1163,11 +1163,13 @@ def _build_search_results(
     ``last_used_at`` are written in the transaction that writes them, so a build that
     fails or a worker that dies leaves the search unbuilt. Django's MySQL connection runs
     at ``READ COMMITTED``, so the ``INSERT ... SELECT`` takes no shared locks on the rows
-    it reads; PostgreSQL's reads take none at any level. Once the transaction has
-    committed, a build of at least `_STATISTICS_REFRESH_ROWS` rows has the planner's
-    statistics of ``search_results.search_id`` refreshed
+    it reads; on PostgreSQL an ordinary read, as that ``SELECT`` is, takes none at any
+    level. Once the transaction has committed, a build of at least
+    `_STATISTICS_REFRESH_ROWS` rows has the planner's statistics of
+    ``search_results.search_id`` refreshed
     (`opus_app.apps.tools.sql_dialect.SQLDialect.refresh_planner_statistics`), which
-    sends nothing on MySQL and never fails the build.
+    sends nothing on MySQL and never fails the build: a database error getting the
+    refresh's cursor is logged and the count returned.
 
     Parameters:
         search_id: The search's row.
@@ -1255,8 +1257,13 @@ def _build_search_results(
     if count >= _STATISTICS_REFRESH_ROWS:
         # The planner learns of the search's rows here rather than from a later sample of
         # the whole table, so the statements that join them are planned for their number.
-        with connection.cursor() as cursor:
-            dialect.refresh_planner_statistics(cursor, 'search_results', 'search_id')
+        # The rows are committed, so a refresh that cannot even get a cursor is skipped, as
+        # the dialect skips one that fails, and the build's count stands.
+        try:
+            with connection.cursor() as cursor:
+                dialect.refresh_planner_statistics(cursor, 'search_results', 'search_id')
+        except DatabaseError:
+            log.exception('_build_search_results: could not refresh the planner statistics')
     return count
 
 

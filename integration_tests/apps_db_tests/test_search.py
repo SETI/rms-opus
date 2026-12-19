@@ -3255,7 +3255,8 @@ class SearchTests(TestCase):
             [r'^COISS.\d\d\d\d$']
             if ON_MYSQL
             else [
-                r'^COISS[^\n\v\f\r\u0085\u2028\u2029]\d\d\d\d(?=(?:\r\n|[\n\v\f\r\u0085\u2028\u2029])?\Z)'
+                r'^COISS[^\n\v\f\r\u0085\u2028\u2029]\d\d\d\d'
+                r'(?=(?:\r\n|(?<!\r)\n|[\v\f\r\u0085\u2028\u2029])?\Z)'
             ]
         )
         print(expected)

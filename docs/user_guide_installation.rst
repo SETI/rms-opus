@@ -655,7 +655,7 @@ entirely.
        PostgreSQL the schema in ``database`` that the web application's connection puts
        on its search path, which with the ``"PostgreSQL"`` brand must not be empty and
        must be at most 63 bytes of UTF-8. It is also part of every cache key, which on
-       PostgreSQL carries ``database`` as well, each of the two percent-encoded.
+       PostgreSQL carries ``database`` as well, the two as one fixed-length digest.
        **This is the key that says which database an installation serves**, and it is
        what a code-only deploy reads out of the installation it is replacing.
    * - ``user``, ``password``
@@ -675,6 +675,16 @@ over from the installation it replaces; and it installs ``rms-opus`` without the
   such an installation, since the configuration they write names MySQL.
 - **The PostgreSQL driver**: install the distribution with its extra, as
   ``pip install "rms-opus[postgresql]"``.
+- **Retiring the old data's cached answers when its data is replaced.** An import does
+  this for a MySQL database, and a deploy restarts memcached and the workers; nothing
+  does it for a PostgreSQL copy. Its cache keys name the database and the schema, not the
+  rows loaded into them, so a copy replaced under the same names would answer from what
+  the old copy's searches cached. Before the site serves the new copy, do the two things
+  :ref:`user_guide_deployment_after_import` describes: empty the shared cache, with
+  ``python -m opus_app.clear_django_cache`` under the installation's ``OPUS_CONFIG`` or by
+  restarting memcached, and restart every worker process. Then warm the common searches
+  (:ref:`user_guide_deployment_warm_search`) if the installation does that after a
+  deploy.
 
 Two things about the server are the installation's to arrange as well:
 

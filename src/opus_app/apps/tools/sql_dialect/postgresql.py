@@ -40,6 +40,7 @@ from opus_app.apps.tools.sql_dialect.base import (
     _postgresql_sqlstate,
 )
 from opus_app.apps.tools.sql_dialect.folding import (
+    _ASCII_LOWER,
     _ASCII_UPPER,
     _IGNORED_CONTROLS,
     _UNMATCHED_CHARACTER,
@@ -54,6 +55,10 @@ log = logging.getLogger(__name__)
 #: the table's lock before it skips the refresh. It stays well under PostgreSQL's default
 #: ``deadlock_timeout`` of one second.
 _STATISTICS_LOCK_TIMEOUT_MS = 200
+
+#: The largest number of milliseconds ``statement_timeout`` and ``lock_timeout`` take: an
+#: integer setting holds a 32-bit signed integer.
+_MAX_TIMEOUT_MS = 2_147_483_647
 
 #: How many steps through a column's ``upper()`` index `PostgreSQLDialect.distinct_values`
 #: takes before it reads the rows a match that is not a prefix leaves instead. Each step
@@ -139,6 +144,17 @@ def _term(fragment: Fragment | None) -> Fragment | None:
     return f'({fragment[0]})', fragment[1]
 
 
+def _bindable(text: str) -> str:
+    """Return a caller's text with each NUL as `_UNMATCHED_CHARACTER`.
+
+    PostgreSQL's text holds no NUL, and the driver refuses to bind one. MySQL compares a
+    NUL in a ``LIKE`` pattern, and in ``=`` with an ASCII column, as a character no stored
+    value holds; the replacement character is in no stored value either, so the text
+    matches what MySQL's does.
+    """
+    return text.replace('\x00', _UNMATCHED_CHARACTER)
+
+
 class _PostgreSQLLockWaitLimit(LockWaitLimit):
     """A ``lock_timeout`` set for one transaction, which needs nothing restored after it."""
 
@@ -192,10 +208,13 @@ class PostgreSQLDialect(SQLDialect):
         the transaction, which is rolled back as the error leaves the context.
 
         Raises:
-            ValueError: If the limit is not an `int` of at least 1: ``SET`` takes no
+            ValueError: If the limit is not an `int` of at least 1, or is more than
+                ``statement_timeout`` takes (`_MAX_TIMEOUT_MS`): ``SET`` takes no
                 parameter, so it is rendered literally, and 0 would be no limit.
         """
-        checked = _checked_int(milliseconds, 'The time limit in milliseconds', minimum=1)
+        checked = _checked_int(
+            milliseconds, 'The time limit in milliseconds', minimum=1, maximum=_MAX_TIMEOUT_MS
+        )
         with _transaction_setting(cursor, 'statement_timeout', checked):
             yield
 
@@ -229,10 +248,16 @@ class PostgreSQLDialect(SQLDialect):
         connection's own limit needs no restoring.
 
         Raises:
-            ValueError: If the limit is not an `int` of at least 1: ``SET`` takes no
+            ValueError: If the limit is not an `int` of at least 1, or its milliseconds are
+                more than ``lock_timeout`` takes (`_MAX_TIMEOUT_MS`): ``SET`` takes no
                 parameter, so it is rendered literally, and 0 would be no limit.
         """
-        checked = _checked_int(seconds, 'The lock wait limit in seconds', minimum=1)
+        checked = _checked_int(
+            seconds,
+            'The lock wait limit in seconds',
+            minimum=1,
+            maximum=_MAX_TIMEOUT_MS // 1000,
+        )
         return _PostgreSQLLockWaitLimit(cursor, checked * 1000)
 
     def is_lock_timeout_error(self, exc: BaseException) -> bool:
@@ -391,10 +416,11 @@ class PostgreSQLDialect(SQLDialect):
         The stored values hold no trailing space, so dropping the text's reproduces
         MySQL's ASCII collation, which pads with spaces; ``upper()`` on both sides, under
         ``COLLATE "C"`` (`_PARAMETER_COLLATION`), ignores the case of ASCII letters, which
-        is all the text holds. The ``upper(<column>)`` index serves the condition.
+        is all the text holds. The ``upper(<column>)`` index serves the condition. A NUL
+        in the text is bound as the replacement character (`_bindable`).
         """
-        if text is not None and pad_space:
-            text = text.rstrip(' ')
+        if text is not None:
+            text = _bindable(text.rstrip(' ') if pad_space else text)
         return f'upper({column_sql}) = upper(%s {_PARAMETER_COLLATION})', [text]
 
     def text_in(self, column_sql: str, texts: Sequence[str]) -> Fragment:
@@ -403,10 +429,11 @@ class PostgreSQLDialect(SQLDialect):
         The texts are put in upper case here, ASCII letters alone, as ``upper()`` under
         ``COLLATE "C"`` does, since an array parameter takes no ``upper()``; the
         comparison takes the column's collation, so the database's default plays no part.
+        A NUL in a text is bound as the replacement character (`_bindable`).
         """
         return (
             f'upper({column_sql}) = ANY(%s)',
-            [[text.rstrip(' ').translate(_ASCII_UPPER) for text in texts]],
+            [[_bindable(text.rstrip(' ').translate(_ASCII_UPPER)) for text in texts]],
         )
 
     def text_like(self, column_sql: str, pattern: str, *, negated: bool) -> Fragment:
@@ -414,10 +441,13 @@ class PostgreSQLDialect(SQLDialect):
 
         ``upper()`` under ``COLLATE "C"`` (`_PARAMETER_COLLATION`) changes ASCII letters
         alone, so the pattern's escapes keep their meaning; the ``upper(<column>)`` index
-        serves a pattern that begins with a literal prefix.
+        serves a pattern that begins with a literal prefix. A NUL in the pattern is bound as
+        the replacement character (`_bindable`).
         """
         operator = 'NOT LIKE' if negated else 'LIKE'
-        return f'upper({column_sql}) {operator} upper(%s {_PARAMETER_COLLATION})', [pattern]
+        return f'upper({column_sql}) {operator} upper(%s {_PARAMETER_COLLATION})', [
+            _bindable(pattern)
+        ]
 
     def regex_match(self, column_sql: str, pattern: str) -> Fragment:
         """Return ``<column> ~* %s``, PostgreSQL's case-insensitive match, and the pattern.
@@ -466,6 +496,18 @@ class PostgreSQLDialect(SQLDialect):
         """
         return f'{left_sql} = {right_sql} COLLATE "C"'
 
+    def session_key(self, session_id: str) -> str:
+        """Return the session id without trailing spaces, its letters in lower case.
+
+        The cart's comparisons find two session ids equal when they differ only in the case
+        of their letters and in trailing spaces (`text_equal`, `orm_text_equal`), while its
+        unique key, and the byte comparison with Django's session table, compare the bytes:
+        one spelling for every such id makes the three agree. A NUL, which the table cannot
+        hold, is the replacement character, as the comparisons bind it (`_bindable`).
+        Django's own session keys, lower-case letters and digits, are left as they are.
+        """
+        return _bindable(session_id.rstrip(' ').translate(_ASCII_LOWER))
+
     def text_sort_keys(self, column_sql: str) -> list[str]:
         """Return ``upper(<column>)`` and the column, which breaks the ties of case.
 
@@ -477,19 +519,23 @@ class PostgreSQLDialect(SQLDialect):
     def orm_text_equal(self, field: str, text: str | None) -> Q | Lookup[Any]:
         """Return ``UPPER(<column>) = UPPER(%s COLLATE "C")`` as `text_equal` renders it.
 
-        The text loses its trailing spaces, as there; None is ``<column> IS NULL``.
+        The text loses its trailing spaces and binds a NUL as the replacement character, as
+        there; None is ``<column> IS NULL``.
         """
         if text is None:
             return Q(**{field: None})
-        return Exact(Upper(F(field)), Upper(Collate(Value(text.rstrip(' ')), 'C')))
+        return Exact(Upper(F(field)), Upper(Collate(Value(_bindable(text.rstrip(' '))), 'C')))
 
     def orm_text_in(self, field: str, texts: Sequence[str]) -> Q | Lookup[Any]:
         """Return the filter ``UPPER(<column>) IN (%s,...)``, the texts in upper case.
 
-        The texts lose their trailing spaces and their ASCII letters are put in upper case
-        here, as `text_in` does.
+        The texts lose their trailing spaces, their ASCII letters are put in upper case and
+        a NUL is bound as the replacement character here, as `text_in` does.
         """
-        return In(Upper(F(field)), [text.rstrip(' ').translate(_ASCII_UPPER) for text in texts])
+        return In(
+            Upper(F(field)),
+            [_bindable(text.rstrip(' ').translate(_ASCII_UPPER)) for text in texts],
+        )
 
     def orm_text_order(self, field: str) -> list[str | OrderBy]:
         """Return ``UPPER(<column>)`` and the column, each ascending with NULL first."""
@@ -570,22 +616,26 @@ class PostgreSQLDialect(SQLDialect):
         next, reading one row of each, so the statement costs one index probe for each
         value it returns however many rows hold them:
 
-        ``WITH RECURSIVE "distinct_values"("value") AS ((SELECT <column> FROM <source>
-        WHERE upper(<column>) IS NOT NULL AND (<conditions>) AND (<prefix>) ORDER BY
-        upper(<column>) LIMIT 1) UNION ALL SELECT (SELECT <column> FROM <source> WHERE
+        ``WITH RECURSIVE "distinct_values"("value","step") AS ((SELECT <column>,1 FROM
+        <source> WHERE upper(<column>) IS NOT NULL AND (<conditions>) AND (<prefix>) ORDER
+        BY upper(<column>) LIMIT 1) UNION ALL SELECT (SELECT <column> FROM <source> WHERE
         upper(<column>) > upper("distinct_values"."value") AND (<conditions>) AND
-        (<prefix>) ORDER BY
-        upper(<column>) LIMIT 1) FROM "distinct_values" WHERE "distinct_values"."value" IS
-        NOT NULL) SELECT <alias>.<column> FROM (SELECT "value" AS <column> FROM
-        "distinct_values" WHERE "value" IS NOT NULL) AS <alias> LIMIT <limit>``.
+        (<prefix>) ORDER BY upper(<column>) LIMIT 1),"distinct_values"."step" + 1 FROM
+        "distinct_values" WHERE "distinct_values"."value" IS NOT NULL AND
+        "distinct_values"."step" < <limit>) SELECT <alias>.<column> FROM (SELECT "value" AS
+        <column>,"step" FROM "distinct_values" WHERE "value" IS NOT NULL) AS <alias> ORDER
+        BY <alias>."step" LIMIT <limit>``.
 
-        The values come out of the recursion in index order, and the outer statement
-        reads them in that order, so they need no sort; a prefix is a range of the index,
+        Each value carries ``"step"``, its place in index order counted from 1, and the
+        outer statement orders by it; the recursion stops after ``<limit>`` steps, so that
+        order costs no more than the values returned. A prefix is a range of the index,
         where the recursion starts and ends. The first step's ``upper(<column>) IS NOT
         NULL`` holds for exactly the rows ``<column> IS NOT NULL`` does, and is a bound of
         the index, so the step seeks past the index's NULL entries rather than reading
-        them. With no match, the statement first gives
-        NULL when the column is nullable and a row holds it, where MySQL sorts it.
+        them. With no match, when the column is nullable and a row holds NULL, the statement
+        first gives NULL, where MySQL sorts it: ``(SELECT NULL AS <column>,0 AS "step" WHERE
+        EXISTS (SELECT 1 FROM <source> WHERE <column> IS NULL AND (<conditions>))) UNION
+        ALL (...)`` in place of the values' subquery.
 
         The time limit is `time_limit`'s, around the statement.
         """
@@ -619,17 +669,20 @@ class PostgreSQLDialect(SQLDialect):
         inner = [fragment for fragment in (conditions, match) if fragment is not None]
         quoted = self.quote_identifier(name)
         values = '"distinct_values"'
-        recursion, params = self._stepping(column_sql, source, inner, nulls, cap=None)
-        found = f'SELECT "value" AS {quoted} FROM {values} WHERE "value" IS NOT NULL'  # nosec B608
+        recursion, params = self._stepping(column_sql, source, inner, nulls, cap=limit)
+        found = f'SELECT "value" AS {quoted},"step" FROM {values} WHERE "value" IS NOT NULL'  # nosec B608
         if match is None and nullable:
             null_conditions = f' AND {conditions[0]}' if conditions else ''
             found = (
-                f'(SELECT NULL AS {quoted} WHERE EXISTS (SELECT 1 FROM {source_sql}'  # nosec B608
+                f'(SELECT NULL AS {quoted},0 AS "step" WHERE EXISTS (SELECT 1 FROM {source_sql}'  # nosec B608
                 f' WHERE {column_sql} IS NULL{null_conditions})) UNION ALL ({found})'
             )
             params += [*source_params, *(conditions[1] if conditions else [])]
         quoted_alias = self.quote_identifier(alias)
-        sql = f'{recursion} SELECT {column_sql} FROM ({found}) AS {quoted_alias}'  # nosec B608
+        sql = (
+            f'{recursion} SELECT {column_sql} FROM ({found}) AS {quoted_alias}'  # nosec B608
+            f' ORDER BY {quoted_alias}."step"'
+        )
         return f'{sql} LIMIT {limit}', params
 
     def _distinct_rows(
@@ -671,25 +724,22 @@ class PostgreSQLDialect(SQLDialect):
         inner: list[Fragment],
         nulls: str,
         *,
-        cap: int | None,
+        cap: int,
     ) -> Fragment:
         """Return the ``WITH RECURSIVE "distinct_values"`` clause that steps through the index.
 
         Each step reads the first row past the last value in the ``upper(<column>)``
-        index among the rows that meet every fragment of ``inner``. With a cap, each row
-        also carries ``"step"``, its place in the stepping counted from 1, and the
-        stepping stops once it has taken ``cap`` steps. `distinct_values` describes the
-        statement.
+        index among the rows that meet every fragment of ``inner``. Each row carries
+        ``"step"``, its place in the stepping counted from 1, and the stepping stops once
+        it has taken ``cap`` steps. `distinct_values` describes the statement.
         """
         source_sql, source_params = source
         inner_sql = ''.join(f' AND {fragment[0]}' for fragment in inner)
         inner_params = [p for fragment in inner for p in fragment[1]]
         values = '"distinct_values"'
-        columns, first_step, next_step, more = '"value"', '', '', ''
-        if cap is not None:
-            columns = '"value","step"'
-            first_step, next_step = ',1', f',{values}."step" + 1'
-            more = f' AND {values}."step" < {cap}'
+        columns = '"value","step"'
+        first_step, next_step = ',1', f',{values}."step" + 1'
+        more = f' AND {values}."step" < {cap}'
         # Every interpolation is a quoted identifier, a clause rendered from them or the
         # cap, an int of the dialect's, and the clauses' values are %s placeholders.
         first = (

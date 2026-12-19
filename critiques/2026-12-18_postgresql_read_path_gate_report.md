@@ -503,12 +503,39 @@ fixed:
   decimal of more than 28 digits; and a file of results could mix runs made under a
   memory limit with runs made without one.
 
-What they found that was true and was left, under rulings already given: between two
+What they found that was true and was left, under a ruling already given: between two
 values that differ only in case, a second sort field does not decide the order, since
-the exact spelling does; and a session id written by hand into `__sessionid` in two
-spellings makes two carts' rows on PostgreSQL, where a later "remove range to the
-recycle bin" over both fails. Django's own session keys are lower-case letters and
-digits, so no browser produces either.
+the exact spelling does.
+
+CodeRabbit then reviewed both pull requests on GitHub. On the benchmark tooling its
+findings and what was done with each are in that pull request's description. On the
+application:
+
+- A session id written by hand into `__sessionid` in two spellings made two carts' rows
+  on PostgreSQL, where MySQL keeps one: a later "remove range to the recycle bin" over
+  both failed, and `prune` could delete a row as orphaned while its session lived. Two
+  earlier reviews had found the first two effects and they were left as reachable only
+  by a meaningless request. With the third it was fixed at the root: on PostgreSQL the
+  override is put in one spelling, without trailing spaces and with its letters in lower
+  case, where the request's session id is read. Django's own keys are already in that
+  spelling.
+- The stepping statements for no text and for a prefix took their rows from a recursive
+  query with no `ORDER BY`. They now number their steps, stop at the limit and order by
+  the step. At test scale the pages read are the same, give or take the one probe a
+  nullable column's NULL row costs.
+- The memcached key prefix had no bound on its length. On PostgreSQL it is now a
+  digest of the database and schema names, as long as the longest MySQL schema name.
+- A NUL character in search text answered with a server error on PostgreSQL. It now
+  matches as it does on MySQL.
+- `$` and `\Z` matched between a carriage return and a line feed, and a quantifier
+  after a `(?#...)` comment was refused. Both now follow MySQL. The evidence set's
+  verdicts are unchanged.
+- The installation guide now says to clear the cache and restart the workers when the
+  data under a PostgreSQL installation is replaced.
+
+Left: exact PostgreSQL SQL text in the integration tests of the search builder, where
+the parameters are compared on both brands, the unit tests pin PostgreSQL's text and
+the golden suite pins the results.
 
 ### Still to come
 

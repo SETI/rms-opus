@@ -106,7 +106,12 @@ Request helpers
     The session key, creating a session if there is none. It also honors a
     ``__sessionid`` query parameter, intended for internal testing -- but **nothing
     restricts it to a test request**, so any caller can name the session a handler will
-    read and write.
+    read and write. The parameter is returned in the one spelling the cart stores
+    (:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.session_key`): as given on MySQL,
+    whose collation makes every spelling one key, and on PostgreSQL without trailing
+    spaces and with its letters in lower case, since the cart's comparisons there ignore
+    case and trailing spaces while its unique key, and ``prune``'s match against Django's
+    session table, compare bytes. A key Django issues is already in that spelling.
 
 :func:`~opus_app.apps.tools.app_utils.get_reqno`
     The ``reqno`` a private handler echoes back, or None when it is absent, non-integer
@@ -599,7 +604,11 @@ remains outside ASCII becomes the ASCII letters MySQL weighs it as (``ø`` as ``
 ``æ`` as ``ae``) or else its case folding (``ß`` as ``ss``); for a ``LIKE`` pattern,
 which MySQL compares one character with one character, a character keeps an ASCII form
 only when that form is a single character. A character with no ASCII form becomes the
-replacement character, U+FFFD, which no stored value holds.
+replacement character, U+FFFD, which no stored value holds. A NUL, which PostgreSQL's
+text cannot hold, is dropped from text compared for equality, as MySQL's collation
+ignores it there; every other comparison of a caller's text binds it as the replacement
+character, so text with one matches no stored value, as on MySQL, and a cart's session
+key holds the replacement character in its place.
 :meth:`PostgreSQLDialect.search_comparable
 <opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect.search_comparable>` states
 the rules in full.
@@ -611,14 +620,17 @@ is ``SELECT DISTINCT <column> ... ORDER BY <column> LIMIT <limit>`` with the
 column's index. On PostgreSQL its shape depends on the column and the match. A text
 column's values come in the order of
 :func:`~opus_app.apps.tools.sql_text.text_sort_keys`: over a join, or from a table no
-index of which leads with ``upper(<column>)``, from ``SELECT DISTINCT ON
-(upper(<column>))``, which reads every row the conditions and the match leave; over one
-table with such an index, with no match or a prefix, from a recursive statement that
-steps through the ``upper(<column>)`` index from one distinct value to the next, so it
-costs one index probe for each value it returns. Its first step asks for ``upper(<column>)
+index of which leads with ``upper(<column>)``, or with a match that may tell apart
+spellings ``upper()`` finds equal (a ``regex`` with a flag group that turns off ``i``,
+such as a leading ``(?-i)``), from ``SELECT DISTINCT ON (upper(<column>))``, which reads every row the
+conditions and the match leave; over one table with such an index, with no match or a
+prefix, from a recursive statement that steps through the ``upper(<column>)`` index
+from one distinct value to the next, so it costs one index probe for each value it
+returns. It numbers its steps, stops after as many steps as values were asked for, and
+returns the values ordered by their step. Its first step asks for ``upper(<column>)
 IS NOT NULL``, a bound the index seeks to, so a column with many NULL rows costs it no
-more than one without. Over one table with a match that is not a
-prefix, such as the default "contains", the same statement steps through the column's
+more than one without. Over one table with a match that is not a prefix and that
+ignores case, such as the default "contains", the same statement steps through the column's
 distinct values, up to a fixed number of steps, and keeps those that meet the match, in
 the order it stepped; when the cap cuts the stepping off, the statement's other branch,
 the ``SELECT DISTINCT ON``, gives the values instead. Each branch is gated by a

@@ -4,7 +4,9 @@ These need no database server: a stand-in for Django's connection records each s
 and fails the one a test names. On MySQL the session's lock wait is read and raised before
 the build's ``try``, so an error from either statement leaves the build; inside it, a lock
 wait that timed out or another database error is logged and answered with None; the wait
-is set back in its ``finally``, and a connection that cannot take that is closed.
+is set back in its ``finally``, and a connection that cannot take that is closed. After
+the commit, on either brand, an error getting the statistics refresh's cursor is logged
+and the build's count stands.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from django.conf import settings
 from django.db import DatabaseError, transaction
 
 from opus_app.apps.search import views as search_views
-from opus_app.apps.tools import sql_builder
+from opus_app.apps.tools import sql_builder, sql_dialect
 
 _SEARCH_ID = 12
 _DIGEST = b'digest'
@@ -70,12 +72,17 @@ class _Connection:
         self.row: tuple[Any, ...] | None = (None, None, _DIGEST)
         self.failures: list[tuple[str, int, DatabaseError]] = []
         self.seen: dict[str, int] = {}
+        self.cursors = 0
+        self.failing_cursor: tuple[int, DatabaseError] | None = None
 
     def fail(self, start: str, error: DatabaseError, *, occurrence: int = 1) -> None:
         """Have the `occurrence`-th statement starting with `start` raise `error`."""
         self.failures.append((start, occurrence, error))
 
     def cursor(self) -> _Cursor:
+        self.cursors += 1
+        if self.failing_cursor is not None and self.failing_cursor[0] == self.cursors:
+            raise self.failing_cursor[1]
         return _Cursor(self)
 
     def close(self) -> None:
@@ -205,3 +212,21 @@ def test_a_failed_restore_closes_the_connection(
         assert _build() == 3
     assert '_build_search_results: could not restore the lock wait; reconnecting' in caplog.text
     assert events[-1] == 'close'
+
+
+@pytest.mark.parametrize('vendor', ['mysql', 'postgresql'])
+def test_a_refresh_whose_cursor_fails_leaves_the_count(
+    monkeypatch: pytest.MonkeyPatch,
+    connection: _Connection,
+    caplog: pytest.LogCaptureFixture,
+    vendor: str,
+) -> None:
+    """The rows are committed, so an error getting the statistics refresh's cursor is logged
+    and the build's count returned, on either brand."""
+    dialect = sql_dialect.for_vendor(vendor)
+    monkeypatch.setattr(sql_dialect, 'current', lambda: dialect)
+    monkeypatch.setattr(search_views, '_STATISTICS_REFRESH_ROWS', 3)
+    connection.failing_cursor = (2, DatabaseError(2006, 'server has gone away'))
+    with caplog.at_level(logging.ERROR):
+        assert _build() == 3
+    assert '_build_search_results: could not refresh the planner statistics' in caplog.text
