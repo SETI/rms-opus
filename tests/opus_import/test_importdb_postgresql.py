@@ -57,7 +57,8 @@ except importdb.ImportDBError as error:
 #: The options every connection of the schema ``opus_test`` opens with.
 _OPTIONS = (
     '-c search_path="opus_test" -c TimeZone=UTC '
-    r'-c default_transaction_isolation=read\ committed -c lock_timeout=50000'
+    r'-c default_transaction_isolation=read\ committed -c lock_timeout=50000 '
+    '-c statement_timeout=0'
 )
 
 

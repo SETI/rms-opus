@@ -22,6 +22,14 @@
 #     exists, names a schema, and the schema is not the target. Prints nothing
 #     otherwise: on a first deploy, and on a redeploy of the schema being served.
 #
+# check_served_database <deployed opus.toml>
+#     Returns 0 when the file is absent, as on a first deploy, or when the database server
+#     it reads from is the one deploy.env names: the same brand (a file naming none reads
+#     MySQL) and, on PostgreSQL, the same database. Otherwise prints what each names and
+#     returns 1, so that a deploy or an update never takes the served schema's name to a
+#     server, or a database, that is not the one holding it. The file is read by
+#     previous_db_name's rule, with bash alone.
+#
 # carry_over_sessions <served schema>
 #     Replaces the target schema's sessions and carts with the served schema's unexpired
 #     sessions that own a cart, and their carts (opus_import
@@ -77,6 +85,31 @@ previous_db_name() {
         echo "${served}"
     fi
     return 0
+}
+
+check_served_database() {
+    local deployed_toml=$1
+    local line
+    local served_brand=MySQL
+    local served_database=""
+    if [[ ! -f ${deployed_toml} ]]; then
+        return 0
+    fi
+    while IFS= read -r line || [[ -n ${line} ]]; do
+        if [[ ${line} =~ ^brand\ *=\ *\"(.*)\" ]]; then
+            served_brand=${BASH_REMATCH[1]}
+        elif [[ ${line} =~ ^database\ *=\ *\"(.*)\" ]]; then
+            served_database=${BASH_REMATCH[1]}
+        fi
+    done < "${deployed_toml}"
+    if [[ ${served_brand} == "${OPUS_DB_BRAND}" ]]; then
+        if [[ ${OPUS_DB_BRAND} != PostgreSQL || ${served_database} == "${OPUS_DB_DATABASE}" ]]; then
+            return 0
+        fi
+    fi
+    echo "ERROR: the installation being served reads ${served_brand}${served_database:+, database ${served_database}},"
+    echo "       and deploy.env names ${OPUS_DB_BRAND}${OPUS_DB_DATABASE:+, database ${OPUS_DB_DATABASE}}."
+    return 1
 }
 
 carry_over_sessions() {

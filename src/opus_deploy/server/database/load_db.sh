@@ -15,6 +15,12 @@
 # (import_and_deploy/_copy_database_to_peer.sh) at their end. A full import loads its new
 # database under its own name; an incremental update loads the served database under a
 # new one, since the peer's own served database cannot be loaded over.
+#
+# With OPUS_DB_BRAND PostgreSQL in deploy.env it reads dump_db.sh's archive,
+# <dumped database name>.dump, and creates the target as a schema of the database
+# OPUS_DB_DATABASE names on the peer, which has to exist there
+# (database/_postgresql.sh). It refuses a target the peer already has, saying how to
+# replace one.
 set -e
 
 if [[ $# -lt 1 || $# -gt 2 ]]; then
@@ -35,6 +41,46 @@ fi
 
 DUMPED=$1
 DATABASE=${2:-$1}
+
+if [[ ${OPUS_DB_BRAND} == PostgreSQL ]]; then
+    source "${SCRIPT_DIR}/_postgresql.sh"
+    DUMP_FILE="${OPUS_DB_DUMP_DIR}/${DUMPED}.dump"
+    if [[ ! -f ${DUMP_FILE} ]]; then
+        echo "${DUMP_FILE} does not exist. Run dump_db.sh ${DUMPED} first."
+        exit 1
+    fi
+    # PostgreSQL cuts a longer name to 63 bytes without saying so, which would load the
+    # schema under a name nobody gave.
+    if [[ -z ${DATABASE} || $(LC_ALL=C; echo "${#DATABASE}") -gt 63 ]]; then
+        echo "'${DATABASE}' cannot name a schema: a name is 1 to 63 bytes."
+        exit 1
+    fi
+    postgresql_password_file
+    STATUS=0
+    postgresql_schema_exists "${OPUS_PEER_DB_HOST}" "${DATABASE}" || STATUS=$?
+    if [[ ${STATUS} -eq 2 ]]; then
+        exit 1
+    fi
+    # The refusal mysql gives a CREATE DATABASE of a name that exists, in words: loading
+    # over a schema somebody is serving would replace it while they read it.
+    if [[ ${STATUS} -eq 0 ]]; then
+        echo "${OPUS_DB_DATABASE} on ${OPUS_PEER_DB_HOST} already has the schema ${DATABASE},"
+        echo "and this load creates a schema rather than loading over one. Load the dump"
+        echo "under a name the peer does not have:"
+        echo
+        echo "    $(basename "$0") ${DUMPED} <another name>"
+        echo
+        echo "To replace ${DATABASE} instead, stop every worker that serves it, drop it"
+        echo "(DROP SCHEMA ... CASCADE), run this again, then empty the shared cache by"
+        echo "restarting memcached and start the workers. The sessions and carts stored in"
+        echo "${DATABASE} are not carried over: they go with it."
+        exit 1
+    fi
+    echo "Loading ${DATABASE} into ${OPUS_DB_DATABASE} on ${OPUS_PEER_DB_HOST} from ${DUMP_FILE}"
+    load_postgresql_schema "${DUMP_FILE}" "${OPUS_PEER_DB_HOST}" "${DATABASE}"
+    exit 0
+fi
+
 SQLDUMP="${OPUS_DB_DUMP_DIR}/${DUMPED}.sql"
 
 if [[ ! -f ${SQLDUMP} ]]; then

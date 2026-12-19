@@ -41,8 +41,8 @@ The commands, each run from the root of a checkout as ``python -m benchmarks.<na
 
 ``pg_server``
     Creates, starts, stops, cold-restarts and reports on the PostgreSQL server the
-    harness owns beside the MySQL one, which holds a copy of a MySQL import's rows so
-    that the two servers can be timed on the same statements.
+    harness owns beside the MySQL one, which holds imports made on it and copies of a
+    MySQL import's rows, so that the two servers can be timed on the same work.
 
 ``bench_import``
     Times import runs, invocation by invocation and step by step.
@@ -90,9 +90,10 @@ The servers, all on the local machine:
   imported, so each bench command starts itself again with the variable set if it was
   not.
 * **PostgreSQL**, built from its source tarball and installed in a directory in your
-  home, beside MySQL rather than in its place. The import writes MySQL alone, so the
-  server holds copies of a MySQL import's rows: ``bench_web --brand postgresql`` runs the
-  web application itself on such a copy
+  home, beside MySQL rather than in its place. It holds imports made on it, which
+  ``bench_import --brand postgresql`` times (:ref:`the import benchmark on PostgreSQL
+  <dev_guide_benchmarks_import_postgresql>`), and copies of a MySQL import's rows:
+  ``bench_web --brand postgresql`` runs the web application itself on such a copy
   (:ref:`the web benchmark on PostgreSQL <dev_guide_benchmarks_web_postgresql>`), and
   the cross-server probe replays a capture's MySQL statements on one, translated, so
   that the two servers can be timed on the same statements
@@ -1154,8 +1155,8 @@ connect there at all, as one that predates PostgreSQL cannot, is refused with it
 Each step of a run is MySQL's except these:
 
 - **The search tables** are emptied by the harness with one ``TRUNCATE`` of
-  ``user_searches`` and ``search_results``, since the side's ``opus_import`` refuses
-  PostgreSQL. Each identity keeps its place, so a new search's id is above every id the
+  ``user_searches`` and ``search_results``: a run on PostgreSQL runs no step of the
+  side's ``opus_import``, and the side's own reset is such a step. Each identity keeps its place, so a new search's id is above every id the
   tables held, as after the side's own reset; memcached, which that reset flushes, is
   restarted by every reset of the run anyway.
 - **The db-cold restart** is the server's cold restart
@@ -1167,7 +1168,7 @@ Each step of a run is MySQL's except these:
   cached once the server had stopped, and those cached once the eviction was done.
 - **The version row** is restamped by the harness as ``bench_server.restamp_version``
   restamps a MySQL schema's, a ``ready`` row only. A copy with no version row is
-  refused, since only the import writes one.
+  refused, since only the side's ``opus_import --write-schema-version`` writes one.
 - **Per scenario** the run records no server counters, statement count or statement
   shapes, which come from MySQL's global status and ``performance_schema``; the
   environment's ``not_applicable`` names each, and ``replaced_steps`` the two steps above.
@@ -1176,7 +1177,7 @@ Each step of a run is MySQL's except these:
 
 The command refuses ``--promotion-carts``, whose carry-over is a step of the side's
 import, and ``--app-cold-only``, which serves a schema beside an incremental update that
-only MySQL's import makes; both refusals are recorded in ``not_applicable`` with their
+a run on PostgreSQL, serving a copy of a MySQL import, never makes; both refusals are recorded in ``not_applicable`` with their
 reasons. It refuses to run while the harness's MySQL server runs, holds the PostgreSQL
 server's lock for as long as it runs, and starts the server if it is down, stopping it
 again when it finishes. The connection check reads the server's ``max_connections`` with
@@ -1599,9 +1600,11 @@ side's spread and, for a time metric, its family's jitter over the before median
 Comparing MySQL with PostgreSQL
 -------------------------------
 
-The web application serves from either brand, and the import writes MySQL alone. Two
-comparisons time the brands: ``bench_web --brand postgresql`` runs the web application
-itself on a PostgreSQL copy (:ref:`the web benchmark on PostgreSQL
+The import and the web application run on either brand. ``bench_import --brand
+postgresql`` times an import on PostgreSQL (:ref:`the import benchmark on PostgreSQL
+<dev_guide_benchmarks_import_postgresql>`), and two comparisons time the application's
+work on the brands: ``bench_web --brand postgresql`` runs the web application itself on
+a PostgreSQL copy (:ref:`the web benchmark on PostgreSQL
 <dev_guide_benchmarks_web_postgresql>`), and the
 **cross-server probe** replays the statements OPUS issues on MySQL on PostgreSQL,
 translated by the probe's own translator rather than rendered by the application. It

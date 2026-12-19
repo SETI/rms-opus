@@ -13,7 +13,9 @@ searches bounded and the log reports current.
 The scripts are the same ones the installation chapter wrote out with
 ``opus_deploy_scripts``, in the deploy directory beside their ``secrets/deploy.env``.
 Paths below are relative to that directory, and ``/opt/opus`` stands for whatever
-``OPUS_DIR`` names.
+``OPUS_DIR`` names. On PostgreSQL every OPUS database this chapter speaks of is a schema
+of the database ``OPUS_DB_DATABASE`` names (:ref:`user_guide_installation_postgresql`),
+and everything said of one holds of the schema.
 
 .. _deployment_server:
 
@@ -351,7 +353,7 @@ installation or generation, naming the command that starts it; a failed cache re
 a warning, and the deploy goes on.
 
 ``database/`` holds ``dump_db.sh`` and ``load_db.sh``, which copy a finished database to
-a second server: the first writes ``<database>.sql`` into ``OPUS_DB_DUMP_DIR`` from
+a second server. On MySQL the first writes ``<database>.sql`` into ``OPUS_DB_DUMP_DIR`` from
 ``OPUS_DB_HOST``, or ``<dump name>.sql`` when a second name is given
 (``dump_db.sh <database> <dump name>``); the second loads a dump into
 ``OPUS_PEER_DB_HOST``, under a second name when one is given
@@ -365,8 +367,36 @@ which its log gives, so a dump taken of the served database before the update is
 it was, and loads it under that name. The dump is one consistent snapshot that takes no table
 locks (``mysqldump --single-transaction``), so a database being served is dumped whole
 while the site goes on writing carts and searches to it.
-``scripts/import/clone_database.sh`` in the repository copies one database to another on
-the same server.
+``scripts/import/clone_database.sh`` in the repository copies one MySQL database to
+another on the same server.
+
+.. _user_guide_deployment_postgresql_copy:
+
+**On PostgreSQL** (``OPUS_DB_BRAND='PostgreSQL'``) the two copy a schema of the database
+``OPUS_DB_DATABASE`` names, with PostgreSQL's own client programs, which have to be on the
+``PATH`` (:ref:`user_guide_installation_postgresql`):
+
+- ``dump_db.sh`` writes ``pg_dump``'s archive of the schema, ``<database>.dump`` or
+  ``<dump name>.dump``, the schema's tables, view, types, collation and identities with
+  their next values. It is one consistent snapshot as well, and the site goes on
+  writing carts and searches while it runs. ``pg_dump`` holds a share lock on each table
+  until it ends, which lets every read and write of rows through but makes a statement
+  that needs the table to itself -- one that alters, renames, drops or truncates it --
+  wait for it.
+- ``load_db.sh`` refuses a dump that is not there, a name longer than PostgreSQL's 63
+  bytes, and a schema the second server's database already has, which it names, saying
+  how to load under another name or replace it (:ref:`replacing a schema in place
+  <user_guide_installation_postgresql_replace>`). Otherwise it creates the schema under
+  the name it is given, renaming it from the dumped one, and loads it in **one
+  transaction**, which commits only once the whole archive has been read: a load that
+  fails, or is cut short, leaves the second server without the schema rather than with
+  part of it. Everything it creates belongs to ``OPUS_DB_USER``, the account that loads
+  it, whoever owned it on the first server, and it grants nothing. Then it gathers the
+  planner's statistics of every table it loaded, which a dump does not carry.
+
+Both connect as ``OPUS_DB_USER``, and give its password to the client programs in a
+password file of their own, readable by the deploy account alone, which they delete when
+they end; it never appears on a command line.
 
 .. _user_guide_deployment_checks:
 
@@ -493,6 +523,15 @@ API that sends no cookie, so copying them would lengthen the time the site is do
 ``--carry-over-sessions-from`` refuses to run with any other step, and refuses a database
 that is the one it would write into, before it changes anything.
 
+**The copy is made inside one database server**: on MySQL from one database to another
+on the server, and on PostgreSQL from one schema to another of the database
+``OPUS_DB_DATABASE`` names. So the deploy keeps a site on the brand it is served from.
+``deploy_new_code_and_database.sh`` reads the brand the deployed installation's
+``opus.toml`` names, and on PostgreSQL its database, and refuses, before it builds
+anything, when ``deploy.env`` names another; ``deploy_new_code_only.sh`` and
+``run_incremental_opus_update.sh`` refuse the same way, since the database they would
+name is the one being served. An ``opus.toml`` that names no brand is read as MySQL's.
+
 .. _user_guide_deployment_warm_search:
 
 Warming the common searches
@@ -572,7 +611,9 @@ Two validations run before a deploy touches anything:
   is neither ``true`` nor ``false``. It also refuses if any required variable is missing,
   **empty**, or still the placeholder the template ships. Emptiness is refused as well as
   absence because nothing downstream objects to an empty value -- an empty secret key is
-  a well-formed TOML string, and Django starts with no secret key.
+  a well-formed TOML string, and Django starts with no secret key. It refuses an
+  ``OPUS_DB_BRAND`` that is neither ``MySQL`` nor ``PostgreSQL``, and the PostgreSQL brand
+  with no ``OPUS_DB_DATABASE``.
 * ``_write_opus_toml.sh`` refuses a value containing a control character, because TOML
   cannot represent one inside a quoted string, and it writes the generated file under a
   restrictive umask into a temporary name before renaming it into place, so the file is
@@ -964,8 +1005,9 @@ line per kind.
 **Sizing** ``--max-rows``. Decide how much disk ``search_results`` may take, and divide it
 by the bytes per row ``opus_manage prune --dry-run`` reports on the server itself; that is
 the figure to give ``search_results_max_rows`` or ``--max-rows``. Deleting rows does not
-shrink the table's file on disk, but InnoDB reuses the pages the deleted rows freed, so a
-prune run regularly keeps the table near the size its row limit implies rather than
+shrink the table's file on disk, but the server reuses the space the deleted rows freed --
+InnoDB at once, PostgreSQL once autovacuum has vacuumed the table -- so a prune run
+regularly keeps the table near the size its row limit implies rather than
 letting it grow.
 
 **Schedule it hourly**, from the crontab of the account ``OPUS_USER`` names, through the

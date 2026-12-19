@@ -101,6 +101,7 @@ def run_deploy(
     web_service_active: bool = True,
     deploy_env: dict[str, str] | None = None,
     deployed_schema: str | None = 'served',
+    deployed_settings: dict[str, str] | None = None,
     deployed_release: str = '3.25.0',
     check_refusal: str = '',
     failing_sudo: str | None = None,
@@ -121,9 +122,13 @@ def run_deploy(
         web_service_active: What the fake ``systemctl is-active`` answers. It is not
             recorded.
         deploy_env: Further variables the stand-in ``deploy.env`` sets, beside
-            ``OPUS_DIR`` and the two services (`WEB_SERVICE`, `CACHE_SERVICE`).
+            ``OPUS_DIR``, the two services (`WEB_SERVICE`, `CACHE_SERVICE`), and
+            ``OPUS_DB_BRAND`` and ``OPUS_DB_DATABASE`` as the reader exports them for a
+            ``deploy.env`` that names no brand.
         deployed_schema: The schema the deployed installation's ``opus.toml`` names, or
             None for an ``opus.toml`` that names none.
+        deployed_settings: Further keys of the deployed installation's ``opus.toml``,
+            each written as ``<key> = "<value>"``.
         deployed_release: The rms-opus release the deployed installation's own
             interpreter reports; empty for one that cannot report it.
         check_refusal: Why the fake ``opus_import --check`` says the action would be
@@ -149,13 +154,16 @@ def run_deploy(
         f'#!/bin/sh\necho {shlex.quote(deployed_release)}\n', encoding='utf-8'
     )
     deployed_python.chmod(0o755)
-    (deployed / 'opus.toml').write_text(
-        '' if deployed_schema is None else f'schema = "{deployed_schema}"\n', encoding='utf-8'
-    )
+    deployed_lines = [f'{key} = "{value}"\n' for key, value in (deployed_settings or {}).items()]
+    if deployed_schema is not None:
+        deployed_lines.append(f'schema = "{deployed_schema}"\n')
+    (deployed / 'opus.toml').write_text(''.join(deployed_lines), encoding='utf-8')
     settings = {
         'OPUS_DIR': str(opus_dir(tmp_path)),
         'OPUS_WEB_SERVICE': WEB_SERVICE,
         'OPUS_CACHE_SERVICE': CACHE_SERVICE,
+        'OPUS_DB_BRAND': 'MySQL',
+        'OPUS_DB_DATABASE': '',
         **(deploy_env or {}),
     }
     (helpers / '_read_deploy_env.sh').write_text(

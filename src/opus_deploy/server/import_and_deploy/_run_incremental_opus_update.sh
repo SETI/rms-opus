@@ -52,6 +52,14 @@ if ! OPUS_DB_NAME=$(served_schema_name "${OPUS_DIR}/deployed/opus.toml"); then
     exit 1
 fi
 export OPUS_DB_NAME
+# The update's installation names the server deploy.env names, which has to be the one
+# holding the served schema.
+if ! check_served_database "${OPUS_DIR}/deployed/opus.toml"; then
+    echo "       ${OPUS_DB_NAME} is not where deploy.env would have the update write it."
+    echo "       Correct deploy.env."
+    echo "*** ABORTING: nothing was changed ***"
+    exit 1
+fi
 
 # The generation is switched in and served by the deployed installation, whose schema
 # version --begin-generation requires, so with no version spec the update installs what

@@ -165,6 +165,68 @@ def test_a_control_character_in_the_cache_location_is_refused(tmp_path: Path) ->
     assert not (tmp_path / 'opus.toml').exists()
 
 
+@pytest.mark.parametrize('brand', [None, 'MySQL'], ids=['unset', 'named'])
+def test_a_mysql_installation_writes_the_brand_and_no_database(
+    tmp_path: Path, brand: str | None
+) -> None:
+    """Unset is MySQL, as it is to the deploy.env reader, and the table is MySQL's own.
+
+    The ``[database]`` lines are pinned as text rather than loaded, so a MySQL
+    installation's file stays what it is line for line.
+    """
+    env = {} if brand is None else {'OPUS_DB_BRAND': brand}
+    result = _generate(tmp_path, **env)
+    assert result.returncode == 0, result.stderr
+    lines = (tmp_path / 'opus.toml').read_text(encoding='utf-8').splitlines()
+    assert lines[:4] == [
+        '[database]',
+        'brand = "MySQL"',
+        'host = "localhost"',
+        'database = ""',
+    ]
+    assert load_config(tmp_path / 'opus.toml').database.brand == 'MySQL'
+
+
+def test_a_postgresql_installation_names_its_database(tmp_path: Path) -> None:
+    """The brand and the database reach the loader; the schema is the import's."""
+    result = _generate(tmp_path, OPUS_DB_BRAND='PostgreSQL', OPUS_DB_DATABASE='opus')
+    assert result.returncode == 0, result.stderr
+    database = load_config(tmp_path / 'opus.toml').database
+    assert database.brand == 'PostgreSQL'
+    assert database.database == 'opus'
+    assert database.schema == BASE_ENV['OPUS_DB_NAME']
+
+
+def test_a_postgresql_database_needing_escaping_round_trips(tmp_path: Path) -> None:
+    """The database is escaped as the other strings are."""
+    name = 'opus "served" \\ db'
+    result = _generate(tmp_path, OPUS_DB_BRAND='PostgreSQL', OPUS_DB_DATABASE=name)
+    assert result.returncode == 0, result.stderr
+    assert load_config(tmp_path / 'opus.toml').database.database == name
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'message'),
+    [
+        ({'OPUS_DB_BRAND': 'PostgreSQL'}, 'OPUS_DB_DATABASE is empty'),
+        ({'OPUS_DB_BRAND': 'postgres'}, "OPUS_DB_BRAND must be exactly 'MySQL' or 'PostgreSQL'"),
+        (
+            {'OPUS_DB_BRAND': 'PostgreSQL', 'OPUS_DB_DATABASE': 'op\nus'},
+            'OPUS_DB_DATABASE contains a control character',
+        ),
+    ],
+    ids=['postgresql-without-a-database', 'unknown-brand', 'control-character'],
+)
+def test_a_brand_the_loader_would_refuse_is_refused_first(
+    tmp_path: Path, overrides: dict[str, str], message: str
+) -> None:
+    """Refused before anything is written, naming the variable to correct."""
+    result = _generate(tmp_path, **overrides)
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert not (tmp_path / 'opus.toml').exists()
+
+
 def test_without_import_parallelism_the_file_takes_the_defaults(tmp_path: Path) -> None:
     """No ``OPUS_IMPORT_*`` value writes none of the three keys."""
     result = _generate(tmp_path)

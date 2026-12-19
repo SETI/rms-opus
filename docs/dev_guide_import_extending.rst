@@ -246,8 +246,9 @@ as a column names it. The web application reads the same functions -- see
 Adding a database brand
 -----------------------
 
-The pipeline's database layer is written against an abstraction with room for a second
-brand.
+The pipeline's database layer is written against an abstraction that MySQL and
+PostgreSQL each implement (:ref:`dev_guide_import_db_mysql`,
+:ref:`dev_guide_import_db_postgresql`); another brand implements it the same way.
 
 1. **Implement every abstract member** of
    :class:`~opus_import.importdb.super.ImportDBSuper`, listed in
@@ -268,9 +269,9 @@ brand.
 3. **Check the web application's side.** :mod:`opus_app.settings` maps both
    brands :data:`~opus_config.config.DATABASE_BRANDS` accepts to an engine and a
    connection, and the application's SQL is rendered for either through
-   :mod:`opus_app.apps.tools.sql_dialect`, on PostgreSQL against the schema of
-   :ref:`the application layout <dev_guide_benchmarks_application_layout>`. A
-   PostgreSQL import has to write that schema for the application to run on it.
+   :mod:`opus_app.apps.tools.sql_dialect`, on PostgreSQL against the layout the
+   PostgreSQL brand writes (:ref:`dev_guide_import_db_pg_layout`). A brand's import
+   has to write the layout the application's dialect for that brand reads.
 4. **Check the schema translation.** The brand's ``_create_table_statement`` and
    ``_read_columns``, behind
    :meth:`~opus_import.importdb.catalog.ImportDBCatalog.create_table` and

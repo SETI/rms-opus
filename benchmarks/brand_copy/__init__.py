@@ -1,8 +1,10 @@
 """Copy one MySQL import into PostgreSQL value for value, and time both servers' loads alike.
 
-Nothing in OPUS runs on PostgreSQL; the copy gives a probe the same rows on both
-servers, so that it can time the same statements on each and compare those that return
-the same rows. Its actions, each ``python -m benchmarks.brand_copy ACTION --dir DIR``:
+The copy puts the rows of one MySQL import on both servers: a probe times the same
+statements on each and compares those that return the same rows, the web benchmark
+runs the application on the copy, and an import made directly on PostgreSQL is compared
+with the copy of a MySQL import of the same holdings. Its actions, each ``python -m
+benchmarks.brand_copy ACTION --dir DIR``:
 
 ``dump --schema S``
     With MySQL running: record every base table's definition (columns, types,

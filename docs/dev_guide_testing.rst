@@ -277,8 +277,9 @@ empty ``user_searches`` and ``search_results`` between tests, so ``-n`` would ha
 pulling the ground out from under each other.
 
 **It runs on either brand**, whichever the configuration names; on PostgreSQL the
-database is a copy of an import in
-:ref:`the application layout <dev_guide_benchmarks_application_layout>`. The
+schema is an import made there, or a copy of a MySQL import in
+:ref:`the application layout <dev_guide_benchmarks_application_layout>`, which is the
+same layout. The
 application asks its dialect for what differs, and the suite's own brand-specific
 plumbing -- the raw SQL a test arranges or reads state with, and the stand-in for a
 statement that runs out of time -- is in ``integration_tests/brand.py``. A test that
@@ -305,8 +306,9 @@ Populating a database to run it against
 
 Two ways, and they do the same work: **by hand**, which is what to use while developing
 and what shows what each step does, and **in one command**, which is what the self-hosted
-CI job runs. Both need the holdings, a MySQL server, and a checkout with the distribution
-installed.
+CI job runs. Both need the holdings and a checkout with the distribution installed. By
+hand needs a database server of the brand the configuration names, MySQL or PostgreSQL;
+the one command needs a MySQL server, since it writes a MySQL configuration of its own.
 
 The scripts divide along the same line, which is why they are in two directories:
 ``scripts/import/`` holds the wrappers a person runs and answers prompts from, and
@@ -384,9 +386,11 @@ Two coverage configurations
 * ``[tool.coverage]`` in ``pyproject.toml`` measures :mod:`opus_support`,
   :mod:`opus_config`, :mod:`opus_import` and :mod:`opus_log_analyzer` -- the Django
   application is not in it. The ``Import Tests`` job runs ``pytest import_tests --cov``,
-  and ``fail_under`` is the floor that one run has to stay at or above. Any other suite
-  measured against this configuration reaches far less of those four packages, which is
-  why a plain ``pytest --cov`` has to pass ``--cov-fail-under=0`` to mean anything.
+  and ``fail_under`` is the floor that one run has to stay at or above; the job that
+  runs the same suite on PostgreSQL, ``Import Tests (PostgreSQL 16)``, measures nothing.
+  Any other suite measured against this configuration reaches far less of those four
+  packages, which is why a plain ``pytest --cov`` has to pass ``--cov-fail-under=0`` to
+  mean anything.
 
 * ``integration_tests/.coveragerc`` measures ``src/opus_app/apps``,
   ``integration_tests/test_api`` and ``src/opus_support``, and is gated at **100%**. That
@@ -468,8 +472,8 @@ it is.
 
 ``--import-tests`` adds the import suite to whatever else is running -- on its own, to the
 full run; alongside another ``--*`` flag, to that selection. It is opt-in because it is the
-one check that needs a reachable MySQL server, and because it is the slowest check by
-far. It uses the bare form, without
+one check that needs a reachable MySQL or PostgreSQL server, and because it is the
+slowest check by far. It uses the bare form, without
 coverage, and finds its server itself, from the ``OPUS_TEST_DB_*`` variables or, with
 none of those set, from the ``OPUS_CONFIG`` file --
 which this script points at ``tests/fixtures/opus_ci.toml`` unless you exported one, and

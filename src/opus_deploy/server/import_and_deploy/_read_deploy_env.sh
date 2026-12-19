@@ -15,7 +15,9 @@ unset OPUS_DIR
 unset OPUS_DEPLOY_VENV
 unset OPUS_PYTHON
 unset OPUS_USER
+unset OPUS_DB_BRAND
 unset OPUS_DB_HOST
+unset OPUS_DB_DATABASE
 unset OPUS_DB_DUMP_DIR
 unset OPUS_WEB_SERVICE
 unset OPUS_CACHE_SERVICE
@@ -91,6 +93,10 @@ export OPUS_DIR
 export OPUS_DEPLOY_VENV
 export OPUS_USER
 export OPUS_DB_HOST
+# The brand of database server, and with PostgreSQL the database that holds a schema per
+# OPUS database. An absent OPUS_DB_BRAND is MySQL, which leaves OPUS_DB_DATABASE unused.
+export OPUS_DB_BRAND=${OPUS_DB_BRAND:-MySQL}
+export OPUS_DB_DATABASE=${OPUS_DB_DATABASE:-}
 # Optional, and so neither required nor refused above: a server that keeps its database
 # to itself dumps nothing, copies nothing to a second server, and tells nobody. They
 # are exported all the same, and unset before the file is read, so a value left in the
@@ -154,6 +160,24 @@ if [[ -n ${OPUS_PEER_DB_HOST} && -z ${OPUS_DB_DUMP_DIR} ]]; then
     echo "Set OPUS_DB_DUMP_DIR, or clear OPUS_PEER_DB_HOST to keep the database here."
     exit 1
 fi
+
+# Checked here, where the fix is a line of deploy.env, rather than by the loader of the
+# first opus.toml a deploy writes, or by a database server of the other brand.
+case ${OPUS_DB_BRAND} in
+    MySQL) ;;
+    PostgreSQL)
+        if [[ -z ${OPUS_DB_DATABASE} ]]; then
+            echo "OPUS_DB_BRAND is PostgreSQL in ${SECRETS_DIR}/deploy.env, and OPUS_DB_DATABASE"
+            echo "is empty. Set it to the database on ${OPUS_DB_HOST} that holds the OPUS schemas."
+            exit 1
+        fi
+        ;;
+    *)
+        echo "OPUS_DB_BRAND in ${SECRETS_DIR}/deploy.env must be 'MySQL' or 'PostgreSQL',"
+        echo "not '${OPUS_DB_BRAND}'."
+        exit 1
+        ;;
+esac
 
 # TOML has no truthy strings: `debug = yes` is not a boolean, and the loader refuses
 # the file it lands in. Caught here, where the fix is one word in deploy.env, rather

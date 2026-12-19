@@ -416,10 +416,10 @@ LOGGING = {
 
 
 # The web application runs on either brand the loader accepts, so these lookups cannot
-# fail for a valid configuration; the import pipeline writes MySQL alone
-# (opus_import.importdb). MySQL's database is the configuration's schema. PostgreSQL
-# connects to the configuration's database and finds the OPUS tables in its schema, which
-# the connection's search_path names, so every unqualified table name resolves there.
+# fail for a valid configuration. MySQL's database is the configuration's schema.
+# PostgreSQL connects to the configuration's database and finds the OPUS tables in its
+# schema, which the connection's search_path names, so every unqualified table name
+# resolves there.
 _db_engines = {
     'MySQL': 'django.db.backends.mysql',
     'PostgreSQL': 'django.db.backends.postgresql',

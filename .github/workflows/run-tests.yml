@@ -234,6 +234,76 @@ jobs:
           flags: import
           verbose: true
 
+  import-tests-postgresql:
+    # The same suite on PostgreSQL 16, the brand the suite's OPUS_TEST_DB_BRAND
+    # names. It measures no coverage: the MySQL job above measures it and holds
+    # the gate, and the obs-execution check reads that job's report.
+    name: Import Tests (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        # The image's server is the PostgreSQL project's Debian package, which is
+        # built with ICU, so the import can create its ICU collation.
+        image: postgres:16
+        env:
+          # postgres, the image's superuser, because the suite creates and drops a
+          # schema per run and sets session_replication_role to plant rows the
+          # foreign keys would refuse.
+          POSTGRES_PASSWORD: opus_import_tests
+          POSTGRES_DB: opus_import_tests
+        ports:
+          - 5432:5432
+        # The health check asks over TCP, as the suite connects, and the image's
+        # initialization server listens on no TCP port, so the job starts only once the
+        # server the suite uses is up.
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -p 5432 -U postgres -d opus_import_tests"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    env:
+      OPUS_TEST_DB_BRAND: PostgreSQL
+      OPUS_TEST_DB_HOST: 127.0.0.1
+      OPUS_TEST_DB_USER: postgres
+      OPUS_TEST_DB_PASSWORD: opus_import_tests
+      OPUS_TEST_DB_DATABASE: opus_import_tests
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          # setuptools-scm reads tags, which a shallow clone does not fetch.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: 3.14
+
+      - name: Install MySQL client headers
+        # mysqlclient is a runtime dependency on either brand and ships no Linux
+        # wheel, so it is compiled here and needs the client development files.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config default-libmysqlclient-dev build-essential
+
+      - name: Install package and dev dependencies
+        # The dev extra brings the postgresql extra, and so psycopg.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Pytest (import suite)
+        # Serial on purpose, as above. The obs-execution check is left out: it
+        # reads the MySQL job's coverage report, and fails under CI without one.
+        run: |
+          pytest import_tests \
+            --ignore=import_tests/test_obs_execution.py \
+            --durations=0 --durations-min=2
+
   docs:
     # Autodoc imports every OPUS module, which is why this installs the package.
     name: Docs

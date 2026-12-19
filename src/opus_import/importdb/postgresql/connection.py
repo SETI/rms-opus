@@ -7,8 +7,8 @@ layers expect, and one inside it waits for the transaction's commit. Everything 
 session needs is given at connect, in the connection's ``options``
 (`opus_support.libpq_options`), so that it holds from the first statement and no
 rollback undoes it: the schema alone on the ``search_path``, the time zone UTC, the
-``READ COMMITTED`` isolation level, and a ``lock_timeout`` of InnoDB's default lock
-wait (`LOCK_TIMEOUT_MS`). Loaders registered on the connection alone give a ``real``, a
+``READ COMMITTED`` isolation level, a ``lock_timeout`` of InnoDB's default lock wait
+(`LOCK_TIMEOUT_MS`), and no ``statement_timeout`` (`STATEMENT_TIMEOUT_MS`). Loaders registered on the connection alone give a ``real``, a
 JSON value and a ``timestamp with time zone`` the forms MySQL's driver gives a
 ``FLOAT``, a ``JSON`` and a ``DATETIME``, and a dumper sends a `bool` as MySQL's
 driver does, as the integer 1 or 0.
@@ -79,6 +79,12 @@ SESSION_ISOLATION = 'read committed'
 #: a transaction is run again, when it would on MySQL. A wait for a named lock lifts it
 #: (`opus_import.importdb.postgresql.locks.PostgreSQLLocks`).
 LOCK_TIMEOUT_MS = 50_000
+
+#: The session's ``statement_timeout``, in milliseconds: 0, none. A setting a connection
+#: asks for as it connects outranks the account's and the database's own, so a limit set
+#: there to bound the web application's searches does not stop an index build or a
+#: ``COPY`` that takes longer.
+STATEMENT_TIMEOUT_MS = 0
 
 #: The text encoding the client sends and reads.
 CLIENT_ENCODING = 'UTF8'
@@ -318,8 +324,8 @@ class PostgreSQLConnection(ImportDBSuper):
         Returns:
             ``search_path`` set to the schema alone, quoted; ``TimeZone``
             `SESSION_TIME_ZONE`; ``default_transaction_isolation`` `SESSION_ISOLATION`;
-            and ``lock_timeout`` `LOCK_TIMEOUT_MS`; as `opus_support.libpq_options`
-            writes them.
+            ``lock_timeout`` `LOCK_TIMEOUT_MS`; and ``statement_timeout``
+            `STATEMENT_TIMEOUT_MS`; as `opus_support.libpq_options` writes them.
 
         Raises:
             ImportDBError: If the schema's name is not an OPUS identifier.
@@ -330,6 +336,7 @@ class PostgreSQLConnection(ImportDBSuper):
                 'TimeZone': SESSION_TIME_ZONE,
                 'default_transaction_isolation': SESSION_ISOLATION,
                 'lock_timeout': str(LOCK_TIMEOUT_MS),
+                'statement_timeout': str(STATEMENT_TIMEOUT_MS),
             }
         )
 

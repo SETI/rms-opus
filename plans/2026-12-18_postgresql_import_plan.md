@@ -799,3 +799,94 @@ wrote it.
 - **Owed**: complete scale, which needs rfrench's word (one command in the benchmarks
   guide), and a timed comparison under the restored refusals; a split of
   `benchmarks/bench_import.py`, over 1000 lines before this step and longer after it.
+
+### I11
+
+- **Inventory** (`git grep -l -i -E 'mysql|mysqldump|mysqladmin|MYSQL_' 23e790da --
+  src/opus_deploy scripts src/opus_import/import_all.py`, then each hit read, and
+  `socket`/`port` in `src/opus_deploy`, which name only memcached): the chain's database
+  scripts (`dump_db.sh`, `load_db.sh`) ran `mysqldump`/`mysql` whatever the brand;
+  `_write_opus_toml.sh` wrote `brand = "MySQL"` and `database = ""`; the installation
+  was `rms-opus` without the driver; nothing in the chain read a brand. `opus_import_all`
+  and `opus_manage` take the brand from the configuration. `scripts/import/clone_database.sh`
+  and `scripts/automated_tests/*` are MySQL tools by construction (they take MySQL's
+  parameters, or write their own MySQL configuration); left as they are.
+  `scripts/run-all-checks.sh --import-tests` reaches either brand through the suite's
+  `OPUS_TEST_DB_*` variables, so it gains no flag; its comments say so.
+- **The model**: on PostgreSQL an OPUS database is a schema of the one database
+  `OPUS_DB_DATABASE` names, on each server; each import still makes a new one and a
+  deploy still switches by name, so the carry-over (one database, I7) is unchanged.
+  `deploy.env` gains `OPUS_DB_BRAND` (absent is MySQL) and `OPUS_DB_DATABASE`; the
+  reader refuses another brand and PostgreSQL without a database; the generator writes
+  both into `opus.toml` (MySQL's file is byte for byte what it was) and the
+  installation is `rms-opus[postgresql]`.
+- **Dump and load** (`database/_postgresql.sh`): `pg_dump --schema='"<name>"'
+  --format=custom` (the quoted pattern matches the name alone, upper-case `T` and all);
+  the load refuses a missing archive, a name over 63 bytes and a schema the peer has
+  (saying how to replace one), then `pg_restore --no-owner --no-privileges
+  --no-tablespaces -f -` through an awk filter into `psql -v ON_ERROR_STOP=1` with
+  `pipefail`, then `ANALYZE` of each table. The filter renames the schema (CREATE
+  SCHEMA, qualified names bare or quoted, setval's regclass text, `::` casts), leaves
+  COPY rows and comments alone, refuses a transaction statement or a leftover source
+  name, and writes `BEGIN;` first and `COMMIT;` only after pg_restore's closing line,
+  because `psql -1` commits a script cut short. Password in a mktemp 0600 `PGPASSFILE`,
+  `PGPASSWORD` unset, removed on exit.
+- **Served database check**: `check_served_database` makes both deploys and the
+  incremental update refuse when the served installation's brand or PostgreSQL database
+  is not `deploy.env`'s, before anything runs: sessions and carts cannot be carried
+  across servers. Reported to rfrench as a decision (keep the refusal, or allow a switch
+  without the carry-over).
+- **MySQL unchanged**: a trace of the MySQL path through every script, before (`git
+  archive 23e790da`) and after, with stand-in clients: every command run, its arguments
+  and input, every line printed and every `opus.toml` written are the same; the extra
+  `bash -x` lines are builtins alone.
+- **Proof on 16.16**: the chain's dump of `opus_import_i10_direct:bench_test_after_i10p1_1`
+  (35 MB, 2 s) loaded into `opus_import_i11_load` as `opus3_20261219T120000_1` (6 s);
+  `pg_compare` exit 0, identities' next values equal; the Django tables it leaves out
+  compared by hand, the same; the golden suite on a clone 1647 passed (I10's 1646 plus
+  `test__api_cart_session_id_spellings_are_one_cart` from `9d220bf4`). A second load is
+  refused; dropping and loading again loses a planted cart, as the guide says; a dump
+  cut short leaves no schema; a dump of the loaded (quoted) schema loads beside it and
+  compares equal.
+- **CI**: job `import-tests-postgresql` ("Import Tests (PostgreSQL 16)") in
+  `run-tests.yml`: a `postgres:16` service (the PostgreSQL project's Debian package,
+  configured `--with-icu` from major version 10 on by `postgresql-common`'s
+  `server/postgresql.mk`), health check `pg_isready` over TCP, `OPUS_TEST_DB_*` naming
+  PostgreSQL, the image's superuser `postgres` and database `opus_import_tests`; the same
+  steps as the MySQL job, without coverage or the obs-execution check (that check reads
+  the MySQL job's coverage report and fails under CI without it). Coverage stays measured
+  and gated by the MySQL job alone; no threshold changed. Its pytest command run locally
+  against 16.16 over the socket directory, with `GITHUB_ACTIONS=true`: 297 passed, 2
+  skipped, 343 s. `actionlint` is not installed; the YAML was parsed with PyYAML.
+- **Gates** on a snapshot of the worktree committed in a scratch repository (the
+  tracked-files test needs the new files tracked): every gate passed, 6560 unit tests
+  (6506 before the step).
+- **The import's statement timeout.** A PostgreSQL import connection asks for
+  `statement_timeout=0` in its connect options beside the others
+  (`STATEMENT_TIMEOUT_MS`), so a limit set on the account or database for the web
+  application does not stop an index build or a `COPY`. Precedence: the installed 16.16
+  man pages order only role over database (`ALTER_ROLE(7)`, `ALTER_DATABASE(7)`); the
+  installed 19.0 and 18.7 server headers (`include/server/utils/guc.h`, `GucSource`) put
+  `PGC_S_CLIENT` ("from client connection request") above `PGC_S_DATABASE`,
+  `PGC_S_USER` and `PGC_S_DATABASE_USER`; the live test shows it on both servers. Unit
+  test pins the option; `import_tests/test_session_layer.py` reads it back and has
+  `test_postgresql_runs_a_statement_past_the_databases_own_limit` (database at 200 ms:
+  the import's session reads 0 and a 1 s statement completes, a plain connection is
+  cancelled; skips for an account that may not alter the database): passes on 16.16 and
+  19.0, fails with the option deleted. The MySQL capture of the import suite at
+  `23e790da` and after compares equal (361 tests each). `load_db.sh` sets
+  `statement_timeout = 0` before its `ANALYZE` (pg_dump and pg_restore's script set it
+  themselves); the chain's dump and load pass under a 50 ms database limit.
+- **The web benchmark's reasons** for refusing `--promotion-carts` and `--app-cold-only`
+  and for its own `TRUNCATE` of the search tables now state what the code does: a run on
+  PostgreSQL runs no step of the side's `opus_import`, and serves a copy of a MySQL import
+  beside which no update is made. `not_applicable` and `replaced_steps` are neither pinned
+  (`results.PINNED_ENVIRONMENT_KEYS`) nor matched or shared by `compare`
+  (`MATCHING_ENVIRONMENT_KEYS`, `web_brands.SHARED_KEYS`), so files with the old wording
+  compare as before.
+- **The CI job's two skips**, from its command run again with `-rs` (298 passed, the
+  statement-timeout test among them, 2 skipped): `test_every_table_the_import_creates_samples_its_statistics_widely`
+  (InnoDB's `STATS_SAMPLE_PAGES`, which PostgreSQL has no setting for) and
+  `test_an_earlier_versions_schema_holds_no_generation_and_is_erased_whole` (a schema
+  only an earlier MySQL import wrote), the two I9 names.
+- **Owed**: no step has been run as an account that is not a superuser.

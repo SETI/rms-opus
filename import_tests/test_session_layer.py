@@ -122,6 +122,7 @@ def _postgresql_session(schema: str) -> dict[str, list[tuple[Any, ...]]]:
         'SHOW default_transaction_isolation': [('read committed',)],
         'SHOW transaction_isolation': [('read committed',)],
         'SHOW lock_timeout': [('50s',)],
+        'SHOW statement_timeout': [('0',)],
         'SHOW client_encoding': [('UTF8',)],
         'SHOW application_name': [('opus_import',)],
     }
@@ -383,6 +384,38 @@ def test_postgresql_refuses_a_database_it_lacks(
             db_credentials.user,
             db_credentials.password,
         )
+
+
+def test_postgresql_runs_a_statement_past_the_databases_own_limit(
+    db_credentials: DatabaseCredentials, brand: _Brand, request: pytest.FixtureRequest
+) -> None:
+    """A ``statement_timeout`` the database gives its sessions does not reach the import's:
+    the connection asks for none as it connects, which outranks the database's setting, so
+    a statement longer than the database's limit completes there, and is cut off in a
+    connection that asks for nothing. Skips for an account that may not change the
+    database's settings, which only its owner or a superuser may. The schema is asked for
+    once the brand is known, so that on MySQL the test sends nothing."""
+    _only_on(brand, 'PostgreSQL')
+    import psycopg
+
+    schema = request.getfixturevalue('schema')
+
+    database = '"' + db_credentials.database.replace('"', '""') + '"'
+    try:
+        _admin(db_credentials, f"ALTER DATABASE {database} SET statement_timeout = '200ms'")
+    except psycopg.errors.InsufficientPrivilege:
+        pytest.skip(f'{db_credentials.user} may not change the settings of {database}')
+    try:
+        db = _open(db_credentials, schema)
+        try:
+            assert _rows(db, 'SHOW statement_timeout') == [('0',)]
+            assert _rows(db, 'SELECT 1 FROM pg_sleep(1)') == [(1,)]
+        finally:
+            db.close()
+        with pytest.raises(psycopg.errors.QueryCanceled):
+            _admin(db_credentials, 'SELECT pg_sleep(1)')
+    finally:
+        _admin(db_credentials, f'ALTER DATABASE {database} RESET statement_timeout')
 
 
 # Failures

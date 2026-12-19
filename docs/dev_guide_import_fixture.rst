@@ -9,8 +9,8 @@ tested without them: a few megabytes of real, subsetted archive metadata checked
 ``tests/fixtures/mini_holdings/``, which the ``import_tests`` suite assembles into a
 temporary holdings tree and runs the real ``opus_import`` command line against.
 
-The suite is not part of a bare ``pytest`` run. It needs a MySQL server, and it is asked
-for by name::
+The suite is not part of a bare ``pytest`` run. It needs a MySQL or PostgreSQL server,
+and it is asked for by name::
 
     pytest import_tests
 
@@ -335,7 +335,7 @@ keeps. It reports the sibling volumes whose primary index carries a column, or a
 class in a shared column, that the chosen representative's does not -- which is the
 evidence for giving a type a second representative.
 
-**Then the goldens.** They need a MySQL server and no holdings::
+**Then the goldens.** They need a MySQL or PostgreSQL server and no holdings::
 
     python -m import_tests.tools.make_mini_goldens
 

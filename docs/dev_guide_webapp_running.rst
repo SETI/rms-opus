@@ -276,7 +276,7 @@ are chosen from the configured *brand*: on MySQL the connection opens the databa
 ``[database] database`` names and puts ``[database] schema`` alone on its
 ``search_path``, quoted as an identifier, since the name is case-sensitive, so every
 unqualified table name resolves in that schema. The import pipeline reads the
-same brand, and writes MySQL alone.
+same brand, and writes either.
 
 **Fixed application settings** that no deployment varies: the middleware chain, the
 installed apps, the template configuration, the storage backends, the session policy and

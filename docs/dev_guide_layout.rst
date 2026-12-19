@@ -46,7 +46,8 @@ directory has a chapter of its own, it is named beside it.
     ├── .github/
     │   ├── workflows/
     │   │   ├── run-tests.yml       # GitHub-hosted: lint, type check, spelling, unit
-    │   │   │                       #   tests, import suite, docs build, package
+    │   │   │                       #   tests, import suite on MySQL and on
+    │   │   │                       #   PostgreSQL, docs build, package
     │   │   ├── run-integration.yml # self-hosted: full import + golden-response API suite
     │   │   └── publish_to_pypi.yml, publish_to_test_pypi.yml
     │   ├── dependabot.yml        # weekly updates to the actions the workflows use
@@ -119,9 +120,12 @@ directory has a chapter of its own, it is named beside it.
     │   │                         #   out, and running it from inside an installation a
     │   │                         #   deploy replaces is what that avoids
     │   │   └── server/                   # package data: the deploy and database
-    │   │                                 #   scripts, the log-analyzer cron templates,
-    │   │                                 #   and deploy.env.template, the contract for
-    │   │                                 #   the secrets/deploy.env beside a copy
+    │   │                                 #   scripts (database/_postgresql.sh is what
+    │   │                                 #   dump_db.sh and load_db.sh do on
+    │   │                                 #   PostgreSQL), the log-analyzer cron
+    │   │                                 #   templates, and deploy.env.template, the
+    │   │                                 #   contract for the secrets/deploy.env
+    │   │                                 #   beside a copy
     │   └── opus_log_analyzer/    # the log analyzer
     │       ├── log_analyzer.py, error_analyzer.py   # its two programs
     │       ├── opus/                     # what only OPUS logs need
@@ -134,7 +138,8 @@ directory has a chapter of its own, it is named beside it.
     │                             #   code computes: the console-script entry points, and
     │                             #   the deploy chain's two shell scripts, run as shell
     ├── import_tests/             # the import pipeline end to end against the checked-in
-    │   │                         #   mini-holdings fixture; needs MySQL, no holdings
+    │   │                         #   mini-holdings fixture; needs MySQL or
+    │   │                         #   PostgreSQL, no holdings
     │   ├── tools/                # the recorder, the builder, the golden generator, and
     │   │                         #   the statement capture (sql_capture/)
     │   ├── goldens/              # the expected contents of every table the import writes

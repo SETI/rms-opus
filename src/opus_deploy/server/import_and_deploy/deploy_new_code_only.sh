@@ -102,6 +102,16 @@ if [[ -z ${OPUS_DB_NAME} ]]; then
     echo "*** ABORTING ***"
     exit 1
 fi
+# The new installation's opus.toml names the server deploy.env names, which has to be the
+# one holding that schema.
+source ${IMPORT_SCRIPT_DIR}/_promote_steps.sh
+if ! check_served_database "${DEPLOYED_DIR}/opus.toml"; then
+    echo "       ${OPUS_DB_NAME} is not where deploy.env would have this release look for it."
+    echo "       Correct deploy.env, or import under it and deploy that database with"
+    echo "       deploy_new_code_and_database.sh."
+    echo "*** ABORTING ***"
+    exit 1
+fi
 
 export OPUS_LOG_DIR=${OPUS_DIR}/opus_logs
 export OPUS_SRC_DIR=${OPUS_DIR}/staged

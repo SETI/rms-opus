@@ -1,7 +1,8 @@
 """Tests for the dump and the load that copy a database to a second server.
 
 ``database/dump_db.sh`` and ``database/load_db.sh`` run from a copy of the chain whose
-``deploy.env`` reader is a stand-in setting the database variables, with a fake
+``deploy.env`` reader is a stand-in setting the database variables with the brand MySQL
+(``test_database_scripts_postgresql.py`` has PostgreSQL's), with a fake
 ``mysqldump`` and a fake ``mysql`` first on ``PATH`` that record their arguments and what
 they were given to read.
 """
@@ -44,6 +45,8 @@ def _run_database_script(tmp_path: Path, script: str, *arguments: str) -> tuple[
     chain = tmp_path / 'chain'
     scripts.write_scripts(chain)
     settings = {
+        'OPUS_DB_BRAND': 'MySQL',
+        'OPUS_DB_DATABASE': '',
         'OPUS_DB_DUMP_DIR': str(tmp_path / 'dumps'),
         'OPUS_DB_HOST': 'db.local',
         'OPUS_PEER_DB_HOST': 'peer.local',

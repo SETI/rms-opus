@@ -67,6 +67,14 @@ export OPUS_SRC_DIR=${OPUS_DIR}/staged
 export OPUS_DIR_NAME=${OPUS_DB_NAME}_`date +%Y%m%dT%H%M%S`
 INSTALL_DIR=${OPUS_SRC_DIR}/${OPUS_DIR_NAME}
 source ${IMPORT_SCRIPT_DIR}/_promote_steps.sh
+# The sessions and carts are carried over inside one database server, so a deploy does
+# not move the site from one server, or one PostgreSQL database, to another.
+if ! check_served_database "${OPUS_DIR}/deployed/opus.toml"; then
+    echo "       The sessions and carts of the schema being served cannot be carried over to"
+    echo "       ${OPUS_DB_NAME}, so this deploy does not switch between the two."
+    echo "*** ABORTING: nothing was built or switched ***"
+    exit 1
+fi
 export OPUS_PREVIOUS_DB_NAME=$(previous_db_name "${OPUS_DIR}/deployed/opus.toml" "${OPUS_DB_NAME}")
 echo "Sessions and carts carried over from: ${OPUS_PREVIOUS_DB_NAME:-(none)}"
 

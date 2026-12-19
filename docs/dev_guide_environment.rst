@@ -15,11 +15,11 @@ Prerequisites
 
       sudo apt-get install pkg-config default-libmysqlclient-dev build-essential
 
-* **A PostgreSQL server**, only to run the web application or the integration suite on
-  PostgreSQL; the ``dev`` extra brings its driver. Its database is a copy of a MySQL
-  import, which the benchmark harness's ``brand_copy`` loads in
-  :ref:`the application layout <dev_guide_benchmarks_application_layout>`; the import
-  pipeline writes MySQL alone.
+* **A PostgreSQL server, 16 or later and built with ICU**, only to import into
+  PostgreSQL, run the web application on it, or run a suite on it; the ``dev`` extra
+  brings its driver. :ref:`user_guide_installation_postgresql` gives the account and the
+  database it needs, and :ref:`dev_guide_testing` what the import suite needs beyond
+  them.
 * **memcached**, if you want the web application's caching to behave the way a server
   does. It is not needed to run the tests.
 * **wkhtmltopdf**, only if you want the help pages' PDF downloads to work, and only a
@@ -29,7 +29,7 @@ Prerequisites
   integration suites that need the database such an import populates. Neither
   holdings-free suite touches them: ``tests/`` needs nothing, and ``import_tests/`` runs
   the import pipeline end to end against its own checked-in fixture, needing a MySQL
-  server but no holdings and no pre-populated database.
+  or PostgreSQL server but no holdings and no pre-populated database.
 
 A development checkout
 ----------------------
@@ -245,9 +245,11 @@ Both trigger the same way: on a push or a pull request against the branches thei
 
 ``run-tests.yml`` runs on GitHub-hosted runners. Its jobs are **Run Lint** (ruff,
 bandit, vulture, mypy, codespell, PyMarkdown), **Unit Tests** on Python 3.12 through 3.15, **Import
-Tests**, **Docs** (the same ``-W -n`` Sphinx build as above), and **Package**. None of
-them needs holdings; **Import Tests** is the only one that needs a database, and it
-brings its own as a MySQL service container.
+Tests**, **Import Tests (PostgreSQL 16)**, **Docs** (the same ``-W -n`` Sphinx build as
+above), and **Package**. None of them needs holdings; the two import jobs are the only
+ones that need a database, and each brings its own as a service container: MySQL 8.0
+for **Import Tests**, and the ``postgres:16`` image for the other, whose server is the
+PostgreSQL project's Debian package and is built with ICU.
 
 **Import Tests** runs the whole import pipeline against the checked-in mini-holdings
 fixture -- see :ref:`dev_guide_import_fixture` -- and is the only job that measures unit
@@ -255,6 +257,12 @@ coverage. It runs the suite twice on purpose: once for the assertions and the co
 report, and once for the module that reads that report to prove every ``obs`` function
 was executed rather than merely imported, which cannot see the report until the session
 that writes it has ended.
+
+**Import Tests (PostgreSQL 16)** runs the same suite once, on PostgreSQL, through the
+``OPUS_TEST_DB_*`` variables (:ref:`dev_guide_testing`), as the image's superuser, since
+the suite sets ``session_replication_role``. It measures no coverage: **Import Tests**
+measures it and holds the ``fail_under`` floor, and the module that reads its report is
+left out here.
 
 **Package** is the release path minus the upload: it builds the source distribution and
 the wheel, validates them with ``twine check --strict`` and ``pyroma``, then installs
