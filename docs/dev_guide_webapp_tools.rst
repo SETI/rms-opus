@@ -631,13 +631,18 @@ returns the values ordered by their step. Its first step asks for ``upper(<colum
 IS NOT NULL``, a bound the index seeks to, so a column with many NULL rows costs it no
 more than one without. Over one table with a match that is not a prefix and that
 ignores case, such as the default "contains", the same statement steps through the column's
-distinct values, up to a fixed number of steps, and keeps those that meet the match, in
-the order it stepped; when the cap cuts the stepping off, the statement's other branch,
-the ``SELECT DISTINCT ON``, gives the values instead. Each branch is gated by a
-condition PostgreSQL evaluates once, so only one of them reads rows. A column with fewer
-distinct values than the cap is listed in as many index probes as it has values, however
-many rows hold them; a column with more pays for the capped stepping before its rows
-are read. Whether such an index exists is the catalog's answer,
+distinct values, counting those that meet the match, and keeps them in the order it
+stepped. It stops once it has found as many as were asked for, or after a fixed number
+of steps; when that cap cuts the stepping off first, the statement's other branch, the
+``SELECT DISTINCT ON``, gives the values instead. Each branch is gated by a condition
+PostgreSQL evaluates once, so only one of them reads rows. Each step is one index probe,
+and one read of the row it finds, whether or not the value meets the match, so the
+statement costs as many probes as there are values in index order up to the last one it
+returns: few for a match met early in that order, every value up to the cap for one met
+rarely or not at all. A column with fewer distinct values than the cap is listed in at
+most as many probes as it has values, however many rows hold them; a column with more
+pays for the capped stepping before its rows are read, unless the match was met often
+enough first. Whether such an index exists is the catalog's answer,
 :meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.column_leads_upper_index`,
 asked once per database, table and column for the life of the process: a valid, whole-table
 B-tree index whose first key is ``upper(<column>)``, ascending, in the column's

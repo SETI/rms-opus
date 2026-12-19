@@ -165,9 +165,10 @@ def distinct_values(
     (upper(<column>))`; over a single table with no match or a prefix, from a
     recursive statement that steps through the column's ``upper()`` index from one
     distinct value to the next; and over a single table with another match, from that
-    stepping, up to a cap of steps, keeping the values that meet the match, or from the
-    `SELECT DISTINCT ON` when the cap cut the stepping off. Another column's come from a
-    `SELECT DISTINCT`, of its text form when its model field is text
+    stepping, keeping the values that meet the match and stopping once it has `limit` of
+    them or has taken a cap of steps, or from the `SELECT DISTINCT ON` when the cap cut
+    the stepping off. Another column's come from a `SELECT DISTINCT`, of its text form
+    when its model field is text
     (`opus_app.apps.tools.sql_dialect.PostgreSQLDialect.distinct_values`). The caller
     sets the PostgreSQL statement's time limit with the dialect's `time_limit`.
 
