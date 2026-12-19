@@ -24,7 +24,8 @@
 
 # The brand of the back-end SQL database: "MySQL" or "PostgreSQL". The web
 # application runs on both; the import pipeline writes MySQL alone, and against
-# PostgreSQL connects and stops at its first write. Optional; the default is "MySQL".
+# PostgreSQL creates its tables and stops at its first write of a row. Optional; the
+# default is "MySQL".
 brand = "MySQL"
 
 # The host the OPUS and dictionary schemas live on. Usually "localhost".

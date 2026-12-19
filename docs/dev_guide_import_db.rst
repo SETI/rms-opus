@@ -17,9 +17,11 @@ One module or package per database brand, behind one abstract interface.
 dispatches on the brand named in the configuration and returns an
 :class:`~opus_import.importdb.super.ImportDBSuper`, **so no step module names a brand**.
 MySQL implements the whole interface. PostgreSQL implements the connection, the
-catalog's reads and the named locks, and raises :exc:`NotImplementedError` for every
-other operation (:ref:`dev_guide_import_db_postgresql`), so an import run against it
-connects, creates its schema, and stops at its first write.
+catalog's reads, the named locks, creating, dropping, renaming and analyzing tables and
+the ``obs_general`` view, and reading and building keys, and raises
+:exc:`NotImplementedError` for every other operation
+(:ref:`dev_guide_import_db_postgresql`), so an import run against it connects, creates
+its schema and its tables, and stops at its first write of a row.
 
 The package's whole public surface is :func:`~opus_import.importdb.get_db`,
 :func:`~opus_import.importdb.lock_name`, which names a server-wide lock belonging to one
@@ -175,6 +177,12 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
         class PostgreSQLLocks {
             advisory locks
         }
+        class PostgreSQLDDL {
+            tables and the view
+        }
+        class PostgreSQLKeys {
+            keys and the next id
+        }
         class ImportDBPostgreSQL {
         }
         class ImportDBError {
@@ -195,7 +203,9 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
         PostgreSQLUnwritten <|-- PostgreSQLConnection
         PostgreSQLConnection <|-- PostgreSQLCatalog
         PostgreSQLCatalog <|-- PostgreSQLLocks
-        PostgreSQLLocks <|-- ImportDBPostgreSQL
+        PostgreSQLLocks <|-- PostgreSQLDDL
+        PostgreSQLDDL <|-- PostgreSQLKeys
+        PostgreSQLKeys <|-- ImportDBPostgreSQL
         ImportDBError <|-- RollbackError
         ImportDBMySQL ..> ImportDBError : raises
         ImportDBPostgreSQL ..> ImportDBError : raises
@@ -338,9 +348,12 @@ is its own:
        already there.
    * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.drop_table`\ ``(table_name, ignore_if_not_exists=True)``
      - Delete a table.
-   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.rename_tables_atomically`\ ``(renames, *, lock_wait_timeout_s, attempts)``
+   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.rename_tables_atomically`\ ``(renames, *, schemas, lock_wait_timeout_s, attempts)``
      - Rename several tables in one statement that takes effect all at once, for the
-       swap (:ref:`dev_guide_import_steps_table_swap`).
+       swap (:ref:`dev_guide_import_steps_table_swap`). ``schemas`` gives each renamed
+       table's schema by the name it is renamed from, from which a brand that names a
+       table's indexes, constraints and other objects after the table renames them with
+       it.
    * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.analyze_table`\ ``(table_name)``
      - Recompute the table's key distribution statistics.
    * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.run_ddl`\ ``(cmd)``
@@ -480,7 +493,8 @@ the layers call. The docstrings in ``src/opus_import/importdb/`` give each full 
    * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_foreign_key_statement`\ ``(table_name, key)``
      - One statement that adds a foreign key.
    * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_foreign_keys`\ ``(statements)``
-     - Add foreign keys one at a time without checking the rows already there.
+     - Add foreign keys one at a time: on MySQL without checking the rows already
+       there, on PostgreSQL checking them.
    * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.index_space_budget`\ ``(server_tmpdir)``
      - The temporary space the builds running at once share, or None for none.
    * - :meth:`~opus_import.importdb.connection.ImportDBConnection.close`\ ``()``
@@ -506,10 +520,10 @@ the layers call. The docstrings in ``src/opus_import/importdb/`` give each full 
    * - ``_create_table_statement(definition, keys, *, if_not_exists)``
      - The ``CREATE TABLE`` for a neutral definition and the keys it is created with
        (:ref:`dev_guide_import_db_definition`).
-   * - ``_drop_table_statement(table_name)`` / ``_rename_tables_statement(renames)`` / ``_analyze_table_statement(table_name)``
+   * - ``_drop_table_statement(table_name)`` / ``_rename_tables_statement(renames, schemas)`` / ``_analyze_table_statement(table_name)``
      - The statement that drops a table, after anything that must go first; the one
-       statement that applies several renames at once; the one that recomputes a
-       table's statistics.
+       statement, or statements the server runs as one transaction, that applies several
+       renames at once; the one that recomputes a table's statistics.
    * - ``_execute_waiting_for_locks(cmd, what, *, lock_wait_timeout_s, attempts)``
      - Run a DDL statement with a bounded wait for its locks, tried again when the wait
        times out; the swap's rename.
@@ -635,12 +649,14 @@ nothing to a server.
     description's order, ``upper()`` twins (every index on a ``c_upper`` column in the
     application layout, or the columns a caller names), and foreign keys, each named.
     Two objects the layout would give one name, in the schema's namespace of relations
-    or of types, are refused.
+    or of types, are refused. A table laid out under two names gives the objects a
+    rename of it renames.
 :mod:`~opus_import.importdb.pg_layout.statements`
     The statements a layout is created by: ``CREATE TYPE`` and ``CREATE TABLE`` with the
     primary key alone, each identity naming its sequence; each index; the foreign keys,
-    checked or added ``NOT VALID`` and validated apart; the view, run as its invoker;
-    an identity's restart.
+    checked or added ``NOT VALID`` and validated apart, together or one at a time; the
+    view, run as its invoker, created or replaced, of every row or of those a condition
+    selects; an identity's restart; and the renames that follow a table's.
 :mod:`~opus_import.importdb.pg_layout.schema_files`
     The adapter from the table schemas. It reads each through
     :func:`~opus_import.importdb.definition.table_definition`, so a ``field_type`` is a
@@ -649,7 +665,11 @@ nothing to a server.
     ``CONSTRAINT ... UNIQUE`` entry as a unique key, and for a foreign key whose columns
     lead no key, a plain key on them, which the import adds to an observation or mult
     table and MySQL adds to any other; ``obs_general`` is the table
-    ``obs_general_rows``, its view listing every column but the generation columns.
+    ``obs_general_rows``, its view listing every column but the generation columns. For
+    the brand, which creates a table at a time, it lays one table out in the application
+    layout, and says which of the layout's indexes, twins and foreign keys stand for
+    each key :mod:`opus_import.table_keys` names, so that the brand creates and keys a
+    table with exactly the objects the whole schema's layout gives it.
 
 .. _dev_guide_import_db_statements:
 
@@ -884,6 +904,10 @@ brand-independent ones are, each the base class of the next:
 - :mod:`~opus_import.importdb.postgresql.catalog`: the table names and a table's
   columns.
 - :mod:`~opus_import.importdb.postgresql.locks`: the named locks.
+- :mod:`~opus_import.importdb.postgresql.ddl`: creating, dropping, renaming and analyzing
+  a table, and the ``obs_general`` view.
+- :mod:`~opus_import.importdb.postgresql.keys`: reading and building a table's keys, and
+  an identity's next id.
 
 **Connecting.** The brand connects with psycopg, the driver the ``postgresql`` extra
 installs, and nothing else. The driver is imported defensively, so :mod:`opus_import`
@@ -911,8 +935,11 @@ host does not name one. Everything the session needs is given in the connection'
    * - ``lock_timeout`` 50 seconds
      - InnoDB's default ``innodb_lock_wait_timeout``, so that a wait for a row lock fails,
        and :meth:`~opus_import.importdb.super.ImportDBSuper.retrying` runs its
-       transaction again, when it would on MySQL. It bounds a wait for any lock, a
-       table's included; a wait for a named lock lifts it (below).
+       transaction again, when it would on MySQL. A statement that changes a table's
+       definition lifts it, and a swap's rename and the view's bounded re-creation set
+       their own bound (below), as MySQL bounds a wait for a table's metadata lock by
+       ``lock_wait_timeout`` rather than by the row lock's wait; so does a wait for a
+       named lock.
 
 The client encoding is UTF-8 and the application name ``opus_import``, which
 ``pg_stat_activity`` shows. A server older than PostgreSQL 16 is refused. The
@@ -1024,6 +1051,74 @@ separate locks of one name -- two schemas of one database share every lock that 
 them both, as two MySQL schemas on one server do; and freeing a lock the connection does
 not hold sends a warning to the client, which the import discards, where MySQL returns
 NULL silently.
+
+**Tables, as the layout gives them.** Every object a table is created with has the type,
+the name and the definition the PostgreSQL layout gives it
+(:ref:`dev_guide_import_db_pg_layout`): ``_create_table_statement`` lays the table's
+definition out in the application layout, a mult field's text column taking the type of
+the packaged ``mult.id``
+(:func:`~opus_import.importdb.pg_layout.schema_files.described_table_layout`), keeps of
+its indexes, ``upper()`` twins and foreign keys those of the keys the table is created
+with (:func:`~opus_import.importdb.pg_layout.schema_files.created_layout`), and sends the
+layout's own statements: its enum types and the table with its primary key, then each
+index and twin, then the foreign keys, checked. They are one transaction, which first
+takes a transaction-level advisory lock that serializes creations in the schema, so two
+processes creating one table or one enum type never race, and creates the ICU collation
+the layout gives text (``CREATE COLLATION IF NOT EXISTS``) when the table has such a
+column, so whichever table is created first creates it. With ``ignore_if_exists`` the
+table's statements are a ``DO`` block run only when ``to_regclass`` finds no table of the
+name once the lock is held. Dropping a table drops its enum types too, which PostgreSQL
+keeps apart from it; its sequence, indexes and constraints go with it.
+
+**Renames.** PostgreSQL renames none of a table's objects with it, so
+``_rename_tables_statement`` lays each table out from its schema under its old name and
+under its new one and renames every object the layout names from the table's name --
+the primary key, each index and twin, each foreign key out of the table, the identity's
+sequence and each enum type -- from the one name to the other
+(:func:`~opus_import.importdb.pg_layout.layout.renamed_objects`), right after the table,
+in the one transaction that renames every table of the set. A swap's live table moves
+to its ``__old`` or ``__prev`` name before the ``__new`` table takes its name, so every
+name the incoming objects take is free; the names a table's objects take under the
+``__new``, ``__old`` and ``__prev`` names of every packaged table collide with no other,
+and none is the name it has under the final one, which
+``tests/opus_import/test_importdb_postgresql_ddl.py`` checks. A foreign key into a
+renamed table is named from the table it is on and follows the renamed table by its
+identity, as on MySQL. Every object the layout names must exist, so an observation or
+mult table is renamed only once finalization has built its keys. From PostgreSQL 18 a
+``NOT NULL`` column carries a constraint named ``<table>_<column>_not_null`` from the
+name the table had when it was created; a rename leaves it, since no statement names it
+and its name is the table's own, where PostgreSQL 16 and 17 record none.
+
+**Waits for a table's lock.** A statement that changes a table's definition, analyzes it
+or builds its keys, and the unbounded view, lifts ``lock_timeout`` for its own
+transaction and gives it back after, as MySQL's waits for a table's metadata lock
+``lock_wait_timeout``, a year by default. A rename and a bounded re-creation of the view
+(``_execute_waiting_for_locks``) set ``lock_timeout`` to the caller's bound for each
+attempt; an attempt that times out, or that the server ends to break a deadlock with a
+reader, is rolled back whole, logged and tried again. While a rename waits, a reader that
+asks for one of its tables waits behind it, as on MySQL; once it commits, a reader's
+next statement finds the new table under the name.
+
+**The view.** ``create_obs_general_view`` replaces ``obs_general`` with the layout's view
+of ``obs_general_rows`` (``CREATE OR REPLACE VIEW`` run as its invoker), with the served
+generation's condition when one is given; ``drop_obs_general_view`` drops it when the
+schema has it.
+
+**Keys.** ``read_table_keys`` reads ``pg_index`` and ``pg_constraint``: an index whose
+every part is a column is a primary, unique or plain key, and an ``upper()`` twin, whose
+parts are expressions, is not a key, so finalization finds nothing missing that the
+layout built and builds a key's twin with it. ``add_keys_statements`` gives one statement
+per key, the layout's index and its twin, labeled by
+:func:`~opus_import.importdb.index_build.key_label`; ``add_foreign_key_statement`` the
+layout's foreign key, named from its table and columns, which ``add_foreign_keys`` adds
+checked against the rows already there. A build sorts within the server's
+``maintenance_work_mem`` and uses up to its ``max_parallel_maintenance_workers``: the
+import's configuration grants it connections (``index_workers``), not the server's
+memory or processors, so ``_prepare_index_session`` and ``_size_index_sort`` set
+nothing, and no estimate is made: ``index_space_budget`` is None, since ``server_tmpdir``
+names a directory of MySQL's server. ``set_next_id`` restarts the table's identity at
+the id given, or past the largest id the table holds when that is no larger, as MySQL's
+``AUTO_INCREMENT = n`` does.
 
 **The idle timeout.**
 :meth:`~opus_import.importdb.super.ImportDBSuper.set_idle_timeout` sets both

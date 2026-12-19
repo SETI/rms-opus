@@ -382,7 +382,10 @@ def test_a_bounded_wait_rename_restores_the_sessions_lock_wait(import_db: Import
     before = import_db.general_select('@@SESSION.lock_wait_timeout')
     renamed = f'{_UPSERT_TABLE}_renamed'
     import_db.rename_tables_atomically(
-        [(_UPSERT_TABLE, renamed)], lock_wait_timeout_s=5, attempts=1
+        [(_UPSERT_TABLE, renamed)],
+        schemas={_UPSERT_TABLE: schema},
+        lock_wait_timeout_s=5,
+        attempts=1,
     )
     assert import_db.table_exists(renamed)
     assert import_db.general_select('@@SESSION.lock_wait_timeout') == before

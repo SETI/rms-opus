@@ -143,14 +143,16 @@ class Collation:
             return qualified(schema, self.name)
         return quote_identifier(self.name)
 
-    def create_statement(self, schema: str) -> str:
+    def create_statement(self, schema: str, *, if_not_exists: bool = False) -> str:
         """Return the statement that creates the collation in the layout's schema.
 
         Parameters:
             schema: The schema.
+            if_not_exists: True to leave alone a collation of that name the schema has.
 
         Returns:
-            ``CREATE COLLATION`` with provider ``icu``, the locale and the determinism.
+            ``CREATE COLLATION``, with ``IF NOT EXISTS`` when asked for, with provider
+            ``icu``, the locale and the determinism.
 
         Raises:
             ValueError: For a collation the database has, which is not created.
@@ -158,8 +160,9 @@ class Collation:
         if self.icu_locale is None:
             raise ValueError(f'collation {self.name!r} is not created from an ICU locale')
         deterministic = 'true' if self.deterministic else 'false'
+        exists = 'IF NOT EXISTS ' if if_not_exists else ''
         return (
-            f'CREATE COLLATION {self.reference(schema)} (provider = icu, '
+            f'CREATE COLLATION {exists}{self.reference(schema)} (provider = icu, '
             f'locale = {quote_literal(self.icu_locale)}, deterministic = {deterministic})'
         )
 

@@ -633,8 +633,9 @@ entirely.
        writes. It selects both the import pipeline's backend and the Django database
        engine. **The web application runs on either brand; the import pipeline writes
        MySQL alone**: given ``"PostgreSQL"``, ``opus_import`` connects, creates the
-       schema in ``database`` if it is absent, and exits with a failure status at its
-       first write, naming the operation the PostgreSQL brand does not implement. A
+       schema in ``database`` if it is absent, creates its tables, and exits with a
+       failure status at its first write of a row, naming the operation the PostgreSQL
+       brand does not implement. A
        PostgreSQL database for OPUS to serve is a copy of a MySQL import, in
        :ref:`the application layout <dev_guide_benchmarks_application_layout>`, and an
        installation that serves from one installs the distribution with its

@@ -50,11 +50,12 @@ class TextCollation(Collation):
         if self.icu_locale is not None and self.icu_locale.strip() == '':
             raise CopyError('the ICU locale of the collation to create is empty')
 
-    def create_statement(self, schema: str) -> str:
+    def create_statement(self, schema: str, *, if_not_exists: bool = False) -> str:
         """Return the statement that creates the collation in the copy's schema.
 
         Parameters:
             schema: The copy's schema.
+            if_not_exists: True to leave alone a collation of that name the schema has.
 
         Returns:
             ``CREATE COLLATION`` with provider ``icu``, the locale and the determinism.
@@ -64,7 +65,7 @@ class TextCollation(Collation):
         """
         if not self.created:
             raise CopyError(f'collation {self.name!r} is not one the load creates')
-        return super().create_statement(schema)
+        return super().create_statement(schema, if_not_exists=if_not_exists)
 
 
 #: The collation of every text column unless the load is given another.

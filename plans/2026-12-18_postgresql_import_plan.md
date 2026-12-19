@@ -108,9 +108,17 @@ The orchestrator's, taken here. A step that finds one of them wrong stops and sa
   `icu_level1` column is checked in Python as it is written (ASCII; no trailing space
   for `c_upper`), and the import's validation runs the copy's count as well. No
   `CHECK` constraint, which would change the layout.
-- **ID6 Foreign keys during a bundle import** stay checked on PostgreSQL, once step I0
-  has confirmed the order of writes and that no cascading delete runs inside the
-  block. If one does, the step stops for a ruling.
+- **ID6 Foreign keys during a bundle import** stay checked on PostgreSQL, and the
+  brand's `_set_foreign_key_checks` changes nothing on the server. I0 found that a
+  child table's chunk can commit before its `obs_general_rows` parent's and that the
+  failed-index discard's delete of `obs_general_rows` cascades into `cart`; the ruling
+  on those facts is that on PostgreSQL the load writes a parent's waiting rows before
+  any chunk of a table referencing it, learning that it must from the database object
+  as a requirement (keys checked at each statement), never by asking which brand it is,
+  with MySQL's order of statements unchanged; the discard already deletes children
+  first; and the cascade into `cart` is accepted as a difference. If parent-first
+  loading cannot be had without restructuring how rows wait, I7 stops on that point
+  and reports the smallest restructuring and what it would change on MySQL.
 - **ID7 The connection** is psycopg, not autocommit, with `search_path`, the UTC time
   zone and the timeouts given at connect; loaders registered on that connection alone
   give `real`, `jsonb` and `timestamptz` values the forms MySQL's driver gives.
@@ -140,14 +148,14 @@ The orchestrator's, taken here. A step that finds one of them wrong stops and sa
 Each step leaves every existing test passing on MySQL and its statement capture
 unchanged. "Opus" and "Sonnet" name the class of agent the step suits.
 
-- **I0 PostgreSQL 16 and the open facts.** The application's half is done: on
-  Ubuntu 24.04's 16.16 the layout loads and verifies at test scale and the golden
-  suite passes with the count 19.0 gives (the gate report's "After the gate"). What
-  remains is to record, on 16: which deletes run inside `foreign_keys_unchecked`, the
-  range of `idle_session_timeout`, the text a `real` renders as, `jsonb` key order
-  against MySQL's JSON for the preview images, and whether any name passes 63 bytes
-  with `__new` or `__upper` added. Acceptance: each fact written down with the
-  statement that shows it.
+- **I0 PostgreSQL 16 and the open facts** (done). On Ubuntu 24.04's 16.16 the layout
+  loads and verifies at test scale and the golden suite passes with the count 19.0
+  gives (the gate report's "After the gate"). The five open facts are recorded on 16,
+  each with the statement that shows it, in the execution notes ("I0"): the writes
+  inside `foreign_keys_unchecked` and the cascade among them, which ID6's ruling
+  settles; the range of `idle_session_timeout`; the text a `real` renders as; `jsonb`
+  key order against MySQL's JSON for the preview images; and the names past 63 bytes,
+  with none colliding under a swap's temporary table names.
 - **I1 Cleanup inside `importdb` and the capture tool** (Sonnet, reviewed). Abstract
   methods, dead code, a packet-size constant, a frozen connection-settings object. A
   tool that captures and normalizes the statements a MySQL run of the import suite
@@ -210,6 +218,46 @@ unchanged. "Opus" and "Sonnet" name the class of agent the step suits.
 
 Facts a later step needs that the plan above does not hold. Each is as of the step that
 wrote it.
+
+### I0
+
+- **Writes inside `foreign_keys_unchecked`.** The span covers `import_one_bundle` in
+  `do_import_steps`' `--import` loop and in `_import_claimed_bundle`, and MySQL's
+  `add_foreign_keys`. Inside a bundle's span a child table's chunk (`obs_files`, the
+  junction tables) is loaded and committed as soon as its own queue reaches
+  `transaction_rows` (`TableRowSink._wait`), so it can commit before the
+  `obs_general_rows` rows it names: the MySQL capture of the import suite has 99 of 141
+  bundle spans load a child before `obs_general_rows`, in the tests that set
+  `transaction_rows` to 7. On PostgreSQL that child chunk fails its key (`insert or
+  update on table "obs_files" violates foreign key constraint
+  "obs_files__obs_general_id__fkey"`), deferred or not, since each chunk is its own
+  transaction. The failed-index discard deletes children first and `obs_general_rows`
+  last; `cart` references `obs_general_rows` `ON DELETE CASCADE`, so with keys checked
+  the discard's delete cascades into `cart`. `session_replication_role = replica`, the
+  nearest to `foreign_key_checks = 0`, needs a superuser. A fresh import has no foreign
+  key on an observation table while it loads; an append to a finalized schema has them.
+  Ruling (ID6): keys stay checked on PostgreSQL; parent before child on load, which the
+  load learns from the database object as a requirement and never by asking the brand;
+  MySQL's order unchanged; the cascade into `cart` accepted. I7 implements it.
+- **`idle_session_timeout` and `idle_in_transaction_session_timeout`** are milliseconds,
+  0 to 2,147,483,647 (`pg_settings`), 0 off; `SET idle_session_timeout = 31536000000`
+  (a year) fails with "Value exceeds integer range". The brand sends 0 past the maximum
+  (I5).
+- **A `real`'s text.** With 16's `extra_float_digits` of 1, `col::text` differs from
+  MySQL's `CAST(col AS CHAR)` for 63 of the 158 distinct values of each of
+  `obs_wavelength.wavelength1` and `wavelength2` at test scale, always by more digits;
+  `mysql_float` of PostgreSQL's text equals MySQL's driver value for all 29,752 rows of
+  both columns and for every made-up binary32 value tried, extremes and `-0.0` included.
+- **`jsonb` key order.** `jsonb` and MySQL's JSON both order an object's keys shorter
+  first, then bytewise; `obs_preview.preview_images` (29,752 of 29,752 rows) and
+  `param_info.ranges` (7 of 7) read back byte for byte equal at test scale. Numbers
+  would differ (`1e2`, `1.50`), and neither column holds such a number.
+- **Names past 63 bytes.** Of the 267 names the layout gives the packaged schemas, 54
+  are cut, all plain indexes, on `obs_ring_geometry` and `obs_surface_geometry_target`.
+  Under `<table>__new`, `__old` and `__prev` (`table_swap.py`) no two objects share a
+  name in the relation namespace, the type namespace or a table's constraints, and no
+  object keeps under `__new` the name it has under the final one. The
+  `obs_surface_geometry__<target>` names were not in that check; I6's tests add one.
 
 ### I1
 
@@ -460,3 +508,68 @@ wrote it.
   `OPUS_TEST_DB_BRAND`/`[database] brand` names (with `OPUS_TEST_DB_DATABASE`);
   `DatabaseCredentials` carries `brand` and `database`. Every other suite module
   connects to MySQL regardless; I9 makes them read the brand.
+
+### I6
+
+- Two layers above `locks.py`: `ddl.py` (`PostgreSQLDDL`: create, drop, rename,
+  `_execute_waiting_for_locks`, analyze, the view) and `keys.py` (`PostgreSQLKeys`:
+  `read_table_keys`, `add_keys_statements`, `add_foreign_key_statement`,
+  `add_foreign_keys`, `index_space_budget`, `_prepare_index_session`,
+  `_size_index_sort`, `set_next_id`); `ImportDBPostgreSQL` derives from `PostgreSQLKeys`.
+  `unwritten.py` keeps the rows, counters, cart, bulk load, `_set_foreign_key_checks`
+  and the operations a brand writes whole (the guide's command lists them).
+- **Every object comes from `pg_layout`.** `schema_files.described_table_layout`
+  lays one table out in the application layout, a mult text column typed from the
+  packaged `mult.json` (`packaged_mult_id_type`; `TABLE_SCHEMA_DIR` moved to
+  `importdb/definition.py`, which `import_util` re-exports by import);
+  `key_indexes`/`key_foreign_key`/`created_layout` map `table_keys.TableKey` values
+  to the layout's indexes, twins and foreign keys. Added to `pg_layout`:
+  `layout.foreign_key_layout`, `renamed_objects`/`RenamedObject`/`RenamedKind`;
+  `statements.foreign_key_clause`, `foreign_key_statement`, `identity_restart_statement`,
+  `rename_statement`, `view_statement(replace=, condition=)`;
+  `Collation.create_statement(if_not_exists=)`. The copy's DDL is unchanged (rendered
+  before and after for the test- and complete-scale dumps: identical). A unit test
+  requires that every packaged table, created and keyed through the brand, gets
+  exactly the layout's statements; a live test compares the whole catalog with the
+  layout's own statements run in a schema beside it.
+- **Create** is one transaction: `SET LOCAL lock_timeout = 0`, a
+  `pg_advisory_xact_lock` on `lock_name(schema, 'create_table')` serializing creations
+  in the schema, `CREATE COLLATION IF NOT EXISTS` for the ICU collation when the table
+  has application text (so the first such table creates it), then the layout's enum
+  types, table, indexes and twins and one validated `ALTER TABLE` of the foreign keys;
+  `if_not_exists` wraps the table's statements in a `DO` block guarded by
+  `to_regclass`. Drop also drops the table's enum types (read from the catalog).
+- **Rename (ID2)** takes each table's schema: `rename_tables_atomically(renames, *,
+  schemas, ...)` and the hook `_rename_tables_statement(renames, schemas)` (MySQL
+  ignores it; its capture is unchanged). Each table is laid out under its old and new
+  names and every object the layout names from the table (primary key, indexes, twins,
+  foreign keys out, identity sequence, enum types) is renamed, right after the table,
+  in one transaction. Every object of the layout must exist, so a key-filtered table
+  cannot be renamed before finalization keys it (no caller does). Foreign keys into a
+  table follow it by identity, as on MySQL. PostgreSQL 18+'s `<table>_<column>_not_null`
+  constraints keep the name of the table they were created under; nothing names them
+  and their names are per table, so they are left (not run on 19, which was stopped).
+- **Lock waits (ID8):** every create, drop, drop of the view, unbounded view, analyze,
+  index build, foreign key and identity restart lifts `lock_timeout` for its own
+  transaction and restores the session's (`SET LOCAL lock_timeout TO DEFAULT`), as
+  MySQL's DDL waits `lock_wait_timeout`. The swap's rename and the bounded view set
+  `SET LOCAL lock_timeout = <bound ms>` per attempt and retry on 55P03 and 40P01, the
+  rename's failure logged as MySQL's is. No DDL runs inside a caller's transaction.
+- **Keys:** one `IndexStatement` per key (its index and its twin, `key_label([key])`,
+  no estimate); `read_table_keys` from `pg_index` (expression or partial indexes, the
+  twins, are not keys) and `pg_constraint`; foreign keys added checked, one statement
+  each, with no `foreign_keys_unchecked` around them (an orphan fails the add on
+  PostgreSQL where MySQL's validation counts it). No memory or parallelism is set:
+  `maintenance_work_mem` and `max_parallel_maintenance_workers` are the server's;
+  `index_space_budget` is None, so `do_indexes` logs "no space budget" and an estimate
+  of 0 bytes on PostgreSQL. `set_next_id` restarts the identity at
+  `max(next_id, largest + 1)`.
+- `obs_surface_geometry__<target>` is a category, not a table: the import never creates
+  one. The tests lay one out from `read_schema_for_table` (the target template under the
+  body's name) and create, key and rename it: its cut names stay distinct.
+- For I7: the ruling's parent-first load and `_set_foreign_key_checks` as a no-op are
+  still unwritten. For I8/I9: the swap and generation tests of the import suite
+  (`test_table_swap`, `test_generations`) need rows written (`insert_rows`, the bulk
+  load) and `general_select`, so none runs on PostgreSQL yet; `import_tests/test_ddl_layer.py`
+  is I6's live acceptance and, like `test_session_layer.py`, is run alone on
+  PostgreSQL.

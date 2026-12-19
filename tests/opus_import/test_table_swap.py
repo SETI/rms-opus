@@ -277,6 +277,7 @@ def test_a_rename_with_no_attempts_is_refused_before_anything_changes(attempts: 
     with pytest.raises(ValueError, match='attempts must be at least 1'):
         db.rename_tables_atomically(
             [('partables__new', 'partables')],
+            schemas={},
             lock_wait_timeout_s=5,
             attempts=attempts,
         )

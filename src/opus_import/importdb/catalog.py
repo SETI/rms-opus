@@ -27,7 +27,7 @@ from opus_import.importdb.errors import ImportDBError
 from opus_import.table_keys import create_time_keys, is_key_filtered_table
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from opus_import.importdb.definition import TableDefinition
     from opus_import.importdb.super import SchemaColumn
@@ -238,6 +238,7 @@ class ImportDBCatalog(ImportDBConnection):
         self,
         renames: Sequence[tuple[str, str]],
         *,
+        schemas: Mapping[str, Sequence[SchemaColumn]],
         lock_wait_timeout_s: int,
         attempts: int,
     ) -> None:
@@ -247,21 +248,27 @@ class ImportDBCatalog(ImportDBConnection):
         never a mixture and never a moment with a name missing. The renames apply in
         order, so a pair may name a table an earlier pair just freed. Each attempt waits
         at most ``lock_wait_timeout_s`` for the tables' locks, which a reader's open
-        transaction holds (`_execute_waiting_for_locks`).
+        transaction holds (`_execute_waiting_for_locks`). A brand that names a table's
+        indexes, constraints and other objects after the table renames them with it, by
+        the table schema each table was created from.
 
         Parameters:
             renames: ``(from, to)`` table names, in the order they apply.
+            schemas: Each renamed table's schema, by the name it is renamed from. Only the
+                names a schema gives enter a rename, so a schema whose foreign keys
+                reference another table of the same set under another name serves.
             lock_wait_timeout_s: How long one attempt waits for the tables' locks.
             attempts: How many times to try before the wait is a failure.
 
         Raises:
             ImportDBError: If the server rejects the statement, or every attempt timed out.
-            ValueError: If ``attempts`` is less than 1, before anything is changed.
+            ValueError: If ``attempts`` is less than 1, or the brand needs a schema
+                ``schemas`` lacks, before anything is changed.
         """
         if attempts < 1:
             raise ValueError(f'attempts must be at least 1, not {attempts}')
         with self._operation('rename_tables_atomically'):
-            cmd = self._rename_tables_statement(renames)
+            cmd = self._rename_tables_statement(renames, schemas)
             if self.read_only:
                 self._execute(cmd, mutates=True)
                 self.logger.log('debug', f'[SIM] Renamed tables: {cmd}')
@@ -365,14 +372,23 @@ class ImportDBCatalog(ImportDBConnection):
         """
 
     @abc.abstractmethod
-    def _rename_tables_statement(self, renames: Sequence[tuple[str, str]]) -> str:
+    def _rename_tables_statement(
+        self,
+        renames: Sequence[tuple[str, str]],
+        schemas: Mapping[str, Sequence[SchemaColumn]],
+    ) -> str:
         """Return the one statement that applies several renames at once.
 
         Parameters:
             renames: ``(from, to)`` table names, in the order they apply.
+            schemas: Each renamed table's schema, by the name it is renamed from.
 
         Returns:
-            The statement.
+            The statement, which may be several statements the server runs as one
+            transaction.
+
+        Raises:
+            ValueError: If the brand needs a schema ``schemas`` lacks.
         """
 
     @abc.abstractmethod

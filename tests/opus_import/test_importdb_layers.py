@@ -152,7 +152,7 @@ class _Brand(ImportDBSuper):
     def _drop_table_statement(self, table_name: str) -> str:
         return f'DROP {table_name}'
 
-    def _rename_tables_statement(self, renames: Any) -> str:
+    def _rename_tables_statement(self, renames: Any, schemas: Any) -> str:
         return 'RENAME ' + ','.join(f'{old}>{new}' for old, new in renames)
 
     def _execute_waiting_for_locks(
@@ -370,7 +370,9 @@ def test_a_rename_waits_for_its_locks_and_renames_the_cached_names() -> None:
     db = _db()
     db.table_names()
 
-    db.rename_tables_atomically([('cart', 'cart_old')], lock_wait_timeout_s=5, attempts=2)
+    db.rename_tables_atomically(
+        [('cart', 'cart_old')], schemas={}, lock_wait_timeout_s=5, attempts=2
+    )
 
     assert ('waiting', 'RENAME cart>cart_old', 'RENAME TABLE', 5, 2) in db.calls
     assert db.table_exists('cart_old')
@@ -382,7 +384,9 @@ def test_a_read_only_rename_sends_nothing_and_keeps_the_names() -> None:
     db = _db(read_only=True)
     db.table_names()
 
-    db.rename_tables_atomically([('cart', 'cart_old')], lock_wait_timeout_s=5, attempts=2)
+    db.rename_tables_atomically(
+        [('cart', 'cart_old')], schemas={}, lock_wait_timeout_s=5, attempts=2
+    )
 
     assert db.events == []
     assert [c for c in db.calls if c[0] == 'waiting'] == []
@@ -394,7 +398,7 @@ def test_a_rename_with_no_attempts_is_refused_before_anything_runs() -> None:
     """At least one attempt."""
     db = _db()
     with pytest.raises(ValueError, match='attempts'):
-        db.rename_tables_atomically([('a', 'b')], lock_wait_timeout_s=1, attempts=0)
+        db.rename_tables_atomically([('a', 'b')], schemas={}, lock_wait_timeout_s=1, attempts=0)
     assert db.events == []
 
 

@@ -3,19 +3,25 @@
 Every name is qualified by the schema, so that no search path decides which table, type
 or collation a statement means. A table is created with its primary key alone; its
 other indexes, its ``upper()`` twins and its foreign keys are statements of their own,
-so that a load can build them after the rows are in.
+so that a load can build them after the rows are in, and a table's foreign keys can be
+added together or one at a time. The renames that follow a table's rename, the view
+replaced or limited by a condition, and an identity's restart by its column are here too,
+so that whatever changes a laid-out table is rendered in one place.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from opus_import.importdb.pg_layout.layout import RenamedKind
 from opus_import.importdb.pg_layout.names import qualified, quote_identifier, quote_literal
 
 if TYPE_CHECKING:
     from opus_import.importdb.pg_layout.layout import (
         ColumnLayout,
+        ForeignKeyLayout,
         IndexLayout,
+        RenamedObject,
         TableLayout,
         ViewLayout,
     )
@@ -128,17 +134,53 @@ def foreign_keys_statement(schema: str, table: TableLayout, *, validated: bool) 
     """
     if len(table.foreign_keys) == 0:
         return None
-    unchecked = '' if validated else ' NOT VALID'
     clauses = [
+        foreign_key_clause(schema, foreign, validated=validated) for foreign in table.foreign_keys
+    ]
+    return f'ALTER TABLE {qualified(schema, table.name)} ' + ', '.join(clauses)
+
+
+def foreign_key_clause(schema: str, foreign: ForeignKeyLayout, *, validated: bool) -> str:
+    """Return the ``ALTER TABLE`` clause that adds one foreign key.
+
+    Parameters:
+        schema: The schema, which holds the referenced table.
+        foreign: The foreign key.
+        validated: False to add it ``NOT VALID``, unchecked against the rows.
+
+    Returns:
+        ``ADD CONSTRAINT``, its name, columns, referenced table and columns, and what it
+        does on update and on delete.
+    """
+    unchecked = '' if validated else ' NOT VALID'
+    return (
         f'ADD CONSTRAINT {quote_identifier(foreign.name)} FOREIGN KEY ('
         + ', '.join(quote_identifier(name) for name in foreign.columns)
         + f') REFERENCES {qualified(schema, foreign.referenced_table)} ('
         + ', '.join(quote_identifier(name) for name in foreign.referenced_columns)
         + f') ON UPDATE {foreign.on_update.value} ON DELETE {foreign.on_delete.value}'
         + unchecked
-        for foreign in table.foreign_keys
-    ]
-    return f'ALTER TABLE {qualified(schema, table.name)} ' + ', '.join(clauses)
+    )
+
+
+def foreign_key_statement(
+    schema: str, table: str, foreign: ForeignKeyLayout, *, validated: bool
+) -> str:
+    """Return the statement that adds one foreign key to a table.
+
+    Parameters:
+        schema: The schema.
+        table: The referencing table's name.
+        foreign: The foreign key.
+        validated: False to add it ``NOT VALID``.
+
+    Returns:
+        ``ALTER TABLE`` with the foreign key's clause (`foreign_key_clause`).
+    """
+    return (
+        f'ALTER TABLE {qualified(schema, table)} '
+        f'{foreign_key_clause(schema, foreign, validated=validated)}'
+    )
 
 
 def validate_statements(schema: str, table: TableLayout) -> list[str]:
@@ -176,18 +218,26 @@ def view_select(schema: str, view: ViewLayout) -> str:
     return f'select {columns} from {source}'  # nosec B608 - quoted identifiers
 
 
-def view_statement(schema: str, view: ViewLayout) -> str:
+def view_statement(
+    schema: str, view: ViewLayout, *, replace: bool = False, condition: str | None = None
+) -> str:
     """Return the statement that creates a view.
 
     Parameters:
         schema: The schema.
         view: The view.
+        replace: True to replace a view of that name the schema has.
+        condition: A condition on the table's rows the view selects, written as SQL; None
+            for every row.
 
     Returns:
-        ``CREATE VIEW``, with ``security_invoker`` where the view runs as its invoker.
+        ``CREATE VIEW``, or ``CREATE OR REPLACE VIEW``, with ``security_invoker`` where the
+        view runs as its invoker, of `view_select`, then ``where`` and the condition.
     """
     options = ' WITH (security_invoker = true)' if view.security_invoker else ''
-    return f'CREATE VIEW {qualified(schema, view.name)}{options} AS {view_select(schema, view)}'
+    create = 'CREATE OR REPLACE VIEW' if replace else 'CREATE VIEW'
+    where = '' if condition is None else f' where {condition}'
+    return f'{create} {qualified(schema, view.name)}{options} AS {view_select(schema, view)}{where}'
 
 
 def restart_statement(schema: str, table: TableLayout, restart: int) -> str | None:
@@ -205,7 +255,44 @@ def restart_statement(schema: str, table: TableLayout, restart: int) -> str | No
     column = table.identity
     if column is None:
         return None
+    return identity_restart_statement(schema, table.name, column.name, restart)
+
+
+def identity_restart_statement(schema: str, table: str, column: str, restart: int) -> str:
+    """Return the statement that sets the next id an identity column gives.
+
+    Parameters:
+        schema: The schema.
+        table: The table's name.
+        column: Its identity column's name.
+        restart: The next id.
+
+    Returns:
+        ``ALTER TABLE ... ALTER COLUMN ... RESTART WITH``.
+    """
     return (
-        f'ALTER TABLE {qualified(schema, table.name)} ALTER COLUMN '
-        f'{quote_identifier(column.name)} RESTART WITH {restart}'
+        f'ALTER TABLE {qualified(schema, table)} ALTER COLUMN '
+        f'{quote_identifier(column)} RESTART WITH {int(restart)}'
     )
+
+
+def rename_statement(schema: str, table: str, renamed: RenamedObject) -> str:
+    """Return the statement that gives one object of a renamed table its new name.
+
+    Parameters:
+        schema: The schema.
+        table: The table's name when the statement runs, which a foreign key's
+            statement names.
+        renamed: The object.
+
+    Returns:
+        ``ALTER TABLE``, ``ALTER INDEX``, ``ALTER SEQUENCE`` or ``ALTER TYPE`` with
+        ``RENAME TO``; for a foreign key, ``ALTER TABLE ... RENAME CONSTRAINT``.
+    """
+    new = quote_identifier(renamed.new_name)
+    if renamed.kind is RenamedKind.CONSTRAINT:
+        return (
+            f'ALTER TABLE {qualified(schema, table)} RENAME CONSTRAINT '
+            f'{quote_identifier(renamed.old_name)} TO {new}'
+        )
+    return f'ALTER {renamed.kind.value} {qualified(schema, renamed.old_name)} RENAME TO {new}'

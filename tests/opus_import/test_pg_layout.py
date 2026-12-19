@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from opus_import import import_util
+from opus_import.importdb.definition import table_definition
 from opus_import.importdb.pg_layout.column_types import (
     APPLICATION_TEXT_COLLATION,
     C_COLLATION,
@@ -20,7 +21,14 @@ from opus_import.importdb.pg_layout.column_types import (
     integer_type,
     search_role,
 )
-from opus_import.importdb.pg_layout.layout import mult_id_type, schema_layout, table_layout
+from opus_import.importdb.pg_layout.layout import (
+    RenamedKind,
+    RenamedObject,
+    mult_id_type,
+    renamed_objects,
+    schema_layout,
+    table_layout,
+)
 from opus_import.importdb.pg_layout.model import (
     Column,
     ForeignKey,
@@ -34,15 +42,26 @@ from opus_import.importdb.pg_layout.model import (
     View,
 )
 from opus_import.importdb.pg_layout.names import PG_NAME_BYTES, pg_name
-from opus_import.importdb.pg_layout.schema_files import described_schema_layout, described_table
+from opus_import.importdb.pg_layout.schema_files import (
+    created_layout,
+    described_schema_layout,
+    described_table,
+    described_table_layout,
+    key_foreign_key,
+    key_indexes,
+)
 from opus_import.importdb.pg_layout.statements import (
     create_statements,
+    foreign_key_statement,
     foreign_keys_statement,
+    identity_restart_statement,
     index_statement,
+    rename_statement,
     restart_statement,
     validate_statements,
     view_statement,
 )
+from opus_import.table_keys import TableKey
 
 from .conftest import make_context
 
@@ -330,6 +349,33 @@ def test_a_view_lists_its_tables_columns() -> None:
     )
 
 
+def test_one_foreign_key_is_added_alone() -> None:
+    """The clause `foreign_keys_statement` gives, on a statement of its own."""
+    action = ReferentialAction
+    foreign = ForeignKey(('id',), 'parent', ('pid',), action.CASCADE, action.RESTRICT)
+    laid_out = table_layout(_table(_ID, foreign_keys=(foreign,)))
+    assert foreign_key_statement('s', 't', laid_out.foreign_keys[0], validated=False) == (
+        'ALTER TABLE "s"."t" ADD CONSTRAINT "t__id__fkey" FOREIGN KEY ("id") REFERENCES '
+        '"s"."parent" ("pid") ON UPDATE CASCADE ON DELETE RESTRICT NOT VALID'
+    )
+
+
+def test_a_view_replaces_its_namesake_and_selects_by_a_condition() -> None:
+    """The condition follows the select as it is written."""
+    layout = schema_layout([_table(_ID)], [View('v', 't', ('id',), False)])
+    assert view_statement('s', layout.views[0], replace=True, condition='"id" > 2') == (
+        'CREATE OR REPLACE VIEW "s"."v" AS select "s"."t"."id" AS "id" from "s"."t" where "id" > 2'
+    )
+
+
+def test_a_collation_may_be_created_only_when_absent() -> None:
+    """The ICU collation, left alone where the schema has it."""
+    assert APPLICATION_TEXT_COLLATION.create_statement('s', if_not_exists=True) == (
+        'CREATE COLLATION IF NOT EXISTS "s"."case_accent_insensitive" '
+        "(provider = icu, locale = 'und-u-ks-level1', deterministic = false)"
+    )
+
+
 def test_an_identity_restarts_where_it_is_told() -> None:
     """A table without an identity has nothing to restart."""
     assert restart_statement('s', table_layout(_table(_ID)), 21) == (
@@ -337,6 +383,58 @@ def test_an_identity_restarts_where_it_is_told() -> None:
     )
     plain = Column('n', ValueKind.INTEGER, width=4)
     assert restart_statement('s', table_layout(_table(plain)), 21) is None
+    assert identity_restart_statement('s', 't', 'id', 7) == (
+        'ALTER TABLE "s"."t" ALTER COLUMN "id" RESTART WITH 7'
+    )
+
+
+# Renames.
+
+_FLAG = Column('flag', ValueKind.ENUM, enum_values=('Y', 'N'))
+
+
+def _renamable(name: str) -> Table:
+    """Build a table of an identity, an enum, a key with a twin and a foreign key."""
+    action = ReferentialAction
+    return Table(
+        name,
+        (_ID, _CODE, _FLAG),
+        primary_key=('id',),
+        keys=(Key(False, (KeyPart('code'),)),),
+        foreign_keys=(ForeignKey(('code',), 'parent', ('code',), action.CASCADE, action.RESTRICT),),
+    )
+
+
+def test_a_rename_renames_every_object_named_from_the_table() -> None:
+    """The table first, then its keys, twin, foreign key, sequence and enum type."""
+    renamed = renamed_objects(table_layout(_renamable('t__new')), table_layout(_renamable('t')))
+    assert renamed == [
+        RenamedObject(RenamedKind.TABLE, 't__new', 't'),
+        RenamedObject(RenamedKind.INDEX, 't__new__pkey', 't__pkey'),
+        RenamedObject(RenamedKind.INDEX, 't__new__code__idx', 't__code__idx'),
+        RenamedObject(RenamedKind.INDEX, 't__new__code__idx__upper', 't__code__idx__upper'),
+        RenamedObject(RenamedKind.CONSTRAINT, 't__new__code__fkey', 't__code__fkey'),
+        RenamedObject(RenamedKind.SEQUENCE, 't__new__id__seq', 't__id__seq'),
+        RenamedObject(RenamedKind.TYPE, 't__new__flag', 't__flag'),
+    ]
+    assert [rename_statement('s', 't', r) for r in renamed[::3]] == [
+        'ALTER TABLE "s"."t__new" RENAME TO "t"',
+        'ALTER INDEX "s"."t__new__code__idx__upper" RENAME TO "t__code__idx__upper"',
+        'ALTER TYPE "s"."t__new__flag" RENAME TO "t__flag"',
+    ]
+    assert rename_statement('s', 't', renamed[4]) == (
+        'ALTER TABLE "s"."t" RENAME CONSTRAINT "t__new__code__fkey" TO "t__code__fkey"'
+    )
+    assert rename_statement('s', 't', renamed[5]) == (
+        'ALTER SEQUENCE "s"."t__new__id__seq" RENAME TO "t__id__seq"'
+    )
+
+
+def test_a_rename_of_two_descriptions_is_refused() -> None:
+    """Objects stand for one another only when the tables are one description."""
+    other = Table('t', (_ID, _CODE, _FLAG), primary_key=('id',))
+    with pytest.raises(LayoutModelError, match='different indexes'):
+        renamed_objects(table_layout(_renamable('t__new')), table_layout(other))
 
 
 # The schema files.
@@ -394,3 +492,26 @@ def test_a_type_no_rule_maps_is_refused() -> None:
     ]
     with pytest.raises(LayoutModelError, match=r't\.id: no rule maps field_type uint16'):
         described_table('t', schema)
+
+
+# A table's keys, as the import creates and builds them.
+
+
+def test_each_declared_key_has_the_layout_objects_that_build_it() -> None:
+    """A key's index and twin; a foreign key its supporting index and constraint."""
+    definition = table_definition('obs_files', _schema('obs_files'))
+    layout = described_table_layout(definition)
+    foreign = next(key for key in definition.keys if key.kind == 'foreign')
+    assert key_foreign_key(layout, foreign).columns == foreign.columns
+    assert key_indexes(layout, TableKey('primary', layout.primary_key)) == tuple(
+        twin for twin in layout.upper_twins if twin.twin_of == layout.primary_key_name
+    )
+    with pytest.raises(LayoutModelError, match='no primary key'):
+        key_indexes(layout, TableKey('primary', ('no_such_column',)))
+    for key in definition.keys:
+        for index in key_indexes(layout, key):
+            assert index in layout.indexes + layout.upper_twins
+    created = created_layout(layout, definition, [])
+    assert (created.indexes, created.upper_twins, created.foreign_keys) == ((), (), ())
+    whole = created_layout(layout, definition, definition.keys)
+    assert whole == layout

@@ -3,10 +3,12 @@
 The auxiliary tables (``param_info``, ``partables``, ``table_names``) and the dictionary
 (``contexts`` and ``definitions``) are rebuilt on a schema the web application may be
 serving. Each is built as ``<table>__new`` and filled there, while the live table goes on
-answering, and then one ``RENAME TABLE`` moves every live table aside to ``<table>__old``
-and every new one into its place. MySQL applies the whole statement atomically, so a
-reader finds each table either as it was or as it now is, never missing and never partly
-filled. The ``__old`` tables are dropped afterwards.
+answering, and then one rename moves every live table aside to ``<table>__old`` and every
+new one into its place: one ``RENAME TABLE``, which MySQL applies atomically, or one
+PostgreSQL transaction, which renames the objects named from each table with it from the
+table's packaged schema (`opus_import.importdb.catalog.ImportDBCatalog.rename_tables_atomically`).
+A reader finds each table either as it was or as it now is, never missing and never
+partly filled. The ``__old`` tables are dropped afterwards.
 
 Each ``__new`` table is analyzed after it is filled and before it is swapped in. The
 server's persistent statistics for a table created empty say it has no rows, a rename
@@ -176,9 +178,39 @@ def _rename_set(
         renames.append((incoming(table), table))
     import_util.log_info(ctx, f'Swapping in {", ".join(incoming(table) for table in tables)}')
     db.rename_tables_atomically(
-        renames, lock_wait_timeout_s=SWAP_LOCK_WAIT_TIMEOUT_S, attempts=SWAP_RENAME_ATTEMPTS
+        renames,
+        schemas=_renamed_schemas(ctx, tables, incoming),
+        lock_wait_timeout_s=SWAP_LOCK_WAIT_TIMEOUT_S,
+        attempts=SWAP_RENAME_ATTEMPTS,
     )
     return True
+
+
+def _renamed_schemas(
+    ctx: ImportContext, tables: Sequence[str], *names_for: Callable[[str], str]
+) -> dict[str, list[dict[str, Any]]]:
+    """Return the packaged schema of each table of a set under each name a rename moves.
+
+    A table of a set and its ``__new``, ``__old`` and ``__prev`` tables share the table's
+    schema.
+
+    Parameters:
+        ctx: The import run's context, for reading the schemas.
+        tables: The set.
+        names_for: Each name, other than the table's own, a table of the set is renamed
+            from.
+
+    Returns:
+        Each table's schema, keyed by its name and by each of its other names.
+    """
+    schemas: dict[str, list[dict[str, Any]]] = {}
+    for table in tables:
+        schema = import_util.read_schema_for_table(ctx, table)
+        # Every table swapped in has a schema packaged with opus_import.
+        assert schema is not None, table
+        for name in (table, *(name_for(table) for name_for in names_for)):
+            schemas[name] = schema
+    return schemas
 
 
 def drop_swap_leftovers(ctx: ImportContext, tables: Sequence[str]) -> None:
@@ -263,6 +295,7 @@ def swap_in_new_tables(ctx: ImportContext, tables: Sequence[str]) -> None:
     import_util.log_info(ctx, f'Swapping in {", ".join(tables)}')
     db.rename_tables_atomically(
         renames,
+        schemas=_renamed_schemas(ctx, tables, swap_new_name),
         lock_wait_timeout_s=SWAP_LOCK_WAIT_TIMEOUT_S,
         attempts=SWAP_RENAME_ATTEMPTS,
     )

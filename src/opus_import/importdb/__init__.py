@@ -4,8 +4,8 @@
 in the configuration and returns an `opus_import.importdb.super.ImportDBSuper`, so no
 step module names a brand. The brands are MySQL (`opus_import.importdb.mysql`) and
 PostgreSQL (`opus_import.importdb.postgresql`), which implements the connection, the
-catalog's reads and the named locks, and raises `NotImplementedError` for every other
-operation.
+catalog's reads, the named locks and the tables' definitions and keys, and raises
+`NotImplementedError` for every other operation.
 """
 
 from __future__ import annotations

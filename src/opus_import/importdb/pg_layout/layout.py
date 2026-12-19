@@ -12,10 +12,15 @@ descending; a prefix part reads ``left()`` of text or the leading bytes of binar
 
 `schema_layout` lays out every table and view of a schema at once, giving each mult
 field's text column the type of ``mult.id``, and refuses two objects of one name.
+
+PostgreSQL renames none of a table's objects with the table, so `renamed_objects` pairs
+the objects of one description laid out under two table names: what a rename of the
+table must rename for it to be the table the layout gives under its new name.
 """
 
 from __future__ import annotations
 
+import enum
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -52,7 +57,7 @@ from opus_import.importdb.pg_layout.names import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from opus_import.importdb.pg_layout.model import Column, Table, View
+    from opus_import.importdb.pg_layout.model import Column, ForeignKey, Table, View
 
 
 @dataclass(frozen=True)
@@ -370,17 +375,7 @@ def table_layout(
             twins.append(
                 IndexLayout(pg_name(*upper_twin_parts(parts)), False, twin, twin_of=index.name)
             )
-    foreign_keys = tuple(
-        ForeignKeyLayout(
-            name=foreign_key_name(table.name, foreign.columns),
-            columns=foreign.columns,
-            referenced_table=foreign.referenced_table,
-            referenced_columns=foreign.referenced_columns,
-            on_update=foreign.on_update,
-            on_delete=foreign.on_delete,
-        )
-        for foreign in table.foreign_keys
-    )
+    foreign_keys = tuple(foreign_key_layout(table.name, foreign) for foreign in table.foreign_keys)
     return TableLayout(
         name=table.name,
         columns=columns,
@@ -390,6 +385,121 @@ def table_layout(
         upper_twins=tuple(twins),
         foreign_keys=foreign_keys,
     )
+
+
+def foreign_key_layout(table: str, foreign: ForeignKey) -> ForeignKeyLayout:
+    """Lay out one foreign key of a table.
+
+    Parameters:
+        table: The referencing table's name.
+        foreign: The foreign key's description.
+
+    Returns:
+        The foreign key, named from the table and its columns.
+    """
+    return ForeignKeyLayout(
+        name=foreign_key_name(table, foreign.columns),
+        columns=foreign.columns,
+        referenced_table=foreign.referenced_table,
+        referenced_columns=foreign.referenced_columns,
+        on_update=foreign.on_update,
+        on_delete=foreign.on_delete,
+    )
+
+
+class RenamedKind(enum.StrEnum):
+    """What kind of object a table's rename renames with it, as its statement names it.
+
+    ``INDEX`` is an index, an ``upper()`` twin or the primary key's index, whose
+    constraint PostgreSQL renames with it; ``CONSTRAINT`` a foreign key.
+    """
+
+    TABLE = 'TABLE'
+    INDEX = 'INDEX'
+    CONSTRAINT = 'CONSTRAINT'
+    SEQUENCE = 'SEQUENCE'
+    TYPE = 'TYPE'
+
+
+@dataclass(frozen=True)
+class RenamedObject:
+    """One object a table's rename gives a new name.
+
+    Attributes:
+        kind: What the object is.
+        old_name: Its name under the table's old name.
+        new_name: Its name under the table's new name.
+    """
+
+    kind: RenamedKind
+    old_name: str
+    new_name: str
+
+
+def renamed_objects(old: TableLayout, new: TableLayout) -> list[RenamedObject]:
+    """Return what renaming a table renames: every object the layout names from its name.
+
+    The two layouts are of one description under two table names, so each object of one
+    stands where the same object of the other does. An object of a name its table's name
+    does not enter -- a foreign key into the table, named from the table it is on -- is
+    not the table's, and is not here.
+
+    Parameters:
+        old: The table's layout under its old name.
+        new: Its layout under its new name.
+
+    Returns:
+        The table first, then its primary key, indexes and ``upper()`` twins, foreign
+        keys, identity sequence and enum types, in the layout's order; each object whose
+        name changes.
+
+    Raises:
+        LayoutModelError: If the two layouts are not of one description, naming what
+            differs.
+    """
+    pairs: list[tuple[RenamedKind, str, str]] = [
+        (RenamedKind.TABLE, old.name, new.name),
+        (RenamedKind.INDEX, old.primary_key_name, new.primary_key_name),
+    ]
+    groups: list[tuple[RenamedKind, str, Sequence[_Named], Sequence[_Named]]] = [
+        (
+            RenamedKind.INDEX,
+            'indexes',
+            old.indexes + old.upper_twins,
+            new.indexes + new.upper_twins,
+        ),
+        (RenamedKind.CONSTRAINT, 'foreign keys', old.foreign_keys, new.foreign_keys),
+    ]
+    for kind, what, old_objects, new_objects in groups:
+        if [_shape(o) for o in old_objects] != [_shape(o) for o in new_objects]:
+            raise LayoutModelError(f'{old.name} and {new.name} have different {what}')
+        pairs += [(kind, o.name, n.name) for o, n in zip(old_objects, new_objects, strict=True)]
+    if [_shape(c) for c in old.columns] != [_shape(c) for c in new.columns]:
+        raise LayoutModelError(f'{old.name} and {new.name} have different columns')
+    for old_column, new_column in zip(old.columns, new.columns, strict=True):
+        if old_column.identity_sequence is not None and new_column.identity_sequence is not None:
+            pairs.append(
+                (RenamedKind.SEQUENCE, old_column.identity_sequence, new_column.identity_sequence)
+            )
+    pairs += [
+        (RenamedKind.TYPE, o.type, n.type)
+        for o, n in zip(old.columns, new.columns, strict=True)
+        if len(o.enum_values) > 0
+    ]
+    return [RenamedObject(kind, o, n) for kind, o, n in pairs if o != n]
+
+
+#: An object of a table's layout that is named from the table.
+_Named = IndexLayout | ForeignKeyLayout
+
+
+def _shape(item: IndexLayout | ForeignKeyLayout | ColumnLayout) -> object:
+    """Return what an index, a foreign key or a column is, its name and its table's left out."""
+    if isinstance(item, IndexLayout):
+        return (item.unique, item.parts, item.twin_of is not None)
+    if isinstance(item, ForeignKeyLayout):
+        return (item.columns, item.referenced_columns, item.on_update, item.on_delete)
+    return (item.name, item.enum_values, item.identity_sequence is not None)
 
 
 def view_layout(view: View) -> ViewLayout:

@@ -18,8 +18,8 @@ here (`PostgresWeb`):
   measured side whose application connects anywhere else under that configuration (to
   another server too, told by its identity), or cannot connect at all, is refused before
   anything is saved or timed (`PostgresWeb.require_served`).
-- **The search tables.** The import refuses PostgreSQL, so the side's own reset option
-  cannot empty them. One ``TRUNCATE`` empties ``user_searches`` and ``search_results``
+- **The search tables.** The import does not import into PostgreSQL, so the side's own
+  reset option cannot empty them. One ``TRUNCATE`` empties ``user_searches`` and ``search_results``
   and leaves each identity where it was, so a new search's id is above every id the
   tables held, as the side's own reset leaves it; the cache that reset flushes is
   restarted by every reset of a web run anyway (`PostgresWeb.reset_search_tables`).
@@ -118,7 +118,7 @@ NOT_APPLICABLE = {
     'top_statements': 'the statement shapes with the most latency, from the same digests',
     'promotion_carts': (
         "a promotion's window times the side's opus_import --carry-over-sessions-from, "
-        'and the import refuses PostgreSQL'
+        'and the import does not import into PostgreSQL'
     ),
     'app_cold_only': (
         'the app-cold pass alone exists to serve a schema beside an incremental update, '
@@ -131,7 +131,7 @@ NOT_APPLICABLE = {
 REPLACED_STEPS = {
     'reset_search_tables': (
         "TRUNCATE of user_searches and search_results by the harness, since the side's "
-        'opus_import refuses PostgreSQL'
+        'opus_import does not import into PostgreSQL'
     ),
     'database_restart': (
         "pg_server's cold restart: the server stopped, its data directory evicted from "

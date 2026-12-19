@@ -15,16 +15,20 @@ next, as the brand-independent layers are:
 - `opus_import.importdb.postgresql.catalog`: the table names and a table's columns, read
   from the server's catalog.
 - `opus_import.importdb.postgresql.locks`: named locks as session advisory locks.
+- `opus_import.importdb.postgresql.ddl`: creating, dropping, renaming and analyzing a
+  table, and the ``obs_general`` view, as the PostgreSQL layout gives them.
+- `opus_import.importdb.postgresql.keys`: reading and building a table's keys and foreign
+  keys, and setting an identity's next id.
 """
 
 from __future__ import annotations
 
-from opus_import.importdb.postgresql.locks import PostgreSQLLocks
+from opus_import.importdb.postgresql.keys import PostgreSQLKeys
 
 __all__ = ['ImportDBPostgreSQL']
 
 
-class ImportDBPostgreSQL(PostgreSQLLocks):
+class ImportDBPostgreSQL(PostgreSQLKeys):
     """The import pipeline's database interface, rendered as PostgreSQL.
 
     Its constructor is `opus_import.importdb.postgresql.connection.PostgreSQLConnection`'s,

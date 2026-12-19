@@ -366,7 +366,7 @@ class WebBench:
 
         On PostgreSQL the copy's row is restamped the same way
         (`benchmarks.web_postgresql.PostgresWeb.restamp_version`); a copy without one is
-        refused, since only the import, which refuses PostgreSQL, writes one.
+        refused, since only the import, which does not import into PostgreSQL, writes one.
 
         Returns:
             The side's version, or None for a side whose code has none.

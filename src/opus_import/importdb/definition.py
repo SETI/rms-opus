@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from importlib.resources import files
 from typing import TYPE_CHECKING
 
 from opus_import.table_keys import TableKey, declared_keys
@@ -25,6 +26,10 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from opus_import.importdb.super import SchemaColumn
+
+#: Where the JSON schemas that define every OPUS table ship inside the package, located
+#: through importlib.resources so that they are found in an installed wheel too.
+TABLE_SCHEMA_DIR = files('opus_import') / 'table_schemas'
 
 #: The ``field_type`` whose values a column lists in ``field_enum_options``.
 ENUM_FIELD_TYPE = 'enum'

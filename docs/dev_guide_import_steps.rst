@@ -757,10 +757,12 @@ The three auxiliary tables and the dictionary are rebuilt on a schema the web
 application may be serving -- the code-only deploy rebuilds all of them on the live
 database -- so none of them is ever dropped and refilled in place. Each step builds its
 table as ``<table>__new``, fills it while the live table goes on answering, and swaps it
-in with one ``RENAME TABLE`` that moves the live table aside to ``<table>__old`` and the
-new one into its place. MySQL applies the whole statement atomically, so a reader finds
-each table as it was or as it now is, never missing and never partly filled. The
-``__old`` table is dropped afterwards.
+in with one rename that moves the live table aside to ``<table>__old`` and the new one
+into its place: one ``RENAME TABLE`` on MySQL, which applies the whole statement
+atomically, and on PostgreSQL one transaction renaming each table and the objects named
+from it (:ref:`dev_guide_import_db_postgresql`). A reader finds each table as it was or as
+it now is, never missing and never partly filled. The ``__old`` table is dropped
+afterwards.
 
 :func:`~opus_import.table_swap.rebuild_tables_by_swap` is the one entry point. It takes a
 set of tables, parents first, and a fill function, and:

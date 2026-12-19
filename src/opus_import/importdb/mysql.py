@@ -54,7 +54,7 @@ from opus_import.table_keys import KeyKind, OnDelete, TableKey, declared_keys
 from opus_support import ASCII_COLLATION
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     import pdslogger
 
@@ -763,14 +763,20 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
             return self._drop_obs_general_statement()
         return f'DROP TABLE {self.quote_identifier(table_name)}'
 
-    def _rename_tables_statement(self, renames: Sequence[tuple[str, str]]) -> str:
+    def _rename_tables_statement(
+        self,
+        renames: Sequence[tuple[str, str]],
+        schemas: Mapping[str, Sequence[SchemaColumn]],
+    ) -> str:
         """Return one ``RENAME TABLE``, which MySQL applies atomically.
 
         A foreign key follows the table it references through a rename, and a key name the
-        server generated from the old table name is renamed with it.
+        server generated from the old table name is renamed with it, so the schemas are
+        not read.
 
         Parameters:
             renames: ``(from, to)`` table names, in the order they apply.
+            schemas: Each renamed table's schema; unused.
 
         Returns:
             The statement.
