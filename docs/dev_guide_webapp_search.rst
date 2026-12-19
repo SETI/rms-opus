@@ -328,7 +328,10 @@ Four builders produce the clauses:
     by :func:`~opus_app.apps.tools.sql_text.text_like`,
     :func:`~opus_app.apps.tools.sql_text.text_equals` and
     :func:`~opus_app.apps.tools.sql_text.regex_match` (``RLIKE`` on MySQL, ``~*`` on
-    PostgreSQL); a column :func:`~opus_app.apps.tools.db_utils.is_text_search_column`
+    PostgreSQL), but for a ``regex`` that turns case folding off with a leading ``(?-i)``,
+    which tells case apart on both brands: MySQL's engine reads the flag itself, and on
+    PostgreSQL the translator (:func:`~opus_app.apps.tools.icu_regex.to_postgresql`)
+    writes it ``(?c)``; a column :func:`~opus_app.apps.tools.db_utils.is_text_search_column`
     does not name is compared through its text form
     (:func:`~opus_app.apps.tools.sql_text.text_form`). The value is first folded for the
     column: to ASCII for an ASCII column

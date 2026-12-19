@@ -210,8 +210,9 @@ so the next request starts over. That is why ``search_build_timeout`` has to be 
 than the web server's worker timeout (:ref:`user_guide_installation_configuring`).
 
 Django's MySQL connections use ``READ COMMITTED``, so the ``INSERT ... SELECT`` does not
-lock the ``obs_`` rows it reads; PostgreSQL's reads take no row locks at any isolation
-level.
+lock the ``obs_`` rows it reads; on PostgreSQL the ``SELECT`` of an ``INSERT ... SELECT``
+is an ordinary read, which takes no row locks at any isolation level. Only a locking
+read does, such as step 1's ``SELECT ... FOR UPDATE`` of the search's row.
 
 **A number from the cache may be out of date.** ``opus_manage prune`` may have removed
 the search, or an import may have emptied both tables, after the cache stored the number.
@@ -323,11 +324,15 @@ and answers worth keeping: mult counts, range endpoints, product-type lists, the
 a search triggers and autocomplete choices. Every key is
 ``CACHE_SERVER_PREFIX + CACHE_KEY_PREFIX + ...``, where the first comes from the
 configuration and the second is ``'opus:'`` plus the data's name -- on MySQL the
-schema, and on PostgreSQL the database, percent-encoded, a colon and the schema, since
-two databases of one server may each hold a schema of the same name -- so several OPUS
+schema, and on PostgreSQL the SHA-256 digest, in hexadecimal, of the JSON list of the
+database and the schema, since two databases of one server may each hold a schema of the
+same name and a name may hold characters memcached refuses in a key -- so several OPUS
 installations can share one memcached. Almost every answer is keyed by a search's
-number, and numbers are never reused, so an answer can never be read for the wrong
-search. Emptying the cache costs speed and nothing else.
+number, and a database never reuses a number, so an answer can never be read for the
+wrong search while that database serves. Data replaced under the same names is another
+matter, which is why the cache is emptied after anything that changes the database
+(:ref:`user_guide_deployment_after_import`). Emptying the cache costs speed and nothing
+else.
 
 :mod:`opus_app.settings` decides at startup, in each worker, whether to use memcached:
 it checks that ``pymemcache`` can be imported, and then that the memcached the

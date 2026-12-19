@@ -19,10 +19,10 @@ import unicodedata
 
 from opus_support import UNSTORED_ASCII_CHARACTER
 
-#: The ASCII control characters MySQL's ``utf8mb4_0900_ai_ci`` ignores in ``=``; tab, line
-#: feed, vertical tab, form feed and carriage return it weighs.
+#: The ASCII control characters MySQL's ``utf8mb4_0900_ai_ci`` ignores in ``=``, NUL among
+#: them; tab, line feed, vertical tab, form feed and carriage return it weighs.
 _IGNORED_CONTROLS = frozenset(
-    [*(chr(c) for c in range(0x01, 0x09)), *(chr(c) for c in range(0x0E, 0x20)), '\x7f']
+    [*(chr(c) for c in range(0x00, 0x09)), *(chr(c) for c in range(0x0E, 0x20)), '\x7f']
 )
 
 #: The Latin letters outside ASCII that ``utf8mb4_0900_ai_ci`` weighs as ASCII letters and
@@ -55,6 +55,9 @@ _UNMATCHED_CHARACTER = '\ufffd'
 
 #: The table that puts ASCII letters, and nothing else, in upper case.
 _ASCII_UPPER = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
+
+#: The table that puts ASCII letters, and nothing else, in lower case.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 def ascii_comparable(text: str, *, compatibility: bool) -> str:

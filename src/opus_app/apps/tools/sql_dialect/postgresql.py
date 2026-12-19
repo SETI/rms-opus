@@ -40,6 +40,7 @@ from opus_app.apps.tools.sql_dialect.base import (
     _postgresql_sqlstate,
 )
 from opus_app.apps.tools.sql_dialect.folding import (
+    _ASCII_LOWER,
     _ASCII_UPPER,
     _IGNORED_CONTROLS,
     _UNMATCHED_CHARACTER,
@@ -55,11 +56,17 @@ log = logging.getLogger(__name__)
 #: ``deadlock_timeout`` of one second.
 _STATISTICS_LOCK_TIMEOUT_MS = 200
 
+#: The largest number of milliseconds ``statement_timeout`` and ``lock_timeout`` take: an
+#: integer setting holds a 32-bit signed integer.
+_MAX_TIMEOUT_MS = 2_147_483_647
+
 #: How many steps through a column's ``upper()`` index `PostgreSQLDialect.distinct_values`
-#: takes before it reads the rows a match that is not a prefix leaves instead. Each step
-#: is one index probe, so a column with fewer distinct values than this is listed in that
-#: many probes however many rows hold them; a column with more pays for these steps
-#: before its rows are read.
+#: takes, for a match that is not a prefix, before it reads the rows the match leaves
+#: instead. Each step is one index probe, and the stepping stops once it has found as many
+#: values meeting the match as were asked for, so a column with fewer distinct values than
+#: this is listed in at most that many probes however many rows hold them; a column with
+#: more pays for these steps before its rows are read, unless the match was met often
+#: enough first.
 _DISTINCT_VALUES_STEP_CAP = 4_000
 
 #: Whether an index of a table leads with ``upper(<column>)`` in the order a stepping
@@ -139,6 +146,17 @@ def _term(fragment: Fragment | None) -> Fragment | None:
     return f'({fragment[0]})', fragment[1]
 
 
+def _bindable(text: str) -> str:
+    """Return a caller's text with each NUL as `_UNMATCHED_CHARACTER`.
+
+    PostgreSQL's text holds no NUL, and the driver refuses to bind one. MySQL compares a
+    NUL in a ``LIKE`` pattern, and in ``=`` with an ASCII column, as a character no stored
+    value holds; the replacement character is in no stored value either, so the text
+    matches what MySQL's does.
+    """
+    return text.replace('\x00', _UNMATCHED_CHARACTER)
+
+
 class _PostgreSQLLockWaitLimit(LockWaitLimit):
     """A ``lock_timeout`` set for one transaction, which needs nothing restored after it."""
 
@@ -192,10 +210,13 @@ class PostgreSQLDialect(SQLDialect):
         the transaction, which is rolled back as the error leaves the context.
 
         Raises:
-            ValueError: If the limit is not an `int` of at least 1: ``SET`` takes no
+            ValueError: If the limit is not an `int` of at least 1, or is more than
+                ``statement_timeout`` takes (`_MAX_TIMEOUT_MS`): ``SET`` takes no
                 parameter, so it is rendered literally, and 0 would be no limit.
         """
-        checked = _checked_int(milliseconds, 'The time limit in milliseconds', minimum=1)
+        checked = _checked_int(
+            milliseconds, 'The time limit in milliseconds', minimum=1, maximum=_MAX_TIMEOUT_MS
+        )
         with _transaction_setting(cursor, 'statement_timeout', checked):
             yield
 
@@ -229,10 +250,16 @@ class PostgreSQLDialect(SQLDialect):
         connection's own limit needs no restoring.
 
         Raises:
-            ValueError: If the limit is not an `int` of at least 1: ``SET`` takes no
+            ValueError: If the limit is not an `int` of at least 1, or its milliseconds are
+                more than ``lock_timeout`` takes (`_MAX_TIMEOUT_MS`): ``SET`` takes no
                 parameter, so it is rendered literally, and 0 would be no limit.
         """
-        checked = _checked_int(seconds, 'The lock wait limit in seconds', minimum=1)
+        checked = _checked_int(
+            seconds,
+            'The lock wait limit in seconds',
+            minimum=1,
+            maximum=_MAX_TIMEOUT_MS // 1000,
+        )
         return _PostgreSQLLockWaitLimit(cursor, checked * 1000)
 
     def is_lock_timeout_error(self, exc: BaseException) -> bool:
@@ -391,10 +418,11 @@ class PostgreSQLDialect(SQLDialect):
         The stored values hold no trailing space, so dropping the text's reproduces
         MySQL's ASCII collation, which pads with spaces; ``upper()`` on both sides, under
         ``COLLATE "C"`` (`_PARAMETER_COLLATION`), ignores the case of ASCII letters, which
-        is all the text holds. The ``upper(<column>)`` index serves the condition.
+        is all the text holds. The ``upper(<column>)`` index serves the condition. A NUL
+        in the text is bound as the replacement character (`_bindable`).
         """
-        if text is not None and pad_space:
-            text = text.rstrip(' ')
+        if text is not None:
+            text = _bindable(text.rstrip(' ') if pad_space else text)
         return f'upper({column_sql}) = upper(%s {_PARAMETER_COLLATION})', [text]
 
     def text_in(self, column_sql: str, texts: Sequence[str]) -> Fragment:
@@ -403,10 +431,11 @@ class PostgreSQLDialect(SQLDialect):
         The texts are put in upper case here, ASCII letters alone, as ``upper()`` under
         ``COLLATE "C"`` does, since an array parameter takes no ``upper()``; the
         comparison takes the column's collation, so the database's default plays no part.
+        A NUL in a text is bound as the replacement character (`_bindable`).
         """
         return (
             f'upper({column_sql}) = ANY(%s)',
-            [[text.rstrip(' ').translate(_ASCII_UPPER) for text in texts]],
+            [[_bindable(text.rstrip(' ').translate(_ASCII_UPPER)) for text in texts]],
         )
 
     def text_like(self, column_sql: str, pattern: str, *, negated: bool) -> Fragment:
@@ -414,10 +443,13 @@ class PostgreSQLDialect(SQLDialect):
 
         ``upper()`` under ``COLLATE "C"`` (`_PARAMETER_COLLATION`) changes ASCII letters
         alone, so the pattern's escapes keep their meaning; the ``upper(<column>)`` index
-        serves a pattern that begins with a literal prefix.
+        serves a pattern that begins with a literal prefix. A NUL in the pattern is bound as
+        the replacement character (`_bindable`).
         """
         operator = 'NOT LIKE' if negated else 'LIKE'
-        return f'upper({column_sql}) {operator} upper(%s {_PARAMETER_COLLATION})', [pattern]
+        return f'upper({column_sql}) {operator} upper(%s {_PARAMETER_COLLATION})', [
+            _bindable(pattern)
+        ]
 
     def regex_match(self, column_sql: str, pattern: str) -> Fragment:
         """Return ``<column> ~* %s``, PostgreSQL's case-insensitive match, and the pattern.
@@ -466,6 +498,18 @@ class PostgreSQLDialect(SQLDialect):
         """
         return f'{left_sql} = {right_sql} COLLATE "C"'
 
+    def session_key(self, session_id: str) -> str:
+        """Return the session id without trailing spaces, its letters in lower case.
+
+        The cart's comparisons find two session ids equal when they differ only in the case
+        of their letters and in trailing spaces (`text_equal`, `orm_text_equal`), while its
+        unique key, and the byte comparison with Django's session table, compare the bytes:
+        one spelling for every such id makes the three agree. A NUL, which the table cannot
+        hold, is the replacement character, as the comparisons bind it (`_bindable`).
+        Django's own session keys, lower-case letters and digits, are left as they are.
+        """
+        return _bindable(session_id.rstrip(' ').translate(_ASCII_LOWER))
+
     def text_sort_keys(self, column_sql: str) -> list[str]:
         """Return ``upper(<column>)`` and the column, which breaks the ties of case.
 
@@ -477,19 +521,23 @@ class PostgreSQLDialect(SQLDialect):
     def orm_text_equal(self, field: str, text: str | None) -> Q | Lookup[Any]:
         """Return ``UPPER(<column>) = UPPER(%s COLLATE "C")`` as `text_equal` renders it.
 
-        The text loses its trailing spaces, as there; None is ``<column> IS NULL``.
+        The text loses its trailing spaces and binds a NUL as the replacement character, as
+        there; None is ``<column> IS NULL``.
         """
         if text is None:
             return Q(**{field: None})
-        return Exact(Upper(F(field)), Upper(Collate(Value(text.rstrip(' ')), 'C')))
+        return Exact(Upper(F(field)), Upper(Collate(Value(_bindable(text.rstrip(' '))), 'C')))
 
     def orm_text_in(self, field: str, texts: Sequence[str]) -> Q | Lookup[Any]:
         """Return the filter ``UPPER(<column>) IN (%s,...)``, the texts in upper case.
 
-        The texts lose their trailing spaces and their ASCII letters are put in upper case
-        here, as `text_in` does.
+        The texts lose their trailing spaces, their ASCII letters are put in upper case and
+        a NUL is bound as the replacement character here, as `text_in` does.
         """
-        return In(Upper(F(field)), [text.rstrip(' ').translate(_ASCII_UPPER) for text in texts])
+        return In(
+            Upper(F(field)),
+            [_bindable(text.rstrip(' ').translate(_ASCII_UPPER)) for text in texts],
+        )
 
     def orm_text_order(self, field: str) -> list[str | OrderBy]:
         """Return ``UPPER(<column>)`` and the column, each ascending with NULL first."""
@@ -542,50 +590,78 @@ class PostgreSQLDialect(SQLDialect):
         where ``upper_indexed`` says an index gives that order
         (`column_leads_upper_index`); without one, each step would read the table.
 
-        A text column over one table, with a match that is not a prefix: the recursion
-        below under the conditions alone, each row also carrying ``"step"``, its place in
-        the stepping counted from 1, and stopping after `_DISTINCT_VALUES_STEP_CAP` steps;
-        then two branches joined by ``UNION ALL``. When the stepping ran out of values
-        within the cap, the values it found that meet the match, in stepping order:
-        ``(SELECT <alias>.<column> FROM (SELECT "value" AS <column>,"step" FROM
-        "distinct_values" WHERE "value" IS NOT NULL) AS <alias> WHERE (<match>) AND NOT
-        <cut off> ORDER BY <alias>."step" LIMIT <limit>)``. When the cap cut it off, the
-        ``SELECT DISTINCT ON`` above, its WHERE clause ``(<conditions>) AND (<match>) AND
-        <cut off>``. ``<cut off>`` is ``EXISTS (SELECT FROM "distinct_values" WHERE
-        "distinct_values"."step" = <cap> AND "distinct_values"."value" IS NOT NULL)``: the
-        last step the cap allows found a value. It names no column of the branch's own
-        source, so PostgreSQL evaluates it once, before the branch, and runs only the
-        branch whose condition holds. The stepping costs one index probe for each value
-        it steps through, whether or not the value meets the match, so a column with fewer
-        values than the cap is listed in that many probes however many rows hold them,
-        and one with more pays for the cap's probes before its rows are read. A match
-        never meets NULL, and the stepping passes over it. The stepped values keep the
-        spelling of the row the index gives first, as with a prefix, which for values
-        ``upper()`` finds equal may differ from the one ``SELECT DISTINCT ON`` keeps. The
-        match is tested on that one spelling, which is why a match that may tell
-        spellings apart reads the rows instead.
+        A text column over one table, with a match that is not a prefix: a recursion that
+        steps through the index under the conditions alone, as the one below does, each
+        row also carrying ``"step"``, its place in the stepping counted from 1, and
+        ``"found"``, how many of the values stepped through so far meet the match. It
+        stops after `_DISTINCT_VALUES_STEP_CAP` steps, or once ``"found"`` reaches
+        ``<limit>``:
+
+        ``WITH RECURSIVE "distinct_values"("value","step","found") AS ((SELECT
+        <column>,1,CASE WHEN (<match>) THEN 1 ELSE 0 END FROM <source> WHERE
+        upper(<column>) IS NOT NULL AND (<conditions>) ORDER BY upper(<column>) LIMIT 1)
+        UNION ALL SELECT <alias>.<column>,"distinct_values"."step" +
+        1,"distinct_values"."found" + CASE WHEN (<match>) THEN 1 ELSE 0 END FROM
+        "distinct_values" CROSS JOIN LATERAL (SELECT <column> AS <column> FROM <source>
+        WHERE upper(<column>) > upper("distinct_values"."value") AND (<conditions>) ORDER
+        BY upper(<column>) LIMIT 1) AS <alias> WHERE "distinct_values"."value" IS NOT NULL
+        AND "distinct_values"."step" < <cap> AND "distinct_values"."found" < <limit>)``.
+
+        Each step's row is the lateral subquery's, under the source's own alias, so
+        ``(<match>)`` is the caller's clause as it is, and the subquery's ``LIMIT`` keeps
+        PostgreSQL from merging it into the step, which would probe the index once for
+        each time the step names the value. A step that finds no row adds none, and the
+        stepping ends there.
+
+        Two branches joined by ``UNION ALL`` follow. When the stepping ran out of values
+        or found ``<limit>`` within the cap, the values it found that meet the match, in
+        stepping order: ``(SELECT <alias>.<column> FROM (SELECT "value" AS
+        <column>,"step" FROM "distinct_values" WHERE "value" IS NOT NULL) AS <alias> WHERE
+        (<match>) AND NOT <cut off> ORDER BY <alias>."step" LIMIT <limit>)``. When the cap
+        cut it off, the ``SELECT DISTINCT ON`` above, its WHERE clause ``(<conditions>)
+        AND (<match>) AND <cut off>``. ``<cut off>`` is ``EXISTS (SELECT FROM
+        "distinct_values" WHERE "distinct_values"."step" = <cap> AND
+        "distinct_values"."value" IS NOT NULL AND "distinct_values"."found" < <limit>)``:
+        the last step the cap allows found a value, and fewer than ``<limit>`` values met
+        the match. It names no column of the branch's own source, so PostgreSQL evaluates
+        it once, before the branch, and runs only the branch whose condition holds. The
+        stepping costs one index probe for each value it steps through, whether or not the
+        value meets the match, up to the step that finds the ``<limit>``-th value meeting
+        it: a match met early in index order stops after few probes, and one met rarely or
+        not at all steps through every value up to the cap. A column with fewer values
+        than the cap is listed in at most that many probes however many rows hold them,
+        and one with more pays for the cap's probes before its rows are read, unless the
+        match was met often enough first. A match never meets NULL, and the stepping
+        passes over it. The stepped values keep the spelling of the row the index gives
+        first, as with a prefix, which for values ``upper()`` finds equal may differ from
+        the one ``SELECT DISTINCT ON`` keeps. The match is tested on that one spelling,
+        which is why a match that may tell spellings apart reads the rows instead.
 
         A text column over one table, with no match or a prefix: a recursive statement
         that steps through the ``upper(<column>)`` index from one distinct value to the
         next, reading one row of each, so the statement costs one index probe for each
         value it returns however many rows hold them:
 
-        ``WITH RECURSIVE "distinct_values"("value") AS ((SELECT <column> FROM <source>
-        WHERE upper(<column>) IS NOT NULL AND (<conditions>) AND (<prefix>) ORDER BY
-        upper(<column>) LIMIT 1) UNION ALL SELECT (SELECT <column> FROM <source> WHERE
+        ``WITH RECURSIVE "distinct_values"("value","step") AS ((SELECT <column>,1 FROM
+        <source> WHERE upper(<column>) IS NOT NULL AND (<conditions>) AND (<prefix>) ORDER
+        BY upper(<column>) LIMIT 1) UNION ALL SELECT (SELECT <column> FROM <source> WHERE
         upper(<column>) > upper("distinct_values"."value") AND (<conditions>) AND
-        (<prefix>) ORDER BY
-        upper(<column>) LIMIT 1) FROM "distinct_values" WHERE "distinct_values"."value" IS
-        NOT NULL) SELECT <alias>.<column> FROM (SELECT "value" AS <column> FROM
-        "distinct_values" WHERE "value" IS NOT NULL) AS <alias> LIMIT <limit>``.
+        (<prefix>) ORDER BY upper(<column>) LIMIT 1),"distinct_values"."step" + 1 FROM
+        "distinct_values" WHERE "distinct_values"."value" IS NOT NULL AND
+        "distinct_values"."step" < <limit>) SELECT <alias>.<column> FROM (SELECT "value" AS
+        <column>,"step" FROM "distinct_values" WHERE "value" IS NOT NULL) AS <alias> ORDER
+        BY <alias>."step" LIMIT <limit>``.
 
-        The values come out of the recursion in index order, and the outer statement
-        reads them in that order, so they need no sort; a prefix is a range of the index,
+        Each value carries ``"step"``, its place in index order counted from 1, and the
+        outer statement orders by it; the recursion stops after ``<limit>`` steps, so that
+        order costs no more than the values returned. A prefix is a range of the index,
         where the recursion starts and ends. The first step's ``upper(<column>) IS NOT
         NULL`` holds for exactly the rows ``<column> IS NOT NULL`` does, and is a bound of
         the index, so the step seeks past the index's NULL entries rather than reading
-        them. With no match, the statement first gives
-        NULL when the column is nullable and a row holds it, where MySQL sorts it.
+        them. With no match, when the column is nullable and a row holds NULL, the statement
+        first gives NULL, where MySQL sorts it: ``(SELECT NULL AS <column>,0 AS "step" WHERE
+        EXISTS (SELECT 1 FROM <source> WHERE <column> IS NULL AND (<conditions>))) UNION
+        ALL (...)`` in place of the values' subquery.
 
         The time limit is `time_limit`'s, around the statement.
         """
@@ -619,17 +695,20 @@ class PostgreSQLDialect(SQLDialect):
         inner = [fragment for fragment in (conditions, match) if fragment is not None]
         quoted = self.quote_identifier(name)
         values = '"distinct_values"'
-        recursion, params = self._stepping(column_sql, source, inner, nulls, cap=None)
-        found = f'SELECT "value" AS {quoted} FROM {values} WHERE "value" IS NOT NULL'  # nosec B608
+        recursion, params = self._stepping(column, source, inner, nulls, cap=limit)
+        found = f'SELECT "value" AS {quoted},"step" FROM {values} WHERE "value" IS NOT NULL'  # nosec B608
         if match is None and nullable:
             null_conditions = f' AND {conditions[0]}' if conditions else ''
             found = (
-                f'(SELECT NULL AS {quoted} WHERE EXISTS (SELECT 1 FROM {source_sql}'  # nosec B608
+                f'(SELECT NULL AS {quoted},0 AS "step" WHERE EXISTS (SELECT 1 FROM {source_sql}'  # nosec B608
                 f' WHERE {column_sql} IS NULL{null_conditions})) UNION ALL ({found})'
             )
             params += [*source_params, *(conditions[1] if conditions else [])]
         quoted_alias = self.quote_identifier(alias)
-        sql = f'{recursion} SELECT {column_sql} FROM ({found}) AS {quoted_alias}'  # nosec B608
+        sql = (
+            f'{recursion} SELECT {column_sql} FROM ({found}) AS {quoted_alias}'  # nosec B608
+            f' ORDER BY {quoted_alias}."step"'
+        )
         return f'{sql} LIMIT {limit}', params
 
     def _distinct_rows(
@@ -666,47 +745,76 @@ class PostgreSQLDialect(SQLDialect):
 
     def _stepping(
         self,
-        column_sql: str,
+        column: tuple[str, str],
         source: Fragment,
         inner: list[Fragment],
         nulls: str,
         *,
-        cap: int | None,
+        cap: int,
+        counting: tuple[Fragment, int] | None = None,
     ) -> Fragment:
         """Return the ``WITH RECURSIVE "distinct_values"`` clause that steps through the index.
 
         Each step reads the first row past the last value in the ``upper(<column>)``
-        index among the rows that meet every fragment of ``inner``. With a cap, each row
-        also carries ``"step"``, its place in the stepping counted from 1, and the
-        stepping stops once it has taken ``cap`` steps. `distinct_values` describes the
-        statement.
+        index among the rows that meet every fragment of ``inner``. Each row carries
+        ``"step"``, its place in the stepping counted from 1, and the stepping stops once
+        it has taken ``cap`` steps. With ``counting``, a match and a number, each row also
+        carries ``"found"``, how many of the values stepped through so far meet the match,
+        and the stepping stops as well once that many have. `distinct_values` describes
+        the statement.
         """
+        alias, name = column
+        quoted_alias = self.quote_identifier(alias)
+        quoted = self.quote_identifier(name)
+        column_sql = f'{quoted_alias}.{quoted}'
         source_sql, source_params = source
         inner_sql = ''.join(f' AND {fragment[0]}' for fragment in inner)
         inner_params = [p for fragment in inner for p in fragment[1]]
         values = '"distinct_values"'
-        columns, first_step, next_step, more = '"value"', '', '', ''
-        if cap is not None:
-            columns = '"value","step"'
-            first_step, next_step = ',1', f',{values}."step" + 1'
-            more = f' AND {values}."step" < {cap}'
-        # Every interpolation is a quoted identifier, a clause rendered from them or the
-        # cap, an int of the dialect's, and the clauses' values are %s placeholders.
-        first = (
-            f'(SELECT {column_sql}{first_step} FROM {source_sql}'  # nosec B608
-            f' WHERE upper({column_sql}) IS NOT NULL{inner_sql}'
+        more = f' AND {values}."step" < {cap}'
+        # Every interpolation is a quoted identifier, a clause rendered from them, or the cap
+        # or the number wanted, ints of the dialect's, and the clauses' values are %s
+        # placeholders. ``past`` reads the first row past the last value in index order.
+        past = (
+            f' FROM {source_sql}'  # nosec B608
+            f' WHERE upper({column_sql}) > upper({values}."value"){inner_sql}'
+            f' ORDER BY upper({column_sql}){nulls} LIMIT 1'
+        )
+        first_where = (
+            f' FROM {source_sql} WHERE upper({column_sql}) IS NOT NULL{inner_sql}'  # nosec B608
             f' ORDER BY upper({column_sql}){nulls} LIMIT 1)'
         )
-        following = (
-            f'SELECT (SELECT {column_sql} FROM {source_sql}'  # nosec B608
-            f' WHERE upper({column_sql}) > upper({values}."value"){inner_sql}'
-            f' ORDER BY upper({column_sql}){nulls} LIMIT 1){next_step}'
-            f' FROM {values} WHERE {values}."value" IS NOT NULL{more}'
-        )
-        return (
-            f'WITH RECURSIVE {values}({columns}) AS ({first} UNION ALL {following})',
-            [*source_params, *inner_params, *source_params, *inner_params],
-        )
+        if counting is None:
+            columns = '"value","step"'
+            first = f'(SELECT {column_sql},1{first_where}'
+            following = (
+                f'SELECT (SELECT {column_sql}{past}),{values}."step" + 1'  # nosec B608
+                f' FROM {values} WHERE {values}."value" IS NOT NULL{more}'
+            )
+            params = [*source_params, *inner_params, *source_params, *inner_params]
+        else:
+            (match_sql, match_params), wanted = counting
+            columns = '"value","step","found"'
+            met = f'CASE WHEN {match_sql} THEN 1 ELSE 0 END'
+            first = f'(SELECT {column_sql},1,{met}{first_where}'
+            # The step's row is a lateral subquery under the source's alias, which its LIMIT
+            # keeps from being merged into the step, so the index is probed once however many
+            # times the step names the value.
+            following = (
+                f'SELECT {column_sql},{values}."step" + 1,{values}."found" + {met}'  # nosec B608
+                f' FROM {values} CROSS JOIN LATERAL (SELECT {column_sql} AS {quoted}{past})'
+                f' AS {quoted_alias}'
+                f' WHERE {values}."value" IS NOT NULL{more} AND {values}."found" < {wanted}'
+            )
+            params = [
+                *match_params,
+                *source_params,
+                *inner_params,
+                *match_params,
+                *source_params,
+                *inner_params,
+            ]
+        return f'WITH RECURSIVE {values}({columns}) AS ({first} UNION ALL {following})', params
 
     def _distinct_values_stepped_or_read(
         self,
@@ -720,7 +828,8 @@ class PostgreSQLDialect(SQLDialect):
         """Return the statement for a text column over one table with a match that is no prefix.
 
         `distinct_values` describes it: the stepping, capped at `_DISTINCT_VALUES_STEP_CAP`
-        steps, then one of two branches, each gated by whether the stepping was cut off.
+        steps and stopping once ``limit`` of its values meet the match, then one of two
+        branches, each gated by whether the cap cut the stepping off.
         """
         alias, name = column
         quoted_alias = self.quote_identifier(alias)
@@ -728,10 +837,13 @@ class PostgreSQLDialect(SQLDialect):
         cap = _DISTINCT_VALUES_STEP_CAP
         values = '"distinct_values"'
         inner = [conditions] if conditions is not None else []
-        recursion, params = self._stepping(column_sql, source, inner, nulls, cap=cap)
+        recursion, params = self._stepping(
+            column, source, inner, nulls, cap=cap, counting=(match, limit)
+        )
         cut_off = (
             f'EXISTS (SELECT FROM {values}'  # nosec B608
-            f' WHERE {values}."step" = {cap} AND {values}."value" IS NOT NULL)'
+            f' WHERE {values}."step" = {cap} AND {values}."value" IS NOT NULL'
+            f' AND {values}."found" < {limit})'
         )
         match_sql, match_params = match
         quoted = self.quote_identifier(name)

@@ -653,9 +653,10 @@ entirely.
      - yes
      - The namespace the OPUS tables live in -- the database name under MySQL, and under
        PostgreSQL the schema in ``database`` that the web application's connection puts
-       on its search path, which with the ``"PostgreSQL"`` brand must not be empty and
-       must be at most 63 bytes of UTF-8. It is also part of every cache key, which on
-       PostgreSQL carries ``database`` as well, each of the two percent-encoded.
+       on its search path, which with the ``"PostgreSQL"`` brand must not be empty, must
+       be at most 63 bytes of UTF-8 and must not be ``$user``, which PostgreSQL's search
+       path reads as the account's name. It is also part of every cache key, which on
+       PostgreSQL carries ``database`` as well, the two as one fixed-length digest.
        **This is the key that says which database an installation serves**, and it is
        what a code-only deploy reads out of the installation it is replacing.
    * - ``user``, ``password``
@@ -675,6 +676,27 @@ over from the installation it replaces; and it installs ``rms-opus`` without the
   such an installation, since the configuration they write names MySQL.
 - **The PostgreSQL driver**: install the distribution with its extra, as
   ``pip install "rms-opus[postgresql]"``.
+- **Retiring the old data's cached answers when its data is replaced.** An import does
+  this for a MySQL database, and a deploy restarts memcached and the workers; nothing
+  does it for a PostgreSQL copy. Its cache keys name the database and the schema, not the
+  rows loaded into them, so a copy replaced under the same names would answer from what
+  the old copy's searches cached. Do the two things
+  :ref:`user_guide_deployment_after_import` describes, in this order. Stop every worker
+  process before the copy is replaced, and keep them stopped until the cache is empty: a
+  request still running could otherwise store an answer from the old copy after the
+  cache was emptied. Empty the shared cache by restarting memcached, or with
+  ``python -m opus_app.clear_django_cache`` under the installation's ``OPUS_CONFIG``.
+  That command empties memcached only if memcached answers when the command starts; when
+  it does not, the command empties a cache of its own and still succeeds, so restarting
+  memcached is the way that does not depend on it. Then start the workers, and warm the
+  common searches (:ref:`user_guide_deployment_warm_search`) if the installation does
+  that after a deploy.
+- **Keeping its users' carts and sessions when its data is replaced.** A deploy carries
+  the sessions and carts of a MySQL database over to the one that replaces it
+  (:ref:`user_guide_deployment_carry_over`). Nothing does that for a PostgreSQL copy:
+  replacing it removes the carts and sessions the site stored in it, and they cannot be
+  had back from the new copy, which holds what its MySQL source held. An installation
+  whose users' carts have to outlast a replacement of its data keeps serving from MySQL.
 
 Two things about the server are the installation's to arrange as well:
 

@@ -7,6 +7,7 @@ text keeps the translation from drifting.
 """
 
 import random
+import re
 import sys
 import unicodedata
 
@@ -17,7 +18,7 @@ from opus_app.apps.tools.icu_regex import UnsupportedPatternError, to_postgresql
 
 #: ICU's ``.``, ``$`` and ``\v``, as the translation writes them.
 _DOT = r'[^\n\v\f\r\u0085\u2028\u2029]'
-_END = r'(?=(?:\r\n|[\n\v\f\r\u0085\u2028\u2029])?\Z)'
+_END = r'(?=(?:\r\n|(?<!\r)\n|[\v\f\r\u0085\u2028\u2029])?\Z)'
 _VERTICAL = r'[\n\v\f\r\u0085\u2028\u2029]'
 
 
@@ -70,6 +71,9 @@ _VERTICAL = r'[\n\v\f\r\u0085\u2028\u2029]'
         ('(?<!a)b', '(?<!a)b'),
         ('(?<=a{1,3}c?)b*', '(?<=a{1,3}c?)b*'),
         ('a(?#comment)b', 'ab'),
+        ('a(?#comment)+', 'a+'),
+        ('a(?#comment)?b', 'a?b'),
+        ('(?#comment)a*', 'a*'),
         # Quoting
         (r'\Qa.b\E*', r'a\.b*'),
         (r'\Qa.b', r'a\.b'),
@@ -163,6 +167,8 @@ def test__translated(pattern: str, expected: str) -> None:
         ('*a', 'A quantifier with nothing to repeat'),
         ('a|*', 'A quantifier with nothing to repeat'),
         ('(?=a)*', 'A quantifier with nothing to repeat'),
+        ('(?#comment)+a', 'A quantifier with nothing to repeat'),
+        ('a|(?#comment)*', 'A quantifier with nothing to repeat'),
         ('a{2', 'A brace that is not a bound'),
         ('a{x}', 'A brace that is not a bound'),
         ('a{1,2,3}', 'A brace that is not a bound'),
@@ -196,6 +202,32 @@ def test__refused(pattern: str, refusal: str) -> None:
     """A construct off the whitelist is refused, naming it."""
     with pytest.raises(UnsupportedPatternError, match=refusal):
         to_postgresql(pattern)
+
+
+@pytest.mark.parametrize(
+    ('text', 'pattern', 'matches'),
+    [
+        ('x\r\n', '\r$', False),
+        ('x\r\n', r'\r\Z', False),
+        ('x\r', '\r$', True),
+        ('x\r', r'x\Z', True),
+        ('x\n', 'x$', True),
+        ('x\r\n', 'x$', True),
+        ('x\r\n', r'x\Z', True),
+        ('x\r\n', 'x\r\n$', True),
+        ('x\n\n', 'x$', False),
+        ('x\r\r', 'x\r$', True),
+        ('x\u2028', 'x$', True),
+        ('x', 'x$', True),
+    ],
+)
+def test__the_end_takes_cr_lf_as_one_terminator(text: str, pattern: str, matches: bool) -> None:
+    """``$`` and ``\\Z`` match before a final terminator, and never between CR and LF.
+
+    The translation's lookarounds, set and ``\\Z`` read alike in Python's engine and
+    PostgreSQL's, which is what runs them here; each answer is ICU's, as MySQL gives it.
+    """
+    assert (re.search(to_postgresql(pattern), text) is not None) is matches
 
 
 #: More digits than `int` reads by default (`sys.get_int_max_str_digits`).

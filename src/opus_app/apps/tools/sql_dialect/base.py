@@ -95,19 +95,23 @@ def _literal_table_name(table_name: str) -> str:
     return table_name
 
 
-def _checked_int(value: object, what: str, *, minimum: int) -> int:
+def _checked_int(value: object, what: str, *, minimum: int, maximum: int | None = None) -> int:
     """Return a number to be rendered literally, checked to be an int in the server's range.
 
     Parameters:
         value: The number.
         what: What it is, for the message.
         minimum: The least value the server takes for it.
+        maximum: The greatest value the server takes for it, or None for no bound.
 
     Raises:
-        ValueError: If the value is not an `int`, is a `bool`, or is below the minimum.
+        ValueError: If the value is not an `int`, is a `bool`, is below the minimum, or is
+            above the maximum.
     """
     if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
         raise ValueError(f'{what} must be an int of at least {minimum}: {value!r}')
+    if maximum is not None and value > maximum:
+        raise ValueError(f'{what} must be at most {maximum}: {value!r}')
     return value
 
 
@@ -549,6 +553,23 @@ class SQLDialect(ABC):
 
         Returns:
             The condition.
+        """
+
+    @abstractmethod
+    def session_key(self, session_id: str) -> str:
+        """Return the spelling of a session id the cart stores and compares.
+
+        Any two session ids that the cart's comparisons find equal (`text_equal` with
+        ``pad_space``, `orm_text_equal`, `text_columns_identical` against Django's session
+        table) have one spelling, so a session's cart rows share one value in the cart's
+        unique key on ``(session_id, obs_general_id)``. A session key Django issues, lower-case
+        ASCII letters and digits, is its own spelling.
+
+        Parameters:
+            session_id: The session id, ASCII.
+
+        Returns:
+            The spelling to bind.
         """
 
     @abstractmethod

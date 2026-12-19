@@ -16,8 +16,17 @@ from django.db import DatabaseError, transaction
 from django.db.models import F, Q, Value
 from django.db.models.functions import Collate, Upper
 from django.db.models.lookups import Exact, In
+from django.test import RequestFactory
 
-from opus_app.apps.tools import apps, db_utils, icu_regex, sql_builder, sql_dialect, sql_text
+from opus_app.apps.tools import (
+    app_utils,
+    apps,
+    db_utils,
+    icu_regex,
+    sql_builder,
+    sql_dialect,
+    sql_text,
+)
 from opus_app.apps.tools.sql_dialect import postgresql as postgresql_dialect
 
 _POSTGRESQL = sql_dialect.for_vendor('postgresql')
@@ -176,6 +185,42 @@ def test__postgresql_patterns_match_upper_case() -> None:
 
 
 @pytest.mark.usefixtures('postgresql')
+def test__postgresql_binds_a_nul_as_the_replacement_character() -> None:
+    """PostgreSQL's text holds no NUL; the replacement character, in no stored value either,
+    is bound in its place by every comparison of a caller's text."""
+    nul = sql_builder.Expr('upper("obs_pds"."bundle_id") = upper(%s COLLATE "C")', ['a\ufffdb'])
+    assert sql_text.text_equals(_bundle(), 'a\x00b ') == nul
+    assert sql_text.text_equals(_bundle(), 'a\x00b', pad_space=False) == nul
+    assert sql_text.text_in(_bundle(), ('a\x00b ',)) == sql_builder.Expr(
+        'upper("obs_pds"."bundle_id") = ANY(%s)', [['A\ufffdB']]
+    )
+    assert sql_text.text_like(_bundle(), '%a\x00%', negated=True) == sql_builder.Expr(
+        'upper("obs_pds"."bundle_id") NOT LIKE upper(%s COLLATE "C")', ['%a\ufffd%']
+    )
+    equal = db_utils.text_equal_filter('opus_id', 'a\x00b ')
+    assert isinstance(equal, Exact)
+    assert equal.rhs == Upper(Collate(Value('a\ufffdb'), 'C'))
+    among = db_utils.text_in_filter('opus_id', ['a\x00b'])
+    assert isinstance(among, In)
+    assert among.rhs == ['A\ufffdB']
+
+
+def test__mysql_binds_a_nul_as_given() -> None:
+    """MySQL's statements bind a caller's NUL unchanged."""
+    assert sql_text.text_equals(_bundle(), 'a\x00b') == sql_builder.Expr(
+        '`obs_pds`.`bundle_id` = %s', ['a\x00b']
+    )
+    assert sql_text.text_in(_bundle(), ('a\x00b',)) == sql_builder.Expr(
+        '`obs_pds`.`bundle_id` IN %s', [('a\x00b',)]
+    )
+    assert sql_text.text_like(_bundle(), '%a\x00%') == sql_builder.Expr(
+        '`obs_pds`.`bundle_id` LIKE %s', ['%a\x00%']
+    )
+    assert db_utils.text_equal_filter('opus_id', 'a\x00b') == Q(opus_id='a\x00b')
+    assert _MYSQL.session_key('Nul\x00Key ') == 'Nul\x00Key '
+
+
+@pytest.mark.usefixtures('postgresql')
 def test__postgresql_sorts_by_upper_case_then_the_column() -> None:
     """MySQL's collation sorts without regard to case; the column breaks the ties."""
     assert sql_text.text_sort_keys(_bundle()) == [
@@ -239,6 +284,7 @@ def test__postgresql_groups_a_selected_column_too() -> None:
         ('a\u00a0b', True, 'a b'),
         ('a\u00adb\u200bc', True, 'abc'),
         ('a\x01b\tc', True, 'ab\tc'),
+        ('a\x00b', True, 'ab'),
         ('½', True, '\ufffd'),
         ('ab\u00b4', True, 'ab\ufffd'),
         ('\u03c3€', True, '\ufffd\ufffd'),
@@ -253,6 +299,7 @@ def test__postgresql_groups_a_selected_column_too() -> None:
         ('a\u0301', False, 'a\ufffd'),
         ('a\u00adb', False, 'a\ufffdb'),
         ('a\x01b', False, 'a\x01b'),
+        ('a\x00b', False, 'a\x00b'),
         ('a\u3000b', False, 'a b'),
         ('\uff05', False, '%'),
     ],
@@ -292,6 +339,109 @@ def test__text_columns_identical() -> None:
     assert _POSTGRESQL.text_columns_identical('s.session_key', 'c.session_id') == (
         's.session_key = c.session_id COLLATE "C"'
     )
+
+
+# A cart's session id
+
+#: Session ids written by hand: spellings of one id that differ in case and trailing
+#: spaces, and ids that differ from those in a leading space, a trailing tab, a letter, or
+#: a character ``upper()`` leaves alone.
+_SESSION_IDS = (
+    'CartSpell',
+    'cartspell',
+    'CARTSPELL  ',
+    'cartSpell ',
+    ' cartspell',
+    'cartspell\t',
+    'cartspels',
+    'cart_spell',
+    'cart-spell',
+    '',
+    '   ',
+    '0aZz~ ',
+    '0AzZ~',
+)
+
+#: A key in the form Django issues: lower-case ASCII letters and digits.
+_DJANGO_SESSION_KEY = 'k3x9q0v7m2c8a1w5z4y6t0r3e8u2i9o1'
+
+
+@pytest.mark.parametrize(
+    ('session_id', 'expected'),
+    [
+        ('CartSpell', 'cartspell'),
+        ('CARTSPELL  ', 'cartspell'),
+        (' Cart Spell ', ' cart spell'),
+        ('cartspell\t', 'cartspell\t'),
+        ('A_~Z@[`{', 'a_~z@[`{'),
+        ('   ', ''),
+        ('Nul\x00Key ', 'nul\ufffdkey'),
+        (_DJANGO_SESSION_KEY, _DJANGO_SESSION_KEY),
+    ],
+)
+def test__postgresql_session_key(session_id: str, expected: str) -> None:
+    """Trailing spaces go, ASCII letters are put in lower case and a NUL is the replacement
+    character; nothing else changes."""
+    assert _POSTGRESQL.session_key(session_id) == expected
+
+
+@pytest.mark.parametrize('session_id', [*_SESSION_IDS, _DJANGO_SESSION_KEY])
+def test__mysql_session_key_is_the_id_as_given(session_id: str) -> None:
+    """MySQL's collation makes every spelling one key, so the id is bound as given."""
+    assert _MYSQL.session_key(session_id) == session_id
+
+
+@pytest.mark.parametrize('left', _SESSION_IDS)
+@pytest.mark.parametrize('right', _SESSION_IDS)
+def test__postgresql_session_key_is_one_for_ids_the_lookups_find_equal(
+    left: str, right: str
+) -> None:
+    """Two ids have one key exactly when PostgreSQL's padded upper() comparison finds them equal.
+
+    The comparison is `text_equal`'s: both sides without trailing spaces, then in upper
+    case, which under ``COLLATE "C"`` changes ASCII letters alone.
+    """
+    compared_equal = (
+        _POSTGRESQL.text_equal('c', left, pad_space=True)[1][0].upper()
+        == _POSTGRESQL.text_equal('c', right, pad_space=True)[1][0].upper()
+    )
+    assert (_POSTGRESQL.session_key(left) == _POSTGRESQL.session_key(right)) is compared_equal
+
+
+@pytest.mark.parametrize(
+    ('dialect', 'expected'),
+    [(_POSTGRESQL, 'cartspell'), (_MYSQL, 'CartSpell  ')],
+    ids=['postgresql', 'mysql'],
+)
+def test__get_session_id_gives_the_dialects_key(
+    monkeypatch: pytest.MonkeyPatch, dialect: sql_dialect.SQLDialect, expected: str
+) -> None:
+    """The ``__sessionid`` override reaches every statement in the brand's spelling."""
+    monkeypatch.setattr(sql_dialect, 'current', lambda: dialect)
+    request = RequestFactory().get('/__cart/status.json?reqno=1&__sessionid=CartSpell%20%20')
+    assert app_utils.get_session_id(request) == expected
+
+
+@pytest.mark.parametrize(
+    ('dialect', 'condition'),
+    [
+        (
+            _POSTGRESQL,
+            sql_builder.Expr('upper("cart"."session_id") = upper(%s COLLATE "C")', ['cartspell']),
+        ),
+        (_MYSQL, sql_builder.Expr('`cart`.`session_id` = %s', ['CartSpell  '])),
+    ],
+    ids=['postgresql', 'mysql'],
+)
+def test__the_carts_statements_bind_the_dialects_key(
+    monkeypatch: pytest.MonkeyPatch, dialect: sql_dialect.SQLDialect, condition: sql_builder.Expr
+) -> None:
+    """The cart's session condition binds the key on PostgreSQL and the id as given on MySQL."""
+    monkeypatch.setattr(sql_dialect, 'current', lambda: dialect)
+    request = RequestFactory().get('/__cart/add.json?reqno=1&__sessionid=CartSpell%20%20')
+    session_id = app_utils.get_session_id(request)
+    column = sql_builder.column('session_id', 'cart')
+    assert sql_text.text_equals(column, session_id) == condition
 
 
 # Listing a column's distinct values
@@ -376,6 +526,56 @@ def test__mysql_distinct_values(text: bool, nullable: bool) -> None:
     assert params == [7, 3, 'co%']
 
 
+def _either_target() -> sql_builder.Expr:
+    """Return a condition of two clauses joined by OR, quoted by the dialect in force."""
+    return sql_builder.combine_exprs(
+        [_target(), sql_builder.binary_op(_bundle(), '=', sql_builder.value('x'))], 'OR'
+    )
+
+
+def test__mysql_distinct_values_groups_each_of_several_conditions() -> None:
+    """Each of several conditions is one term of their AND; one condition is as it was."""
+    match = sql_text.text_like(_bundle(), 'co%')
+    sql, params = _distinct(False, [_either_target(), _target()], match, prefix=True)
+    assert sql == (
+        'SELECT /*+ MAX_EXECUTION_TIME(500) */ DISTINCT `obs_pds`.`bundle_id` FROM `obs_pds`'
+        ' WHERE ((`obs_pds`.`target_name` = %s) OR (`obs_pds`.`bundle_id` = %s))'
+        ' AND (`obs_pds`.`target_name` = %s) AND `obs_pds`.`bundle_id` LIKE %s'
+        ' ORDER BY `obs_pds`.`bundle_id` LIMIT 11'
+    )
+    assert params == [3, 'x', 3, 'co%']
+    assert _distinct(False, [_target()], match, prefix=True)[0] == (
+        'SELECT /*+ MAX_EXECUTION_TIME(500) */ DISTINCT `obs_pds`.`bundle_id` FROM `obs_pds`'
+        ' WHERE `obs_pds`.`target_name` = %s AND `obs_pds`.`bundle_id` LIKE %s'
+        ' ORDER BY `obs_pds`.`bundle_id` LIMIT 11'
+    )
+
+
+@pytest.mark.usefixtures('postgresql')
+def test__postgresql_distinct_values_groups_each_of_several_conditions() -> None:
+    """Each of several conditions is one term of their AND, inside the conditions' own
+    parentheses; one condition is as it was."""
+    match = sql_text.text_like(_bundle(), 'co%')
+    sql, params = _distinct(
+        False, [_either_target(), _target()], match, prefix=False, upper_indexed=False
+    )
+    assert sql == (
+        f'{_DISTINCT_ON} WHERE ((("obs_pds"."target_name" = %s) OR ("obs_pds"."bundle_id" = %s))'
+        ' AND ("obs_pds"."target_name" = %s)) AND (upper("obs_pds"."bundle_id")'
+        ' LIKE upper(%s COLLATE "C"))'
+        ' ORDER BY upper("obs_pds"."bundle_id") NULLS FIRST,"obs_pds"."bundle_id" NULLS FIRST'
+        ' LIMIT 11'
+    )
+    assert params == [3, 'x', 3, 'co%']
+    sql, params = _distinct(False, [_target()], match, prefix=False, upper_indexed=False)
+    assert sql == (
+        f'{_DISTINCT_ON} WHERE ("obs_pds"."target_name" = %s) AND (upper("obs_pds"."bundle_id")'
+        ' LIKE upper(%s COLLATE "C"))'
+        ' ORDER BY upper("obs_pds"."bundle_id") NULLS FIRST,"obs_pds"."bundle_id" NULLS FIRST'
+        ' LIMIT 11'
+    )
+
+
 @pytest.mark.parametrize('upper_indexed', [True, False])
 def test__mysql_distinct_values_of_a_contains_is_one_distinct(upper_indexed: bool) -> None:
     """A match that is no prefix changes nothing on MySQL: one DISTINCT, one parameter,
@@ -424,10 +624,11 @@ def test__postgresql_distinct_values_of_a_contains_over_a_join_reads_the_matchin
     )
 
 
-#: Whether the capped stepping was cut off: its last step found a value.
+#: Whether the capped stepping was cut off: its last step found a value, and fewer values
+#: than the limit met the match.
 _CUT_OFF = (
     'EXISTS (SELECT FROM "distinct_values" WHERE "distinct_values"."step" = 4000'
-    ' AND "distinct_values"."value" IS NOT NULL)'
+    ' AND "distinct_values"."value" IS NOT NULL AND "distinct_values"."found" < 11)'
 )
 _LIKE = 'upper("obs_pds"."bundle_id") LIKE upper(%s COLLATE "C")'
 
@@ -437,24 +638,30 @@ _LIKE = 'upper("obs_pds"."bundle_id") LIKE upper(%s COLLATE "C")'
 def test__postgresql_distinct_values_of_a_contains_steps_then_reads(
     targeted: bool, nullable: bool
 ) -> None:
-    """A match that is no prefix over one table: the stepping under the conditions, capped,
-    then its values that meet the match in stepping order, or, when the cap cut it off,
-    the rows the conditions and the match leave, each branch gated on the cut-off."""
+    """A match that is no prefix over one table: the stepping under the conditions, counting
+    the values that meet the match and stopping at the limit or the cap, then its values
+    that meet the match in stepping order, or, when the cap cut it off, the rows the
+    conditions and the match leave, each branch gated on the cut-off."""
     match = sql_text.text_like(_bundle(), '%co%')
     conditions = [_target()] if targeted else []
     sql, params = _distinct(False, conditions, match, prefix=False, nullable=nullable)
     inner = ' AND ("obs_pds"."target_name" = %s)' if targeted else ''
     where = '("obs_pds"."target_name" = %s) AND ' if targeted else ''
     nulls = ' NULLS FIRST' if nullable else ''
+    met = f'CASE WHEN ({_LIKE}) THEN 1 ELSE 0 END'
     assert sql == (
-        'WITH RECURSIVE "distinct_values"("value","step") AS ('
-        f'(SELECT "obs_pds"."bundle_id",1 FROM "obs_pds" WHERE upper("obs_pds"."bundle_id") IS NOT NULL{inner}'
+        'WITH RECURSIVE "distinct_values"("value","step","found") AS ('
+        f'(SELECT "obs_pds"."bundle_id",1,{met} FROM "obs_pds"'
+        f' WHERE upper("obs_pds"."bundle_id") IS NOT NULL{inner}'
         f' ORDER BY upper("obs_pds"."bundle_id"){nulls} LIMIT 1)'
-        ' UNION ALL SELECT (SELECT "obs_pds"."bundle_id" FROM "obs_pds"'
+        ' UNION ALL SELECT "obs_pds"."bundle_id","distinct_values"."step" + 1,'
+        f'"distinct_values"."found" + {met}'
+        ' FROM "distinct_values" CROSS JOIN LATERAL'
+        ' (SELECT "obs_pds"."bundle_id" AS "bundle_id" FROM "obs_pds"'
         f' WHERE upper("obs_pds"."bundle_id") > upper("distinct_values"."value"){inner}'
-        f' ORDER BY upper("obs_pds"."bundle_id"){nulls} LIMIT 1),"distinct_values"."step" + 1'
-        ' FROM "distinct_values" WHERE "distinct_values"."value" IS NOT NULL'
-        ' AND "distinct_values"."step" < 4000)'
+        f' ORDER BY upper("obs_pds"."bundle_id"){nulls} LIMIT 1) AS "obs_pds"'
+        ' WHERE "distinct_values"."value" IS NOT NULL'
+        ' AND "distinct_values"."step" < 4000 AND "distinct_values"."found" < 11)'
         ' (SELECT "obs_pds"."bundle_id" FROM (SELECT "value" AS "bundle_id","step"'
         ' FROM "distinct_values" WHERE "value" IS NOT NULL) AS "obs_pds"'
         f' WHERE ({_LIKE}) AND NOT {_CUT_OFF} ORDER BY "obs_pds"."step" LIMIT 11)'
@@ -462,7 +669,9 @@ def test__postgresql_distinct_values_of_a_contains_steps_then_reads(
         f' FROM "obs_pds" WHERE {where}({_LIKE}) AND {_CUT_OFF}'
         f' ORDER BY upper("obs_pds"."bundle_id"){nulls},"obs_pds"."bundle_id"{nulls} LIMIT 11)'
     )
-    assert params == ([3, 3, '%co%', 3, '%co%'] if targeted else ['%co%', '%co%'])
+    step = ['%co%', 3] if targeted else ['%co%']
+    read = [3, '%co%'] if targeted else ['%co%']
+    assert params == [*step, *step, '%co%', *read]
 
 
 @pytest.mark.usefixtures('postgresql')
@@ -473,9 +682,10 @@ def test__postgresql_distinct_values_of_a_contains_keeps_clauses_joined_by_or_to
     )
     sql, params = _distinct(False, [], match, prefix=False)
     both = f'(({_LIKE}) OR ({_LIKE}))'
+    assert sql.count(f'CASE WHEN {both} THEN 1 ELSE 0 END') == 2
     assert f' WHERE {both} AND NOT {_CUT_OFF} ORDER BY' in sql
     assert f' WHERE {both} AND {_CUT_OFF} ORDER BY' in sql
-    assert params == ['%co%', '%vg%', '%co%', '%vg%']
+    assert params == ['%co%', '%vg%'] * 4
 
 
 def _two_prefixes() -> sql_builder.Expr:
@@ -570,9 +780,89 @@ def test__postgresql_distinct_values_step_cap_is_the_modules(
     """The cap rendered is the dialect module's constant, an int."""
     monkeypatch.setattr(postgresql_dialect, '_DISTINCT_VALUES_STEP_CAP', 25)
     sql, _ = _distinct(False, [], sql_text.text_like(_bundle(), '%co%'), prefix=False)
-    assert '"distinct_values"."step" < 25)' in sql
+    assert '"distinct_values"."step" < 25 AND' in sql
     assert sql.count('"distinct_values"."step" = 25 AND') == 2
     assert '4000' not in sql
+
+
+@pytest.mark.usefixtures('postgresql')
+def test__postgresql_distinct_values_of_a_contains_stops_at_the_limit() -> None:
+    """The stepping stops once the limit's number of values meet the match, and the cap
+    cuts it off only when fewer did; both read the statement's own limit."""
+    sql, _ = sql_text.distinct_values(
+        'bundle_id',
+        _source(False),
+        'obs_pds',
+        [],
+        sql_text.text_like(_bundle(), '%co%'),
+        prefix=False,
+        limit=7,
+        max_execution_time=500,
+        text=True,
+        declared_text=False,
+        nullable=False,
+        upper_indexed=True,
+        match_ignores_case=True,
+    )
+    assert ' AND "distinct_values"."step" < 4000 AND "distinct_values"."found" < 7)' in sql
+    cut_off = 'AND "distinct_values"."value" IS NOT NULL AND "distinct_values"."found" < 7)'
+    assert sql.count(cut_off) == 2
+    assert sql.count('ORDER BY "obs_pds"."step" LIMIT 7)') == 1
+    assert sql.endswith(' LIMIT 7)')
+
+
+@pytest.mark.usefixtures('postgresql')
+def test__postgresql_distinct_values_of_a_contains_steps_under_the_sources_alias() -> None:
+    """Each step's row is a lateral subquery under the alias the column is read through, so
+    the match and the conditions name it as the caller wrote them."""
+    column = sql_builder.column('target_list', 'sg')
+    sql, params = sql_text.distinct_values(
+        'target_list',
+        sql_builder.FromSource(sql_builder.AliasedTable('obs_surface_geometry', 'sg')),
+        'sg',
+        [sql_builder.binary_op(sql_builder.column('target_name', 'sg'), '=', sql_builder.value(3))],
+        sql_text.text_like(column, '%sat%'),
+        prefix=False,
+        limit=11,
+        max_execution_time=500,
+        text=True,
+        declared_text=False,
+        nullable=True,
+        upper_indexed=True,
+        match_ignores_case=True,
+    )
+    like = 'upper("sg"."target_list") LIKE upper(%s COLLATE "C")'
+    assert (
+        ' UNION ALL SELECT "sg"."target_list","distinct_values"."step" + 1,'
+        f'"distinct_values"."found" + CASE WHEN ({like}) THEN 1 ELSE 0 END'
+        ' FROM "distinct_values" CROSS JOIN LATERAL'
+        ' (SELECT "sg"."target_list" AS "target_list" FROM "obs_surface_geometry" AS "sg"'
+        ' WHERE upper("sg"."target_list") > upper("distinct_values"."value")'
+        ' AND ("sg"."target_name" = %s)'
+        ' ORDER BY upper("sg"."target_list") NULLS FIRST LIMIT 1) AS "sg" WHERE'
+    ) in sql
+    assert params == ['%sat%', 3, '%sat%', 3, '%sat%', 3, '%sat%']
+
+
+@pytest.mark.usefixtures('postgresql')
+@pytest.mark.parametrize(
+    'text',
+    ['', '%', '_', '\\', 'é', '~', 'co%_\\x'],
+    ids=['empty', 'percent', 'underscore', 'backslash', 'not ascii', 'highest ascii', 'mixed'],
+)
+def test__postgresql_distinct_values_of_a_contains_binds_the_pattern_in_every_place(
+    text: str,
+) -> None:
+    """The contains pattern, its wildcards escaped as the view escapes them, is bound where
+    each step counts it, where the stepped branch tests it and where the read branch does;
+    the statement's text is the same whatever the pattern."""
+    value = sql_text.search_comparable(text, equality=False)
+    value = value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    pattern = f'%{value}%'
+    sql, params = _distinct(False, [], sql_text.text_like(_bundle(), pattern), prefix=False)
+    assert params == [pattern] * 4
+    assert sql.count(f'({_LIKE})') == 4
+    assert sql == _distinct(False, [], sql_text.text_like(_bundle(), '%co%'), prefix=False)[0]
 
 
 @pytest.mark.usefixtures('postgresql')
@@ -588,16 +878,17 @@ def test__postgresql_distinct_values_of_another_column_is_distinct(nullable: boo
 
 
 _STEP = (
-    'WITH RECURSIVE "distinct_values"("value") AS ('
-    '(SELECT "obs_pds"."bundle_id" FROM "obs_pds" WHERE upper("obs_pds"."bundle_id") IS NOT NULL{inner}'
+    'WITH RECURSIVE "distinct_values"("value","step") AS ('
+    '(SELECT "obs_pds"."bundle_id",1 FROM "obs_pds" WHERE upper("obs_pds"."bundle_id") IS NOT NULL{inner}'
     ' ORDER BY upper("obs_pds"."bundle_id"){nulls} LIMIT 1)'
     ' UNION ALL SELECT (SELECT "obs_pds"."bundle_id" FROM "obs_pds"'
     ' WHERE upper("obs_pds"."bundle_id") > upper("distinct_values"."value"){inner}'
-    ' ORDER BY upper("obs_pds"."bundle_id"){nulls} LIMIT 1)'
-    ' FROM "distinct_values" WHERE "distinct_values"."value" IS NOT NULL)'
-    ' SELECT "obs_pds"."bundle_id" FROM ({found}) AS "obs_pds"'
+    ' ORDER BY upper("obs_pds"."bundle_id"){nulls} LIMIT 1),"distinct_values"."step" + 1'
+    ' FROM "distinct_values" WHERE "distinct_values"."value" IS NOT NULL'
+    ' AND "distinct_values"."step" < 11)'
+    ' SELECT "obs_pds"."bundle_id" FROM ({found}) AS "obs_pds" ORDER BY "obs_pds"."step"'
 )
-_FOUND = 'SELECT "value" AS "bundle_id" FROM "distinct_values" WHERE "value" IS NOT NULL'
+_FOUND = 'SELECT "value" AS "bundle_id","step" FROM "distinct_values" WHERE "value" IS NOT NULL'
 
 
 @pytest.mark.usefixtures('postgresql')
@@ -623,7 +914,7 @@ def test__postgresql_distinct_values_of_every_value_begins_with_null(
 ) -> None:
     """Every value is asked for: NULL comes first, as MySQL sorts it, when a row holds it."""
     found = (
-        '(SELECT NULL AS "bundle_id" WHERE EXISTS (SELECT 1 FROM "obs_pds"'
+        '(SELECT NULL AS "bundle_id",0 AS "step" WHERE EXISTS (SELECT 1 FROM "obs_pds"'
         f' WHERE "obs_pds"."bundle_id" IS NULL{inner})) UNION ALL ({_FOUND})'
     )
     conditions = [_target()] if targeted else []

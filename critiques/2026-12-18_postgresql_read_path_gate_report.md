@@ -503,16 +503,124 @@ fixed:
   decimal of more than 28 digits; and a file of results could mix runs made under a
   memory limit with runs made without one.
 
-What they found that was true and was left, under rulings already given: between two
+What they found that was true and was left, under a ruling already given: between two
 values that differ only in case, a second sort field does not decide the order, since
-the exact spelling does; and a session id written by hand into `__sessionid` in two
-spellings makes two carts' rows on PostgreSQL, where a later "remove range to the
-recycle bin" over both fails. Django's own session keys are lower-case letters and
-digits, so no browser produces either.
+the exact spelling does.
 
-### Still to come
+CodeRabbit then reviewed both pull requests on GitHub. On the benchmark tooling its
+findings and what was done with each are in that pull request's description. On the
+application:
 
-The complete-scale web benchmark has not been run on this code. It will be run again,
-on MySQL, PostgreSQL 19.0 and PostgreSQL 16.16, and reported separately.
+- A session id written by hand into `__sessionid` in two spellings made two carts' rows
+  on PostgreSQL, where MySQL keeps one: a later "remove range to the recycle bin" over
+  both failed, and `prune` could delete a row as orphaned while its session lived. Two
+  earlier reviews had found the first two effects and they were left as reachable only
+  by a meaningless request. With the third it was fixed at the root: on PostgreSQL the
+  override is put in one spelling, without trailing spaces and with its letters in lower
+  case, where the request's session id is read. Django's own keys are already in that
+  spelling.
+- The stepping statements for no text and for a prefix took their rows from a recursive
+  query with no `ORDER BY`. They now number their steps, stop at the limit and order by
+  the step. At test scale the pages read are the same, give or take the one probe a
+  nullable column's NULL row costs.
+- The memcached key prefix had no bound on its length. On PostgreSQL it is now a
+  digest of the database and schema names, as long as the longest MySQL schema name.
+- A NUL character in search text answered with a server error on PostgreSQL. It now
+  matches as it does on MySQL.
+- `$` and `\Z` matched between a carriage return and a line feed, and a quantifier
+  after a `(?#...)` comment was refused. Both now follow MySQL. The evidence set's
+  verdicts are unchanged.
+- The installation guide now says to clear the cache and restart the workers when the
+  data under a PostgreSQL installation is replaced.
 
-The evidence for this section is under `port_evidence/` in `remedies/` and `pg16/`.
+Left: exact PostgreSQL SQL text in the integration tests of the search builder, where
+the parameters are compared on both brands, the unit tests pin PostgreSQL's text and
+the golden suite pins the results.
+
+### The second benchmark
+
+The complete-scale web benchmark was run again on the night of 2026-12-18, on the code
+with the two remedies and the reviews' fixes (commit `97c68344`): three sessions each
+on MySQL 8.0.46, PostgreSQL 19.0 and PostgreSQL 16.16 as Ubuntu packages it (JIT on),
+one after another in that order three times over, three runs a session. Both copies
+were verified again with the final harness code first. Each session started with the
+1-minute load average at 1.87 or below; the other work on the machine was held to
+light jobs for the night. Every session ended with status 0.
+
+A figure below is the median of the three sessions' medians. Two servers are called
+apart on a metric when their three session medians do not overlap. With three
+sessions a side that happens by chance about one time in ten between identical
+servers: MySQL against its own first benchmark is apart on 40 of 348 timing metrics.
+So a large difference with a tight spread is real, and a small one on a request of a
+few milliseconds is not evidence of anything.
+
+Timing metrics by pass, as faster / slower / not apart:
+
+| Pass | Metrics | 19.0 against MySQL | 16.16 against MySQL | 16.16 against 19.0 |
+| --- | --- | --- | --- | --- |
+| Requests, database cold | 82 | 50 / 5 / 27 | 48 / 5 / 29 | 6 / 31 / 45 |
+| Requests, application cold | 82 | 47 / 7 / 28 | 47 / 6 / 29 | 4 / 27 / 51 |
+| Requests, warm | 82 | 6 / 6 / 70 | 4 / 4 / 74 | 2 / 5 / 75 |
+| Scenarios, database cold | 34 | 27 / 2 / 5 | 26 / 2 / 6 | 2 / 15 / 17 |
+| Scenarios, application cold | 34 | 27 / 2 / 5 | 25 / 3 / 6 | 0 / 13 / 21 |
+| Scenarios, warm | 34 | 3 / 4 / 27 | 2 / 4 / 28 | 1 / 1 / 32 |
+
+Some scenarios with the database cold, in seconds unless marked:
+
+| Scenario | MySQL | 19.0 | 16.16 |
+| --- | --- | --- | --- |
+| Fanout, selected search | 15.86 | 5.726 | 5.949 |
+| Fanout, complex search | 7.882 | 3.354 | 4.472 |
+| Mults, broad | 4.761 | 0.7003 | 0.9134 |
+| Search, broad | 5.026 | 2.703 | 2.72 |
+| Search, ring opening by year | 3.223 | 0.7215 | 1.358 |
+| Search, surface geometry | 3.916 | 1.195 | 1.778 |
+| Concurrency, shared search, requests a second | 3.944 | 14.43 | 13.69 |
+| Concurrency, distinct searches, 95th percentile | 19.79 | 12.15 | 12.25 |
+| Autocomplete, bundle id | 0.05153 | 0.1132 | 0.1187 |
+| Categories | 0.04042 | 0.05694 | 0.05877 |
+
+The peak memory of a run's server was 13.3 to 13.5 GiB for MySQL, 11.4 to 11.9 GiB
+for 19.0 and 9.8 to 10.5 GiB for 16.16, each under a 24 GiB limit.
+
+**The statistics refresh did what it was for.** On 19.0 the broad mults scenario went
+from 3.629 s in the first benchmark to 0.7003 s, each mults request in it from about
+0.8 s to about 0.15 s, the selected fanout from 11.95 s to 5.726 s, and the shared
+concurrency from 6.2 to 14.4 requests a second.
+
+**The string choices are better, and the benchmark's two requests showed something
+else.** The scenario's second request went from 0.1602 s to 0.008386 s, below
+MySQL's 0.0217 s, and its first from 0.03386 s to 0.1056 s, above MySQL's 0.02861 s.
+The two are not prefixes: with no `qtype` each is a contains search. As measured, a
+contains search stepped through every distinct value of the column up to the cap
+whatever it matched, here all 985 bundle ids, and whichever request came first after
+a cold start read those index and table pages from disk, about 95 ms of it;
+reversing the two requests moved the cost to the other. The stepping has since been
+changed to stop when it has found as many matching values as were asked for. Measured
+through the application on a server with a quarter of the benchmark's memory, cold,
+the pair in the benchmark's order went from 94.3 and 3.9 ms to 14.6 and 34.7 ms, and
+in the other order from 102.4 and 6.0 ms to 43.3 and 1.7 ms; the choices returned
+were the same for all 53 requests compared. That change has not been through the
+benchmark.
+
+**Still slower than MySQL by more than the spread**, as in the first benchmark and on
+both versions: the categories request (1.4 to 1.8 times), one files request (0.0105 s
+against 0.0184 s) and the menu of the complex fanout (about 1.2 to 1.4 times). All are
+tens of milliseconds.
+
+**PostgreSQL 16.16 against 19.0.** Warm they are not apart. Cold, 16.16 is slower on
+the long searches and on the mults aggregations, by 1.2 to 1.9 times; against MySQL
+it is faster on 48 of the 82 requests with the database cold and slower on 5. Three more sessions on 16.16 with
+JIT off, run after the nine, show that JIT is not why: of the 92 metrics on which
+16.16 was slower than 19.0 by more than the spread, 77 are unchanged with JIT off, 8
+close by 1 to 8 percent and stay well slower, and 4 close up, which is fewer than
+chance gives. So there is no setting to recommend; the difference is the version.
+
+**What this benchmark does not show.** It is one machine and one night. The last
+change to the string choices was made after it. The harness compares two servers at
+a time, so the three-way tables are built from its figures by a script kept with the
+evidence.
+
+The evidence for this section is under `port_evidence/` in `remedies/`, `pg16/`,
+`web_complete2/` (the sessions, the comparisons and the JIT sessions) and `prefix2/`
+(the string choices after the benchmark).

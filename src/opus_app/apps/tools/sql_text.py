@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from opus_app.apps.tools import sql_dialect
-from opus_app.apps.tools.sql_builder import Expr, FromSource, join_exprs, quote_identifier
+from opus_app.apps.tools.sql_builder import Expr, FromSource, combine_exprs, quote_identifier
 
 
 def search_comparable(text: str, *, equality: bool) -> str:
@@ -165,9 +165,10 @@ def distinct_values(
     (upper(<column>))`; over a single table with no match or a prefix, from a
     recursive statement that steps through the column's ``upper()`` index from one
     distinct value to the next; and over a single table with another match, from that
-    stepping, up to a cap of steps, keeping the values that meet the match, or from the
-    `SELECT DISTINCT ON` when the cap cut the stepping off. Another column's come from a
-    `SELECT DISTINCT`, of its text form when its model field is text
+    stepping, keeping the values that meet the match and stopping once it has `limit` of
+    them or has taken a cap of steps, or from the `SELECT DISTINCT ON` when the cap cut
+    the stepping off. Another column's come from a `SELECT DISTINCT`, of its text form
+    when its model field is text
     (`opus_app.apps.tools.sql_dialect.PostgreSQLDialect.distinct_values`). The caller
     sets the PostgreSQL statement's time limit with the dialect's `time_limit`.
 
@@ -210,7 +211,9 @@ def distinct_values(
     quote_identifier(column_name)
     quote_identifier(alias)
     source = from_source.render()
-    condition = join_exprs(list(conditions), 'AND') if conditions else None
+    # Each of several conditions is one term of their AND, in parentheses, since one may be
+    # clauses joined by OR; a single condition is passed as it is.
+    condition = combine_exprs(list(conditions), 'AND') if conditions else None
     return sql_dialect.current().distinct_values(
         (alias, column_name),
         source,

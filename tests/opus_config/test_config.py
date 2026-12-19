@@ -115,7 +115,7 @@ def adding(table: str, key: str, value: str, *, text: str = MINIMAL_CONFIG) -> s
 
 @pytest.fixture
 def write_config(tmp_path: Path) -> Callable[[str], Path]:
-    """Return a function writing configuration text to a throwaway file.
+    """Return a function writing configuration text to a throwaway file, in UTF-8.
 
     Returns:
         A function taking the text of a configuration file and returning its path.
@@ -123,7 +123,7 @@ def write_config(tmp_path: Path) -> Callable[[str], Path]:
 
     def write(text: str) -> Path:
         path = tmp_path / 'opus.toml'
-        path.write_text(text)
+        path.write_text(text, encoding='utf-8')
         return path
 
     return write
@@ -329,7 +329,11 @@ def _postgresql_naming(key: str, name: str) -> str:
 
 
 @pytest.mark.parametrize('key', ['database', 'schema'])
-@pytest.mark.parametrize('name', ['a' * 63, 'é' * 31 + 'a'], ids=['63-ascii', '63-bytes-utf8'])
+@pytest.mark.parametrize(
+    'name',
+    ['a' * 63, 'é' * 31 + 'a', '\U00010400' * 15 + 'abc'],
+    ids=['63-ascii', '63-bytes-utf8', '63-bytes-outside-the-bmp'],
+)
 def test_load_config_accepts_postgresql_names_the_server_keeps(
     write_config: Callable[[str], Path], key: str, name: str
 ) -> None:
@@ -339,7 +343,11 @@ def test_load_config_accepts_postgresql_names_the_server_keeps(
 
 
 @pytest.mark.parametrize('key', ['database', 'schema'])
-@pytest.mark.parametrize('name', ['a' * 63 + 'b', 'é' * 32], ids=['64-ascii', '64-bytes-utf8'])
+@pytest.mark.parametrize(
+    'name',
+    ['a' * 63 + 'b', 'é' * 32, '\U00010400' * 16],
+    ids=['64-ascii', '64-bytes-utf8', '64-bytes-outside-the-bmp'],
+)
 def test_load_config_refuses_postgresql_names_longer_than_the_server_keeps(
     write_config: Callable[[str], Path], key: str, name: str
 ) -> None:

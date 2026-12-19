@@ -90,11 +90,15 @@ The servers, all on the local machine:
   imported, so each bench command starts itself again with the variable set if it was
   not.
 * **PostgreSQL**, built from its source tarball and installed in a directory in your
-  home, beside MySQL rather than in its place: nothing in OPUS runs on it, and it holds
-  a copy of a MySQL import's rows so that the two servers can be timed on the same
-  statements. ``server.toml``'s ``[postgresql]`` table names the installation and the
-  data root, which holds the data directory, the socket, the server log and a lock
-  file, and is readable by your account alone.
+  home, beside MySQL rather than in its place. The import writes MySQL alone, so the
+  server holds copies of a MySQL import's rows: ``bench_web --brand postgresql`` runs the
+  web application itself on such a copy
+  (:ref:`the web benchmark on PostgreSQL <dev_guide_benchmarks_web_postgresql>`), and
+  the cross-server probe replays a capture's MySQL statements on one, translated, so
+  that the two servers can be timed on the same statements
+  (:ref:`dev_guide_benchmarks_probe`). ``server.toml``'s ``[postgresql]`` table names
+  the installation and the data root, which holds the data directory, the socket, the
+  server log and a lock file, and is readable by your account alone.
   ``benchmarks/scenarios/postgresql.conf.template`` is the configuration, and
   :ref:`dev_guide_benchmarks_pg_tuning` states the rule behind every setting in it.
   The server has no TCP listener, and its one authentication rule admits your account
@@ -1595,11 +1599,15 @@ side's spread and, for a time metric, its family's jitter over the before median
 Comparing MySQL with PostgreSQL
 -------------------------------
 
-Nothing in OPUS runs on PostgreSQL. The **cross-server probe** asks how the statements
-OPUS issues would fare there. It copies one MySQL import into the harness's PostgreSQL
-server value for value, translates the statements a ``bench_db`` capture recorded into
-PostgreSQL's dialect, runs every captured read and search build on each server by the
-same rules, and sets the two servers' times side by side only for the statements that
+The web application serves from either brand, and the import writes MySQL alone. Two
+comparisons time the brands: ``bench_web --brand postgresql`` runs the web application
+itself on a PostgreSQL copy (:ref:`the web benchmark on PostgreSQL
+<dev_guide_benchmarks_web_postgresql>`), and the
+**cross-server probe** replays the statements OPUS issues on MySQL on PostgreSQL,
+translated by the probe's own translator rather than rendered by the application. It
+copies one MySQL import into the harness's PostgreSQL server value for value, translates
+the statements a ``bench_db`` capture recorded into PostgreSQL's dialect, runs every
+captured read and search build on each server by the same rules, and sets the two servers' times side by side only for the statements that
 return the same rows on both. Three commands make it, each run from the root of a
 checkout as ``python -m benchmarks.<name>``:
 

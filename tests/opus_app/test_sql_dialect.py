@@ -460,6 +460,22 @@ def test__postgresql_utc_timestamp() -> None:
     assert _POSTGRESQL.utc_timestamp() == "date_trunc('second', statement_timestamp())"
 
 
+def test__postgresql_time_limit_takes_what_the_setting_holds(
+    transaction_events: list[str],
+) -> None:
+    """statement_timeout holds a 32-bit signed integer of milliseconds, and no more."""
+    with _POSTGRESQL.time_limit(_RecordingCursor(transaction_events), 2_147_483_647):
+        pass
+    assert transaction_events[1] == 'SET LOCAL statement_timeout = 2147483647'
+    with (
+        pytest.raises(
+            ValueError, match='The time limit in milliseconds must be at most 2147483647'
+        ),
+        _POSTGRESQL.time_limit(_RecordingCursor([]), 2_147_483_648),
+    ):
+        pass  # pragma: no cover - the context refuses to open
+
+
 # PostgreSQL: the lock wait limit and the errors
 
 
@@ -500,6 +516,19 @@ def test__postgresql_lock_wait_limit_must_be_a_positive_int(limit: Any) -> None:
         ValueError, match='The lock wait limit in seconds must be an int of at least 1'
     ):
         _POSTGRESQL.lock_wait_limit(_RecordingCursor([]), limit)
+
+
+def test__postgresql_lock_wait_limit_takes_what_the_setting_holds(
+    transaction_events: list[str],
+) -> None:
+    """lock_timeout holds a 32-bit signed integer of milliseconds, so the seconds are at most
+    2147483."""
+    limit = _POSTGRESQL.lock_wait_limit(_RecordingCursor(transaction_events), 2_147_483)
+    with limit.transaction():
+        pass
+    assert transaction_events[1] == 'SET LOCAL lock_timeout = 2147483000'
+    with pytest.raises(ValueError, match='The lock wait limit in seconds must be at most 2147483'):
+        _POSTGRESQL.lock_wait_limit(_RecordingCursor([]), 2_147_484)
 
 
 # The planner's statistics

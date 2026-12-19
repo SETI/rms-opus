@@ -9,8 +9,9 @@ point load this module, so a missing or invalid configuration file fails at star
 rather than at first request.
 """
 
+import hashlib
+import json
 from pathlib import Path
-from urllib.parse import quote
 
 from opus_config import UNIX_SOCKET_PREFIX, get_config
 from opus_support import libpq_options
@@ -310,15 +311,17 @@ else:
 
 # What the cached values are of. On MySQL the schema is the database, which names the
 # data. On PostgreSQL two databases of one server may each hold a schema of the same
-# name, so the database is named too. Both PostgreSQL names are percent-encoded: a ':'
-# in the database's name could otherwise make two installations' prefixes the same, and
-# a quoted identifier may hold white space or a control character, which memcached
-# refuses in a key.
+# name, so the database is named too, and the pair is the SHA-256 digest of its JSON
+# list, in hexadecimal: a quoted identifier may hold white space or a control character,
+# which memcached refuses in a key, and characters that percent-encoding would lengthen
+# past memcached's limit on a key's length. The digest is 64 characters whatever the
+# names, as long as the longest MySQL schema name, and the JSON list keeps two pairs
+# apart whatever characters their names hold.
 _cache_key_data = {
     'MySQL': DB_SCHEMA_NAME,
-    'PostgreSQL': (
-        quote(_config.database.database, safe='') + ':' + quote(DB_SCHEMA_NAME, safe='')
-    ),
+    'PostgreSQL': hashlib.sha256(
+        json.dumps([_config.database.database, DB_SCHEMA_NAME]).encode()
+    ).hexdigest(),
 }
 CACHE_KEY_PREFIX = 'opus:' + _cache_key_data[_config.database.brand]
 

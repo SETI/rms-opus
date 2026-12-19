@@ -16,6 +16,9 @@ the ASCII character set and compares without case. What is worth pinning, and wh
 * **Text with no ASCII form finds nothing and is no error.** Each such request answers as
   it answers for an OPUS ID or a string the database does not hold.
 * **A session key is ASCII and fits the cart's column**, or the request is refused.
+* **Spellings of one session key are one cart.** A ``__sessionid`` that differs from
+  another only in case and trailing spaces names the same cart, as MySQL's collation
+  compares them, so its rows are written, counted and moved as one session's.
 """
 
 import json
@@ -232,6 +235,28 @@ class ApiAsciiColumnsTests(ApiTestHelper, TestCase):
         self._json(f'/__cart/status.json?reqno=1&__sessionid={"s" * 40}')
         url = f'/__cart/status.json?reqno=1&__sessionid={"s" * 41}'
         self._run_status_equal(url, 400, http400_bad_session_id('/__cart/status.json'))
+
+    def test__api_cart_session_id_spellings_are_one_cart(self) -> None:
+        "[test_ascii_columns_api.py] /__cart: spellings of a __sessionid in case and trailing spaces are one cart"
+        browse = 'bundleid=COVIMS_0006&range=co-vims-v1484504505_ir,co-vims-v1484504505_ir'
+        self._json('/__cart/reset.json?reqno=1&__sessionid=cartspell')
+        for reqno, spelling in enumerate(('CartSpell', 'cartspell%20%20', 'CARTSPELL'), 2):
+            with self.subTest(spelling=spelling):
+                url = f'/__cart/add.json?opusid=co-vims-v1484504505_ir&reqno={reqno}'
+                self.assertEqual(
+                    self._json(f'{url}&__sessionid={spelling}'),
+                    {'recycled_count': 0, 'count': 1, 'error': False, 'reqno': reqno},
+                )
+        self.assertEqual(
+            self._json(
+                f'/__cart/removerange.json?{browse}&recyclebin=1&reqno=5&__sessionid=cARTsPELL'
+            ),
+            {'recycled_count': 1, 'count': 0, 'error': False, 'reqno': 5},
+        )
+        self.assertEqual(
+            self._json('/__cart/status.json?reqno=6&__sessionid=cartspell%20'),
+            {'recycled_count': 1, 'count': 0, 'reqno': 6},
+        )
 
     ###################################
     ######### NON-ASCII TESTS #########
