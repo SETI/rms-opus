@@ -48,6 +48,7 @@ from opus_import import generations, list_junctions
 from opus_import.importdb.bulk_load import BULK_LOAD_PATH_INSERT, BulkLoadRefusedError
 from opus_import.importdb.definition import ColumnDefinition
 from opus_import.importdb.errors import ImportDBError
+from opus_import.importdb.index_build import IndexStatement, key_label
 from opus_import.importdb.super import CarriedOver, ImportDBSuper
 from opus_import.table_keys import KeyKind, OnDelete, TableKey, declared_keys
 from opus_support import ASCII_COLLATION
@@ -58,7 +59,6 @@ if TYPE_CHECKING:
     import pdslogger
 
     from opus_import.importdb.definition import TableDefinition, UniqueConstraint
-    from opus_import.importdb.index_build import IndexStatement
     from opus_import.importdb.settings import ConnectionSettings
     from opus_import.importdb.super import DBRow, ResultRow, SchemaColumn
 
@@ -1094,6 +1094,57 @@ FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA`=%s AND
             kind = {'primary': 'PRIMARY KEY', 'unique': 'UNIQUE KEY', 'key': 'KEY'}[key.kind]
             clauses.append(f'ADD {kind} ({columns})')
         return f'ALTER TABLE {q(table_name)} ' + ', '.join(clauses)
+
+    def add_keys_statements(
+        self,
+        table_name: str,
+        schema: Sequence[SchemaColumn],
+        keys: Sequence[TableKey],
+        space_budget: int | None,
+    ) -> list[IndexStatement]:
+        """Group a table's plain keys into the ``ALTER TABLE`` statements that add them.
+
+        Each key's estimate is read first, in key order. Without a budget every key goes
+        in one statement; with one, the keys are taken in order into a statement until
+        the next would take its estimate past the budget, which starts the next. A key
+        whose own estimate exceeds the budget is a statement of its own, which
+        `ImportDBIndexBuild.build_indexes` refuses.
+
+        Parameters:
+            table_name: The table.
+            schema: Its schema.
+            keys: The keys to add, none of them a foreign key.
+            space_budget: The temporary space the statements running at once may hold
+                together, or None for none.
+
+        Returns:
+            The statements, keys in order.
+
+        Raises:
+            ImportDBError: If the server rejects a row count's query.
+        """
+        sized = [(key, self.key_space_bytes(table_name, schema, key)) for key in keys]
+        groups: list[list[tuple[TableKey, int]]] = []
+        for key, space in sized:
+            if (
+                groups
+                and space_budget is not None
+                and sum(s for _, s in groups[-1]) + space > space_budget
+            ):
+                groups.append([])
+            if not groups:
+                groups.append([])
+            groups[-1].append((key, space))
+        return [
+            IndexStatement(
+                sql=self.add_keys_statement(table_name, [key for key, _ in group]),
+                label=key_label([key for key, _ in group]),
+                space_bytes=sum(space for _, space in group),
+                sort_bytes=max(space for _, space in group),
+                key_count=len(group),
+            )
+            for group in groups
+        ]
 
     def add_foreign_key_statement(self, table_name: str, key: TableKey) -> str:
         """Return one ``ALTER TABLE`` that adds a foreign key to a table.

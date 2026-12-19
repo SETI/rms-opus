@@ -498,8 +498,10 @@ logs that every table has every key and does nothing -- which is what it finds a
 append into tables that already have them, while a table the append created is keyed
 here. It then adds them in three phases:
 
-1. **The plain keys**, grouped per table into ``ALTER TABLE ... ADD KEY ..., ADD KEY
-   ...`` statements, run for different tables at once over ``[import] index_workers``
+1. **The plain keys**, grouped per table into statements by the database brand
+   (:meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_keys_statements`;
+   the MySQL brand's are ``ALTER TABLE ... ADD KEY ..., ADD KEY ...``), run for
+   different tables at once over ``[import] index_workers``
    connections (:meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.build_indexes`), as
    :mod:`opus_import.cli` resolved it against the ceiling
    (:ref:`dev_guide_import_running_parallelism`) -- ``"max"`` is the ceiling itself. The

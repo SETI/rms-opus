@@ -4,9 +4,11 @@
 the statements finalization adds keys with. `ImportDBIndexBuild.build_indexes` is the
 same for every brand: it runs each table's statements in order on one connection, several
 tables at once over sibling connections, each statement holding its estimated temporary
-space from a shared budget while it runs. The brand renders the statements from neutral
-key descriptions (`opus_import.table_keys.TableKey`), estimates their space, reads the
-keys a schema already has, and prepares and sizes a session for the builds.
+space from a shared budget while it runs. The brand turns a table's neutral key
+descriptions (`opus_import.table_keys.TableKey`) into those statements -- which keys
+share one, and what each is estimated to hold -- reads the keys a schema already has, and
+prepares and sizes a session for the builds. `key_label` names a statement's keys the
+same way for every brand, so that the timings of two brands compare.
 """
 
 from __future__ import annotations
@@ -27,6 +29,18 @@ if TYPE_CHECKING:
 
     from opus_import.importdb.super import SchemaColumn
     from opus_import.table_keys import TableKey
+
+
+def key_label(keys: Sequence[TableKey]) -> str:
+    """Return what a statement adds, as the log and ``--timing-json`` name it.
+
+    Parameters:
+        keys: The keys the statement adds, in order.
+
+    Returns:
+        The keys' descriptions, joined by ``+``.
+    """
+    return '+'.join(key.describe() for key in keys)
 
 
 @dataclass(frozen=True)
@@ -269,15 +283,29 @@ class ImportDBIndexBuild(ImportDBBulkLoad):
         """
 
     @abc.abstractmethod
-    def add_keys_statement(self, table_name: str, keys: Sequence[TableKey]) -> str:
-        """Return one statement that adds plain, unique or primary keys to a table.
+    def add_keys_statements(
+        self,
+        table_name: str,
+        schema: Sequence[SchemaColumn],
+        keys: Sequence[TableKey],
+        space_budget: int | None,
+    ) -> list[IndexStatement]:
+        """Return the statements that add a table's plain, unique or primary keys.
+
+        Which keys share a statement is the brand's. Each statement carries its estimated
+        space and sort, the number of indexes it builds, and `key_label` of its keys. A
+        statement's estimate stays within the budget unless it adds one key whose own
+        estimate exceeds it, which `build_indexes` refuses.
 
         Parameters:
             table_name: The table.
-            keys: The keys to add; no foreign key.
+            schema: The table's schema, which gives its columns' types.
+            keys: The keys to add, in order; no foreign key.
+            space_budget: The temporary space the statements running at once may hold
+                together, or None for none.
 
         Returns:
-            The statement.
+            The statements, to run in order.
         """
 
     @abc.abstractmethod
@@ -301,24 +329,6 @@ class ImportDBIndexBuild(ImportDBBulkLoad):
 
         Returns:
             Each statement's label and seconds, in the order they ran.
-        """
-
-    @abc.abstractmethod
-    def key_space_bytes(
-        self,
-        table_name: str,
-        schema: Sequence[SchemaColumn],
-        key: TableKey,
-    ) -> int:
-        """Estimate the temporary space the server's sort needs to build one key.
-
-        Parameters:
-            table_name: The table.
-            schema: The table's schema, which gives its columns' widths.
-            key: The key.
-
-        Returns:
-            The estimate, in bytes.
         """
 
     @abc.abstractmethod

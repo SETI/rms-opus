@@ -18,6 +18,12 @@ a test is not, because two processes or two threads of a run race, and which sen
 is not a property of the code: a test's streams are matched as a collection, first those
 that are equal, then the rest by how alike they are.
 
+Before `NORMALIZERS`, every spelling of the run's base temporary directory the capture
+recorded (`import_tests.tools.sql_capture.hook.RUN_RECORD_FILE`) is replaced wherever it
+appears, in a statement, a parameter or a process's command line, so two runs given
+different ``--basetemp`` directories compare equal. A capture without that record has
+only pytest's default directories replaced, by their shape.
+
 **What is not compared.** Rows the server returned, and the time a statement took. A
 capture holds what was sent.
 """
@@ -33,6 +39,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from import_tests.tools.sql_capture import hook
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -162,8 +170,8 @@ NORMALIZERS = (
     # The name `tempfile.mkstemp` gives a bulk load's scratch file: the table's name, then
     # eight characters chosen at random, then the suffix the load asked for.
     _replacing('scratch file name (random part)', r'_[a-z0-9_]{8}\.tsv', '_<RANDOM>.tsv'),
-    # The directory pytest makes for a session, which holds the run's scratch files and
-    # configuration.
+    # The directory pytest makes for a session when no --basetemp names one, which holds
+    # the run's scratch files and configuration, for a capture that recorded none.
     _replacing(
         'pytest temporary directory',
         r'/[^\s\'"]*?pytest-of-[^/\s\'"]+/pytest-\d+',
@@ -193,6 +201,39 @@ NORMALIZERS = (
     # The order of the images of an observation's preview, which comes from a Python set.
     Normalizer('preview image order', _sorted_viewables),
 )
+
+
+#: What the run's recorded base temporary directory is replaced with, and what its
+#: replacements are counted under.
+RECORDED_BASETEMP = '<PYTEST_TMP>'
+RECORDED_BASETEMP_NAMING = 'base temporary directory, as the run recorded it'
+
+
+def recorded_basetemp(directory: Path) -> Normalizer:
+    """Return the normalizer that replaces a capture's recorded base temporary directory.
+
+    Parameters:
+        directory: A capture directory.
+
+    Returns:
+        A normalizer replacing each spelling `hook.RUN_RECORD_FILE` lists, the longest
+        first so that one spelling inside another is not half replaced; one that replaces
+        nothing when the capture has no record.
+    """
+    path = directory / hook.RUN_RECORD_FILE
+    spellings: list[str] = []
+    if path.exists():
+        spellings = json.loads(path.read_text(encoding='utf-8'))[hook.RUN_RECORD_BASETEMP]
+    ordered = sorted(spellings, key=len, reverse=True)
+
+    def apply(line: str) -> tuple[str, int]:
+        replaced = 0
+        for spelling in ordered:
+            replaced += line.count(spelling)
+            line = line.replace(spelling, RECORDED_BASETEMP)
+        return line, replaced
+
+    return Normalizer(RECORDED_BASETEMP_NAMING, apply)
 
 
 #: A server-wide lock's name, which `opus_import.importdb.lock_name` makes from a hash of
@@ -239,6 +280,7 @@ TIMING_DEPENDENT_TESTS = frozenset(
         'import_tests/test_coordinator.py::test_an_importer_whose_lock_connection_is_killed_aborts_its_bundle',
         'import_tests/test_coordinator.py::test_no_reader_sees_an_importer_before_it_holds_its_lock',
         'import_tests/test_generations.py::test_the_closing_invocations_write_the_pending_generation_alone',
+        'import_tests/test_generations.py::test_a_writer_of_the_served_rows_holds_a_begin_off',
         'import_tests/test_concurrent_import.py::test_an_importer_that_finds_nothing_waits_for_a_registration_in_progress',
     }
 )
@@ -301,18 +343,22 @@ def _escape(text: str) -> str:
     return text.replace('\\', '\\\\').replace('\n', '\\n').replace('\t', '\\t')
 
 
-def _normalize(text: str, applications: Counter[str]) -> str:
-    """Apply `NORMALIZERS` in order, counting each normalization's matches."""
-    for normalizer in NORMALIZERS:
+def _normalize(
+    text: str, applications: Counter[str], normalizers: Sequence[Normalizer] = NORMALIZERS
+) -> str:
+    """Apply normalizers in order, `NORMALIZERS` by default, counting each one's matches."""
+    for normalizer in normalizers:
         text, count = normalizer.apply(text)
         applications[normalizer.name] += count
     return text
 
 
-def _process_name(argv: Sequence[str], applications: Counter[str]) -> str:
+def _process_name(
+    argv: Sequence[str], applications: Counter[str], normalizers: Sequence[Normalizer]
+) -> str:
     """Return a process's name: what it ran, without where the checkout is."""
     program = Path(argv[0]).parent.name + '/' + Path(argv[0]).name if argv else '?'
-    return _normalize(' '.join([program, *argv[1:]]), applications)
+    return _normalize(' '.join([program, *argv[1:]]), applications, normalizers)
 
 
 def _number_locks(lines: Sequence[str], applications: Counter[str]) -> tuple[str, ...]:
@@ -347,6 +393,7 @@ def load_capture(directory: Path) -> Capture:
         The capture, normalized.
     """
     capture = Capture()
+    normalizers = (recorded_basetemp(directory), *NORMALIZERS)
     grouped: dict[str, dict[tuple[str, int], list[str]]] = {}
     names: dict[str, dict[tuple[str, int], str]] = {}
     for path in sorted(directory.glob('*.jsonl')):
@@ -355,14 +402,16 @@ def load_capture(directory: Path) -> Capture:
             for line in stream:
                 record = json.loads(line)
                 if 'process' in record:
-                    process = _process_name(record['process']['argv'], capture.applications)
+                    process = _process_name(
+                        record['process']['argv'], capture.applications, normalizers
+                    )
                     continue
                 key = (path.name, record['conn'])
-                test = _normalize(record['test'], capture.applications)
+                test = _normalize(record['test'], capture.applications, normalizers)
                 text = f'{record["kind"]}\t{_escape(record["sql"] or "")}\t'
                 text += _escape(record['params'] or '')
                 grouped.setdefault(test, {}).setdefault(key, []).append(
-                    _normalize(text, capture.applications)
+                    _normalize(text, capture.applications, normalizers)
                 )
                 names.setdefault(test, {})[key] = process
     for test, by_key in grouped.items():
@@ -557,6 +606,8 @@ def report(
         f'B: {len(second.tests)} tests, {second.stream_count()} streams, '
         f'{second.statement_count()} statements',
         'normalizations applied (A, B):',
+        f'  {RECORDED_BASETEMP_NAMING}: {first.applications[RECORDED_BASETEMP_NAMING]}, '
+        f'{second.applications[RECORDED_BASETEMP_NAMING]}',
     ]
     out.extend(
         f'  {n.name}: {first.applications[n.name]}, {second.applications[n.name]}'

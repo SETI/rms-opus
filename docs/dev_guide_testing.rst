@@ -216,7 +216,13 @@ never holds; the order in which several connections sent their statements, which
 race, though the order within one connection is compared; and the values that differ
 between two runs of the same code -- process ids, clock values, temporary file names, the
 order of a set -- which ``import_tests.tools.sql_capture.compare.NORMALIZERS`` lists with
-the reason for each. A server-wide lock's name hashes the schema's name, so it is replaced
+the reason for each. The run's base temporary directory, which the run's paths start
+with, is one of those values, and is not guessed at: the plugin writes the directory the
+run used, under every spelling the run may hold (resolved, and as ``--basetemp`` named
+it), to ``run.json`` in the capture directory, and the comparer replaces each
+wherever it appears, in a statement, a parameter or a process's command line, and counts
+the replacements. Two runs given different ``--basetemp`` directories therefore compare
+equal as they are. A server-wide lock's name hashes the schema's name, so it is replaced
 by a number for its first use on its connection: a change that made two locks one, or
 one lock two, shows, and a change to what a lock is named does not.
 

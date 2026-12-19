@@ -46,6 +46,15 @@ from typing import Any
 #: it set and the driver importable records; one without records nothing.
 CAPTURE_DIR_ENV_VAR = 'OPUS_SQL_CAPTURE_DIR'
 
+#: The file in the capture directory that describes the run as a whole: a JSON object
+#: whose ``basetemp`` lists the pytest process's base temporary directory, as pytest
+#: resolved it and, when ``--basetemp`` named it otherwise, as it was named. The plugin
+#: writes it; the comparer reads it.
+RUN_RECORD_FILE = 'run.json'
+
+#: The key of `RUN_RECORD_FILE` that lists the base temporary directory's spellings.
+RUN_RECORD_BASETEMP = 'basetemp'
+
 #: What pytest keeps the running test's id and phase in.
 CURRENT_TEST_ENV_VAR = 'PYTEST_CURRENT_TEST'
 

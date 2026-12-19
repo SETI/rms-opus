@@ -10,11 +10,14 @@ The plugin installs the hook in the pytest process and puts the directory that h
 ``sitecustomize.py`` on ``PYTHONPATH``, so that every Python process the suite starts
 records too. It records nothing about a test but its id: each statement carries
 ``PYTEST_CURRENT_TEST`` as it is sent, and a subprocess carries the value it was started
-under.
+under. About the run it records one thing, in `hook.RUN_RECORD_FILE`: pytest's base
+temporary directory, which the run's paths start with and which differs between two runs,
+so that the comparer replaces exactly that directory and not whatever looks like one.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -45,10 +48,33 @@ def pytest_configure(config: pytest.Config) -> None:
     directory = Path(named)
     if not directory.is_dir():
         raise pytest.UsageError(f'{directory} is not a directory')
-    if any(directory.glob('*.jsonl')):
+    if any(directory.glob('*.jsonl')) or (directory / hook.RUN_RECORD_FILE).exists():
         raise pytest.UsageError(f'{directory} already holds a capture')
     hook.install_for_driver(str(directory))
     existing = os.environ.get(PYTHONPATH_ENV_VAR)
     os.environ[PYTHONPATH_ENV_VAR] = os.pathsep.join(
         [str(STARTUP_DIRECTORY)] + ([existing] if existing else [])
     )
+
+
+@pytest.fixture(scope='session', autouse=True)
+def _record_base_temporary_directory(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Write the run's base temporary directory to `hook.RUN_RECORD_FILE`.
+
+    Every spelling the run's statements and command line may hold is listed: the
+    directory pytest resolved, and ``--basetemp`` as it was given when that differs.
+
+    Parameters:
+        request: The fixture request, for the command line's ``--basetemp``.
+        tmp_path_factory: pytest's factory of temporary directories.
+    """
+    resolved = str(tmp_path_factory.getbasetemp())
+    spellings = [resolved]
+    given = request.config.option.basetemp
+    if given is not None and str(given) != resolved:
+        spellings.append(str(given))
+    record = {hook.RUN_RECORD_BASETEMP: spellings}
+    directory = Path(os.environ[hook.CAPTURE_DIR_ENV_VAR])
+    (directory / hook.RUN_RECORD_FILE).write_text(json.dumps(record) + '\n', encoding='utf-8')

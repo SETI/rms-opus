@@ -270,6 +270,9 @@ wrote it.
   what a brand implements. The boundaries follow what PostgreSQL adds to each: I5 adds
   to the connection and catalog hooks, I6 to the catalog and index build, I7 to rows
   and the bulk load, so no step has to move a method between modules again.
+- The chain is linear on purpose, one class per module, each the base of the next:
+  each layer uses only those below it, and a brand subclasses the last, so it inherits
+  every layer through one base and every hook it implements is one the chain declares.
 - The neutral model is `definition.py`: `table_definition(name, schema)` builds a
   frozen `TableDefinition` (name; `entries`, each a `ColumnDefinition` or a
   `UniqueConstraint`, in schema order; `keys`, the declared `TableKey`s). A column has
@@ -278,7 +281,7 @@ wrote it.
   and `form_type` (`param_info`'s). A constraint entry must read exactly
   `CONSTRAINT <name> UNIQUE (<col>,...)`. The catalog chooses the keys (keep set or
   declared) and hands both to `_create_table_statement(definition, keys, *,
-  if_not_exists)`. `key_space_bytes` still reads the raw schema; it renders nothing.
+  if_not_exists)`.
 - MySQL's `CREATE TABLE` rendered from the model equals the old render from the raw
   schema for every packaged schema, both ways of `if_not_exists`:
   `tests/opus_import/test_importdb_definition.py`.
@@ -290,9 +293,23 @@ wrote it.
 - The bulk load's refusal is `bulk_load.BulkLoadRefusedError`, raised by a brand's
   `_load_chunk`; `bulk_load_path` is the base's attribute, `BULK_LOAD_PATH_INSERT`
   by default; `BULK_LOAD_PATH_FILE` is MySQL's.
-- The grouping of key statements is not in the brand: `_group_keys` is in
-  `steps/do_indexes.py`, and I3 left it there. Moving it is a hook returning a table's
-  `IndexStatement`s from its keys and the space budget; MySQL's would be today's
-  grouping, PostgreSQL's one statement a key.
+- The grouping of key statements is the brand's: `add_keys_statements(table_name,
+  schema, keys, space_budget) -> list[IndexStatement]` on `ImportDBIndexBuild`. The
+  step (`steps/do_indexes.py`) keeps which tables, which keys are missing, the
+  ANALYZE first, the foreign keys, the pool, the order and the logging. MySQL's is the
+  grouping the step had (each key's estimate read in order, keys taken in order into
+  one `ALTER TABLE` until the next would pass the budget); `key_space_bytes` and
+  `add_keys_statement` are MySQL's own now, not abstract. Every brand labels a
+  statement with `index_build.key_label`, so timings name keys alike across brands.
+  The hook takes the raw schema, for the estimate. PostgreSQL's is free to give one
+  statement a key. `tests/opus_import/test_importdb_key_statements.py` pins MySQL's
+  statements, labels, estimates and row-count queries against the step's former
+  grouping for every packaged schema under four budgets.
+- The capture records the run's pytest base temporary directory (`run.json` in the
+  capture directory, every spelling: resolved and as `--basetemp` gave it) and the
+  comparer replaces it wherever it appears, counted as "base temporary directory, as
+  the run recorded it". Two captures under different `--basetemp` compare equal as they
+  are. A capture taken before this has no record, and only pytest's default
+  directories are replaced in it, by shape.
 - `mysql.py` is over 1000 lines still. The type tables with `_column_clause` and
   `_read_columns`, and the row statements, are the parts that would split off whole.

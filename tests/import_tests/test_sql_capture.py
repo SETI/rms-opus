@@ -6,6 +6,8 @@ server is needed; the comparer is tried on captures written by hand.
 
 import json
 import os
+import subprocess  # nosec B404 - the test runs this interpreter on its own test file
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -353,3 +355,116 @@ def test_a_timing_dependent_test_is_compared_by_the_statement_texts_it_sent(
     assert compare.compare(base, compare.load_capture(longer)) == []
     (difference,) = compare.compare(base, compare.load_capture(different))
     assert difference.only_b == ('execute\tZ\t()',)
+
+
+def _write_capture_under(directory: Path, basetemp: str | None, *spellings: str) -> Path:
+    """Write a capture of a run under a base temporary directory, with or without its record.
+
+    The process's command line, a statement's text and a parameter each hold the directory.
+
+    Parameters:
+        directory: Where the capture goes.
+        basetemp: The directory the run's paths start with.
+        spellings: What the run record lists; none writes no record.
+
+    Returns:
+        The directory.
+    """
+    _write_capture(
+        directory,
+        [
+            _statement(f"LOAD DATA LOCAL INFILE '{basetemp}/main0/rows.tsv'"),
+            _statement('INSERT INTO t VALUES (%s)', f"['{basetemp}/main0/logs/import.log']"),
+        ],
+    )
+    path = directory / '1-1.jsonl'
+    _, *rest = path.read_text().splitlines()
+    argv = ['/anywhere/pytest/__main__.py', 'import_tests', f'--basetemp={basetemp}']
+    path.write_text('\n'.join([json.dumps({'process': {'pid': 1, 'argv': argv}}), *rest]) + '\n')
+    if spellings:
+        record = {hook.RUN_RECORD_BASETEMP: list(spellings)}
+        (directory / hook.RUN_RECORD_FILE).write_text(json.dumps(record))
+    return directory
+
+
+def test_the_recorded_base_temporary_directory_is_replaced_wherever_it_appears(
+    tmp_path: Path,
+) -> None:
+    """Two runs under different --basetemp directories are equal, each replacement counted:
+    two in the statements and one in the command line."""
+    first = _write_capture_under(tmp_path / 'a', '/scratch/run_a', '/scratch/run_a')
+    second = _write_capture_under(tmp_path / 'b', '/elsewhere/b', '/elsewhere/b')
+    one, two = compare.load_capture(first), compare.load_capture(second)
+
+    assert compare.compare(one, two) == []
+    assert one.applications[compare.RECORDED_BASETEMP_NAMING] == 3
+    assert two.applications[compare.RECORDED_BASETEMP_NAMING] == 3
+    text = compare.report(one, two, [])
+    assert f'  {compare.RECORDED_BASETEMP_NAMING}: 3, 3' in text
+
+
+def test_without_a_run_record_a_chosen_base_temporary_directory_is_a_difference(
+    tmp_path: Path,
+) -> None:
+    """Nothing is guessed from the text: an unrecorded directory stays as it was sent."""
+    first = _write_capture_under(tmp_path / 'a', '/scratch/run_a')
+    second = _write_capture_under(tmp_path / 'b', '/elsewhere/b')
+    one, two = compare.load_capture(first), compare.load_capture(second)
+
+    assert compare.compare(one, two) != []
+    assert one.applications[compare.RECORDED_BASETEMP_NAMING] == 0
+
+
+def test_a_spelling_inside_another_is_replaced_after_it(tmp_path: Path) -> None:
+    """The longest spelling goes first, so a resolved path that extends the one given on
+    the command line is replaced whole rather than leaving its tail."""
+    first = _write_capture_under(
+        tmp_path / 'a', '/scratch/run/real', '/scratch/run', '/scratch/run/real'
+    )
+    second = _write_capture_under(tmp_path / 'b', '/elsewhere/b', '/elsewhere/b')
+
+    assert compare.compare(compare.load_capture(first), compare.load_capture(second)) == []
+
+
+def test_the_plugin_records_the_base_temporary_directory(tmp_path: Path) -> None:
+    """A run of pytest with the plugin writes the run record, and refuses to write a second
+    run into the same directory."""
+    pytest.importorskip('MySQLdb')
+    root = Path(__file__).resolve().parents[2]
+    capture = tmp_path / 'capture'
+    capture.mkdir()
+    basetemp = tmp_path / 'base'
+    (tmp_path / 'test_one.py').write_text('def test_one() -> None:\n    pass\n')
+    (tmp_path / 'pytest.ini').write_text('[pytest]\n')
+    environment = {
+        **os.environ,
+        hook.CAPTURE_DIR_ENV_VAR: str(capture),
+        'PYTHONPATH': os.pathsep.join([str(root), str(root / 'src')]),
+    }
+    command = [
+        sys.executable,
+        '-m',
+        'pytest',
+        '-q',
+        '-p',
+        'no:cacheprovider',
+        '-p',
+        'import_tests.tools.sql_capture.plugin',
+        '-c',
+        str(tmp_path / 'pytest.ini'),
+        f'--basetemp={basetemp}',
+        str(tmp_path / 'test_one.py'),
+    ]
+
+    first = subprocess.run(  # nosec B603 - this interpreter and the test's own file
+        command, env=environment, capture_output=True, text=True, check=False
+    )
+
+    assert first.returncode == 0, first.stdout + first.stderr
+    record = json.loads((capture / hook.RUN_RECORD_FILE).read_text())
+    assert record == {hook.RUN_RECORD_BASETEMP: [str(basetemp.resolve())]}
+    again = subprocess.run(  # nosec B603 - this interpreter and the test's own file
+        command, env=environment, capture_output=True, text=True, check=False
+    )
+    assert again.returncode != 0
+    assert 'already holds a capture' in again.stdout + again.stderr

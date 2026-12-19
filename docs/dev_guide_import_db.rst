@@ -138,10 +138,9 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
         class ImportDBIndexBuild {
             <<abstract>>
             +build_indexes()
-            +add_keys_statement()*
+            +add_keys_statements()*
             +add_foreign_key_statement()*
             +add_foreign_keys()*
-            +key_space_bytes()*
             +index_space_budget()*
             +read_table_keys()*
         }
@@ -445,13 +444,20 @@ the layers call. The docstrings in ``src/opus_import/importdb/`` give each full 
    * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.read_table_keys`\ ``()``
      - Every table's keys as the server reports them, as
        :class:`~opus_import.table_keys.TableKey` values.
-   * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_keys_statement`\ ``(table_name, keys)`` / :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_foreign_key_statement`\ ``(table_name, key)``
-     - One statement that adds plain keys to a table, or one foreign key.
+   * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_keys_statements`\ ``(table_name, schema, keys, space_budget)``
+     - The statements that add a table's plain keys: which keys share a statement is the
+       brand's, each statement carrying its estimated space and sort, how many indexes it
+       builds, and :func:`~opus_import.importdb.index_build.key_label` of its keys, so
+       that every brand's timings name keys alike. Under a budget no statement's estimate
+       passes it unless it adds one key that alone does. The MySQL brand estimates each
+       key in order and takes the keys in order into one ``ALTER TABLE`` until the next
+       would pass the budget.
+   * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_foreign_key_statement`\ ``(table_name, key)``
+     - One statement that adds a foreign key.
    * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_foreign_keys`\ ``(statements)``
      - Add foreign keys one at a time without checking the rows already there.
-   * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.key_space_bytes`\ ``(table_name, schema, key)`` / :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.index_space_budget`\ ``(server_tmpdir)``
-     - A key build's estimated temporary space, and the budget the builds running at
-       once share, or None for none.
+   * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.index_space_budget`\ ``(server_tmpdir)``
+     - The temporary space the builds running at once share, or None for none.
    * - :meth:`~opus_import.importdb.connection.ImportDBConnection.close`\ ``()``
      - Close the connection.
    * - :meth:`~opus_import.importdb.connection.ImportDBConnection.socket_descriptor`\ ``()``
