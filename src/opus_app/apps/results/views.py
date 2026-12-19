@@ -65,7 +65,7 @@ from opus_app.apps.search.views import (
     selector_label,
     url_to_search_params,
 )
-from opus_app.apps.tools import sql_builder
+from opus_app.apps.tools import sql_builder, sql_text
 from opus_app.apps.tools.app_utils import (
     Http400Error,
     api_view,
@@ -1226,10 +1226,8 @@ def api_get_product_types_for_opus_id(request: HttpRequest, opus_id: str) -> Htt
     # The served observation's files: an unserved generation may hold the same OPUS ID.
     _join_served_observations(select, from_source)
     select.add_where(
-        sql_builder.binary_op(
-            sql_builder.column('opus_id', 'obs_files'),
-            '=',
-            sql_builder.value(sql_builder.ascii_comparable(opus_id)),
+        sql_text.text_equals(
+            sql_builder.column('opus_id', 'obs_files'), sql_builder.ascii_comparable(opus_id)
         )
     )
 
@@ -1750,17 +1748,16 @@ def get_search_results_chunk(
                             sql_builder.column('id', 'obs_general'),
                             sql_builder.column('obs_general_id', 'cart'),
                         ),
-                        sql_builder.binary_op(
-                            sql_builder.column('session_id', 'cart'),
-                            '=',
-                            sql_builder.value(session_id),
-                        ),
+                        sql_text.text_equals(sql_builder.column('session_id', 'cart'), session_id),
                     ],
                     'AND',
                 ),
             )
 
-        select.add_order_by(sql_builder.column('sort_order', sql_builder.SEARCH_RESULTS_ALIAS))
+        # sort_order is part of search_results' primary key, so never NULL.
+        select.add_order_by(
+            sql_builder.column('sort_order', sql_builder.SEARCH_RESULTS_ALIAS), nullable=False
+        )
     else:
         # This is for a cart
         order_params, order_descending_params = parse_order_slug(all_order)
@@ -1811,9 +1808,7 @@ def get_search_results_chunk(
                 sql_builder.column('id', 'obs_general'),
                 sql_builder.column('obs_general_id', 'cart'),
             ),
-            sql_builder.binary_op(
-                sql_builder.column('session_id', 'cart'), '=', sql_builder.value(session_id)
-            ),
+            sql_text.text_equals(sql_builder.column('session_id', 'cart'), session_id),
         ]
         if ignore_recycle_bin:
             cart_conditions.append(

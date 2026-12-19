@@ -15,6 +15,11 @@ Prerequisites
 
       sudo apt-get install pkg-config default-libmysqlclient-dev build-essential
 
+* **A PostgreSQL server**, only to run the web application or the integration suite on
+  PostgreSQL; the ``dev`` extra brings its driver. Its database is a copy of a MySQL
+  import, which the benchmark harness's ``brand_copy`` loads in
+  :ref:`the application layout <dev_guide_benchmarks_application_layout>`; the import
+  pipeline writes MySQL alone.
 * **memcached**, if you want the web application's caching to behave the way a server
   does. It is not needed to run the tests.
 * **wkhtmltopdf**, only if you want the help pages' PDF downloads to work, and only a
@@ -40,8 +45,8 @@ A development checkout
 ``--upgrade-deps`` brings the environment's own copies of pip and setuptools up to date,
 which ``pip-audit`` checks along with everything else installed. The ``dev`` extra
 installs the test suite's dependencies, every checking tool this repository gates on,
-and (through ``rms-opus[docs]``) Sphinx and its extensions, so one install covers
-everything below.
+(through ``rms-opus[docs]``) Sphinx and its extensions, and (through
+``rms-opus[postgresql]``) the PostgreSQL driver, so one install covers everything below.
 
 This chapter is the **development** installation. Bringing up a server -- installing the
 released distribution from PyPI, writing a configuration file, creating a database and
@@ -264,8 +269,9 @@ the golden-response API suite, the live-database Django suites, and
 coverage gate measures what all of them reach together. It is what proves that a
 refactor did not change what OPUS answers.
 
-The lint, unit, import and integration jobs all install the same thing a developer does,
-``pip install -e ".[dev]"`` -- **Docs** installs ``".[docs]"`` and **Package**
+The unit, import and integration jobs all install the same thing a developer does,
+``pip install -e ".[dev]"`` -- **Run Lint** adds the ``benchmarks`` extra, so that the
+checkers see the harness as it runs, **Docs** installs ``".[docs]"`` and **Package**
 deliberately installs the built wheel instead of the project. No job installs from a
 lock file, so the integration job logs ``pip freeze``, which is where to look when a
 check that passed yesterday fails today.

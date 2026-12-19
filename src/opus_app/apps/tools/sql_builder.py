@@ -23,52 +23,54 @@ by inspection:
 
 * **Identifiers are quoted and validated.** Every table, column and alias goes
   through :func:`quote_identifier`, which rejects anything outside
-  ``[A-Za-z0-9_]`` before handing the name to the database backend's quoting.
-  Django's ``quote_name`` wraps a name in backticks but does not escape a backtick
-  *inside* it, so validation, not quoting, is what closes that hole. It matters
-  here because several identifiers are computed at runtime: the column names that come
-  from the ``param_info`` table.
+  ``[A-Za-z0-9_]`` before the dialect quotes it. Neither brand's quoting escapes a
+  quote character *inside* a name, so validation, not quoting, is what closes that
+  hole. It matters here because several identifiers are computed at runtime: the
+  column names that come from the ``param_info`` table.
 * **Values are always parameters.** Anything that is data is rendered as ``%s``
   and collected into a parameter list; the module never formats a value into SQL
   text. There are exactly **two** exceptions, and both are numbers that shape the
   statement rather than data it operates on, so both are checked with
   ``isinstance(..., int)`` before being rendered literally: ``LIMIT``/``OFFSET``
-  (see :meth:`Select.limit`) and the ``MAX_EXECUTION_TIME`` optimizer hint (given to
-  the :class:`Select` constructor).
+  (see :meth:`Select.limit`) and the statement time limit (given to the
+  :class:`Select` constructor), which MySQL's ``MAX_EXECUTION_TIME`` optimizer hint
+  carries.
 
-  Note that "MySQL will not accept a placeholder there" would be the wrong reason,
-  at least for ``LIMIT``: the server takes one, and so does mysqlclient given an
-  ``int``. What mysqlclient does *not* take is a ``LIMIT`` parameter that is not a
-  number, because it interpolates client-side and quotes anything else, producing
-  ``LIMIT '1'`` and a syntax error. The ``isinstance`` check is therefore the actual
-  guarantee, and rendering the value literally states that rather than leaning on
-  the driver's type handling.
+  ``LIMIT`` is literal although MySQL and mysqlclient both take an ``int`` placeholder
+  there: mysqlclient interpolates client-side and quotes anything that is not a number,
+  producing ``LIMIT '1'`` and a syntax error. The ``isinstance`` check is therefore the
+  guarantee, and the literal states it rather than leaning on the driver's types.
 * **Parameters come out in placeholder order.** A statement is rendered in a fixed
   clause order and each clause contributes its parameters at the point its
   placeholders appear, so a caller cannot get the ordering wrong by appending a
   parameter to the wrong list.
 
+Every construct whose text depends on the database brand -- identifier quoting, the
+join and index hints, the time limit, ``IN`` with a sequence parameter, ``REPLACE
+INTO``, the multi-table ``DELETE``, JSON, longitude arithmetic and the place of NULL in a
+sort -- is rendered by the dialect of the connection's brand
+(`opus_app.apps.tools.sql_dialect`). The statement's structure, and so the order of its
+parameters, is the same on every brand. How text compares, and the listing of a
+column's distinct values, are built from these expressions by
+`opus_app.apps.tools.sql_text`.
+
 The rendering conventions (a comma with no following space between list items,
 ``=`` with no surrounding spaces between two columns, spaces around an operator
-that compares a column with a parameter) reproduce the SQL these call sites
-already emitted, so the refactor that introduced this module is verifiable
-against the SQL text the integration suite pins.
+that compares a column with a parameter) are the SQL text the integration suite
+pins.
 
-The expression layer is deliberately small: it grew from the call sites in
-``search``, ``results``, ``cart``, ``metadata`` and ``tools``, and it has no
-constructs those call sites do not use.
+The expression layer is deliberately small: it has no construct that its call sites
+in ``search``, ``results``, ``cart``, ``metadata`` and ``tools`` do not use.
 """
 
 import re
-import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from django.db import connection
-
+from opus_app.apps.tools import sql_dialect
+from opus_app.apps.tools.sql_dialect import SEPARATOR
 from opus_import import list_junctions
-from opus_support import UNSTORED_ASCII_CHARACTER
 
 #: The only identifier shape OPUS uses. Table, column and alias names come from
 #: the generated models, from the `param_info` table, and from names computed at
@@ -79,10 +81,6 @@ _IDENTIFIER_RE = re.compile(r'\A[A-Za-z0-9_]+\Z')
 #: Operators that may appear between two rendered expressions. Restricting the set
 #: means `binary_op` cannot be handed arbitrary SQL text through its operator.
 _BINARY_OPERATORS = frozenset(['=', '<', '<=', '>', '>=', '+', '-', 'LIKE', 'NOT LIKE', 'RLIKE'])
-
-#: How the items of a list are separated. No space: the suites assert the exact SQL
-#: text of statements built here, so the separator is pinned rather than free.
-_SEPARATOR = ','
 
 #: The alias one search's rows of ``search_results`` are joined under
 #: (`search_results_source`), whose ``id`` is the observation's ``obs_general.id`` and
@@ -101,7 +99,8 @@ def quote_identifier(name: str) -> str:
         name: The table, column or alias name to quote.
 
     Returns:
-        The name quoted by the database backend (backticks on MySQL).
+        The name quoted by the dialect, in backticks on MySQL and in double quotes on
+        PostgreSQL.
 
     Raises:
         SQLIdentifierError: If the name is not a string made up solely of ASCII
@@ -109,7 +108,7 @@ def quote_identifier(name: str) -> str:
     """
     if not isinstance(name, str) or not _IDENTIFIER_RE.match(name):
         raise SQLIdentifierError(f'Unsafe SQL identifier: {name!r}')
-    return connection.ops.quote_name(name)
+    return sql_dialect.current().quote_identifier(name)
 
 
 class Expr(NamedTuple):
@@ -165,6 +164,11 @@ def ascii_comparable(text: str, *, compatibility: bool = True) -> str:
     `opus_support.UNSTORED_ASCII_CHARACTER` and matches only itself, which no stored
     value holds.
 
+    The folding is the same on both brands (`opus_app.apps.tools.sql_dialect`): a
+    PostgreSQL ASCII column holds the same ASCII text, compared through
+    `opus_app.apps.tools.sql_text.text_equals`, `opus_app.apps.tools.sql_text.text_in` and
+    `opus_app.apps.tools.sql_text.text_like`, which ignore case as MySQL's collation does.
+
     Parameters:
         text: A value the caller gave, to be bound as a parameter.
         compatibility: True to decompose compatibility characters as well (NFKD), for a
@@ -174,12 +178,7 @@ def ascii_comparable(text: str, *, compatibility: bool = True) -> str:
     Returns:
         The folded text, in ASCII.
     """
-    decomposed = unicodedata.normalize('NFKD' if compatibility else 'NFD', text)
-    return ''.join(
-        c if c.isascii() else UNSTORED_ASCII_CHARACTER
-        for c in decomposed
-        if not unicodedata.combining(c)
-    )
+    return sql_dialect.ascii_comparable(text, compatibility=compatibility)
 
 
 def ascii_collation_key(text: str) -> str:
@@ -210,7 +209,7 @@ def _function(func_name: str, *args: Expr) -> Expr:
     params: list[Any] = []
     for arg in args:
         params += arg.params
-    rendered = _SEPARATOR.join(arg.sql for arg in args)
+    rendered = SEPARATOR.join(arg.sql for arg in args)
     return Expr(f'{func_name}({rendered})', params)
 
 
@@ -235,27 +234,26 @@ def max_of(expr: Expr) -> Expr:
 
 
 def json_extract_first(expr: Expr) -> Expr:
-    """Return `JSON_EXTRACT(expr, "$[0]")`, the first element of a JSON array.
+    """Return the first element of a JSON array of integers, compared as an integer.
 
-    A MULTIGROUP field has no single value to sort or join on, so the first
+    Renders `JSON_EXTRACT(expr, "$[0]")` on MySQL and `(expr->>0)::integer` on
+    PostgreSQL. A MULTIGROUP field has no single value to sort or join on, so the first
     element of its list stands in for it.
     """
-    return Expr(f'JSON_EXTRACT({expr.sql}, "$[0]")', list(expr.params))
+    return Expr(sql_dialect.current().json_first_element(expr.sql), list(expr.params))
 
 
 def angular_separation(longitude_column: Expr, target_longitude: float) -> Expr:
     """Return the angular distance in degrees between a column and a longitude.
 
-    Renders `ABS(MOD(%s - <column> + 540., 360.) - 180.)`, which maps the
+    Renders `ABS(MOD(%s - <column> + 540., 360.) - 180.)` on MySQL, which maps the
     difference of two angles into [0, 180] regardless of how either one wraps
-    through 360 degrees. Longitude searches compare this distance against the
-    half-width of the user's range and of the observation's own range, which is
-    what makes a search that straddles 0 degrees work.
+    through 360 degrees, and the same arithmetic in ``double precision`` on PostgreSQL
+    (`opus_app.apps.tools.sql_dialect.PostgreSQLDialect.angular_separation`). Longitude
+    searches compare this distance against the half-width of the user's range and of the
+    observation's own range, which is what makes a search that straddles 0 degrees work.
     """
-    return Expr(
-        f'ABS(MOD(%s - {longitude_column.sql} + 540., 360.) - 180.)',
-        [target_longitude, *longitude_column.params],
-    )
+    return Expr(*sql_dialect.current().angular_separation(longitude_column, target_longitude))
 
 
 def binary_op(left: Expr, operator: str, right: Expr) -> Expr:
@@ -268,10 +266,12 @@ def binary_op(left: Expr, operator: str, right: Expr) -> Expr:
 
     Raises:
         ValueError: If the operator is not one this module renders.
+        NotImplementedError: For ``LIKE``, ``NOT LIKE`` and ``RLIKE`` on PostgreSQL.
     """
     if operator not in _BINARY_OPERATORS:
         raise ValueError(f'Unsupported SQL operator: {operator!r}')
-    return Expr(f'{left.sql} {operator} {right.sql}', list(left.params) + list(right.params))
+    rendered = sql_dialect.current().operator(operator)
+    return Expr(f'{left.sql} {rendered} {right.sql}', list(left.params) + list(right.params))
 
 
 def columns_equal(left: Expr, right: Expr) -> Expr:
@@ -293,19 +293,21 @@ def is_null(expr: Expr) -> Expr:
 
 def in_values(expr: Expr, vals: list[Any]) -> Expr:
     """Return `expr IN (%s,...)` with one placeholder per value."""
-    placeholders = _SEPARATOR.join(['%s'] * len(vals))
+    placeholders = SEPARATOR.join(['%s'] * len(vals))
     return Expr(f'{expr.sql} IN ({placeholders})', list(expr.params) + list(vals))
 
 
 def in_sequence(expr: Expr, vals: list[Any] | tuple[Any, ...]) -> Expr:
-    """Return `expr IN %s`, passing the whole sequence as one parameter.
+    """Return the condition that `expr` is one of a sequence, passed as one parameter.
 
-    mysqlclient expands a list or tuple parameter into a parenthesized list, so
-    this renders the same statement as `in_values` while keeping the sequence a
-    single parameter. It is what the call sites that pass an opus_id list already
-    used.
+    Renders `expr IN %s` on MySQL, with the sequence as given: mysqlclient expands a
+    list or tuple parameter into a parenthesized list, so this selects what `in_values`
+    does while keeping the sequence a single parameter. Renders `expr = ANY(%s)` on
+    PostgreSQL, with the sequence as a list, which psycopg binds as an array. Either way
+    the sequence is the one parameter after the expression's own.
     """
-    return Expr(f'{expr.sql} IN %s', [*expr.params, vals])
+    sql, params = sql_dialect.current().in_sequence(expr.sql, vals)
+    return Expr(sql, [*expr.params, *params])
 
 
 def between(expr: Expr, low: Any, high: Any) -> Expr:
@@ -341,15 +343,13 @@ def row_number(order_terms: Sequence[tuple[Expr, bool | None]]) -> Expr:
     """
     if not order_terms:
         return Expr('ROW_NUMBER() OVER ()', [])
+    dialect = sql_dialect.current()
     terms: list[str] = []
     params: list[Any] = []
     for expr, descending in order_terms:
-        term = expr.sql
-        if descending is not None:
-            term += ' DESC' if descending else ' ASC'
-        terms.append(term)
+        terms.append(expr.sql + dialect.order_direction(descending))
         params += expr.params
-    return Expr(f'ROW_NUMBER() OVER (ORDER BY {_SEPARATOR.join(terms)})', params)
+    return Expr(f'ROW_NUMBER() OVER (ORDER BY {SEPARATOR.join(terms)})', params)
 
 
 def parenthesize(expr: Expr) -> Expr:
@@ -442,7 +442,9 @@ class AliasedTable:
     category, under the category's name.
 
     `ignore_for_group_by` names keys the server is not to use for the statement's
-    grouping, rendered as MySQL's `IGNORE INDEX FOR GROUP BY (...)` after the alias.
+    grouping, rendered as MySQL's `IGNORE INDEX FOR GROUP BY (...)` after the alias. The
+    hint changes no row the statement reads, and PostgreSQL, which has no index hints,
+    renders nothing for it.
     """
 
     table: str
@@ -453,8 +455,8 @@ class AliasedTable:
         """Return the `(sql, params)` of this source as it appears in a FROM clause."""
         sql = f'{quote_identifier(self.table)} AS {quote_identifier(self.alias)}'
         if self.ignore_for_group_by:
-            keys = ','.join(quote_identifier(key) for key in self.ignore_for_group_by)
-            sql += f' IGNORE INDEX FOR GROUP BY ({keys})'
+            keys = SEPARATOR.join(quote_identifier(key) for key in self.ignore_for_group_by)
+            sql += sql_dialect.current().ignore_index_for_group_by(keys)
         return sql, []
 
 
@@ -531,16 +533,13 @@ def list_contains_any(table: str, column_name: str, mult_ids: Sequence[int]) -> 
     return exists(junction, where)
 
 
-#: The SQL each join kind renders as.
-_JOIN_KEYWORDS = {'INNER': 'INNER JOIN', 'LEFT': 'LEFT JOIN', 'STRAIGHT': 'STRAIGHT_JOIN'}
-
-
 @dataclass(frozen=True)
 class Join:
     """One join onto a table source."""
 
     #: 'INNER', 'LEFT', or 'STRAIGHT' for MySQL's ``STRAIGHT_JOIN``, an inner join that
-    #: reads the source it is hung on before the one it joins.
+    #: reads the source it is hung on before the one it joins; PostgreSQL renders it as a
+    #: plain inner join, which selects the same rows.
     kind: str
     #: The table name, or other `TableSource`, being joined in.
     source: TableSource
@@ -548,11 +547,13 @@ class Join:
     on: Expr
 
     def render(self) -> tuple[str, list[Any]]:
-        """Return the `(sql, params)` of this join."""
-        if self.kind not in _JOIN_KEYWORDS:
-            raise ValueError(f'Unsupported join kind: {self.kind!r}')
+        """Return the `(sql, params)` of this join.
+
+        Raises:
+            ValueError: If the kind is not one of `opus_app.apps.tools.sql_dialect.JOIN_KINDS`.
+        """
+        keyword = sql_dialect.current().join_keyword(self.kind)
         source_sql, params = _render_source(self.source)
-        keyword = _JOIN_KEYWORDS[self.kind]
         return f' {keyword} {source_sql} ON {self.on.sql}', params + list(self.on.params)
 
 
@@ -605,7 +606,8 @@ def served_observations_join(table: str) -> Join:
     order its rows come in, and reads each row's observation through the view's primary
     key. A caller hangs it only while the schema holds such rows
     (`opus_app.apps.tools.db_utils.unserved_observations_exist`); otherwise it drops
-    nothing and costs each child row the lookup.
+    nothing and costs each child row the lookup. On PostgreSQL it is a plain inner join,
+    and the planner chooses the order.
 
     Parameters:
         table: The child table, or the alias its columns are read under.
@@ -643,6 +645,7 @@ class _OrderBy(NamedTuple):
 
     expr: Expr
     descending: bool | None
+    nullable: bool
 
 
 class Select:
@@ -668,6 +671,9 @@ class Select:
                 literally, exactly as `limit` is. (mysqlclient would interpolate a
                 `%s` here, because it formats the whole query text, comments
                 included; that would be relying on an accident of the driver.)
+                PostgreSQL has no such hint and renders nothing; the caller runs the
+                statement in the dialect's
+                `opus_app.apps.tools.sql_dialect.SQLDialect.time_limit`.
         """
         self._distinct = distinct
         if max_execution_time is not None and not isinstance(max_execution_time, int):
@@ -679,6 +685,7 @@ class Select:
         self._from: list[FromSource] = []
         self._where: list[Expr] = []
         self._group_by: list[Expr] = []
+        self._selected_group_by: list[Expr] = []
         self._order_by: list[_OrderBy] = []
         self._limit: int | None = None
         self._offset: int | None = None
@@ -718,15 +725,40 @@ class Select:
         self._group_by.append(expr)
         return self
 
-    def add_order_by(self, expr: Expr, descending: bool | None = None) -> 'Select':
+    def add_selected_group_by(self, expr: Expr) -> 'Select':
+        """Group by a selected column that holds one value in each group, where the brand asks.
+
+        MySQL reads such a column in a grouped statement without its being grouped, and
+        the statement names it in no GROUP BY there; PostgreSQL refuses a column it
+        cannot prove has one value per group, so it is grouped after the other terms
+        (`opus_app.apps.tools.sql_dialect.SQLDialect.groups_every_selected_column`).
+        Grouping by it changes no group.
+
+        Parameters:
+            expr: The column.
+
+        Returns:
+            The statement.
+        """
+        self._selected_group_by.append(expr)
+        return self
+
+    def add_order_by(
+        self, expr: Expr, descending: bool | None = None, *, nullable: bool = True
+    ) -> 'Select':
         """Add an ORDER BY term and return self.
 
         Parameters:
             expr: The expression to sort on.
             descending: True for DESC, False for ASC, or None to emit no
-                direction keyword and take the server's default.
+                direction keyword and take the server's default, ascending. NULL sorts
+                first in ascending order and last in descending order on every brand
+                (`opus_app.apps.tools.sql_dialect.SQLDialect.order_direction`).
+            nullable: False when the expression is a column that cannot be NULL, whose
+                term then needs no NULL placement; on PostgreSQL that lets the column's
+                index give the order.
         """
-        self._order_by.append(_OrderBy(expr, descending))
+        self._order_by.append(_OrderBy(expr, descending, nullable))
         return self
 
     def limit(self, count: int) -> 'Select':
@@ -751,13 +783,14 @@ class Select:
 
     def build(self) -> tuple[str, list[Any]]:
         """Return the `(sql, params)` of the finished statement."""
+        dialect = sql_dialect.current()
         params: list[Any] = []
         sql = 'SELECT '
         if self._max_execution_time is not None:
-            sql += f'/*+ MAX_EXECUTION_TIME({self._max_execution_time}) */ '
+            sql += dialect.execution_time_hint(self._max_execution_time)
         if self._distinct:
             sql += 'DISTINCT '
-        sql += _SEPARATOR.join(col.sql for col in self._columns)
+        sql += SEPARATOR.join(col.sql for col in self._columns)
         for col in self._columns:
             params += col.params
 
@@ -766,27 +799,28 @@ class Select:
             source_sql, source_params = from_source.render()
             from_sql.append(source_sql)
             params += source_params
-        sql += ' FROM ' + _SEPARATOR.join(from_sql)
+        sql += ' FROM ' + SEPARATOR.join(from_sql)
 
         if self._where:
             where = join_exprs(self._where, 'AND')
             sql += f' WHERE {where.sql}'
             params += where.params
 
-        if self._group_by:
-            sql += ' GROUP BY ' + _SEPARATOR.join(g.sql for g in self._group_by)
-            for group in self._group_by:
+        group_by = list(self._group_by)
+        if dialect.groups_every_selected_column:
+            group_by += self._selected_group_by
+        if group_by:
+            sql += ' GROUP BY ' + SEPARATOR.join(g.sql for g in group_by)
+            for group in group_by:
                 params += group.params
 
         if self._order_by:
             terms: list[str] = []
             for order in self._order_by:
-                term = order.expr.sql
-                if order.descending is not None:
-                    term += ' DESC' if order.descending else ' ASC'
-                terms.append(term)
+                direction = dialect.order_direction(order.descending, nullable=order.nullable)
+                terms.append(order.expr.sql + direction)
                 params += order.expr.params
-            sql += ' ORDER BY ' + _SEPARATOR.join(terms)
+            sql += ' ORDER BY ' + SEPARATOR.join(terms)
 
         if self._limit is not None:
             sql += f' LIMIT {self._limit}'
@@ -816,22 +850,22 @@ def delete_from(table_name: str, where: Expr) -> tuple[str, list[Any]]:
 def delete_joined(target_table: str, from_source: FromSource, where: Expr) -> tuple[str, list[Any]]:
     """Return the `(sql, params)` of a DELETE that selects its rows through a join.
 
-    Renders `DELETE <target> FROM <source> ... WHERE ...`: the rows to delete come
-    from `target_table`, but which ones is decided by joining it to another table.
+    Renders `DELETE <target> FROM <source> ... WHERE ...` on MySQL: the rows to delete
+    come from `target_table`, but which ones is decided by joining it to another table.
+    PostgreSQL deletes the same rows through a subquery
+    (`opus_app.apps.tools.sql_dialect.PostgreSQLDialect.delete_joined`).
 
     Parameters:
         target_table: The table whose rows are deleted.
-        from_source: The `FromSource` naming that table and its joins.
+        from_source: The `FromSource` naming that table, under its own name, and its joins.
         where: The WHERE condition.
     """
     from_sql, from_params = from_source.render()
-    # Every interpolation is an identifier or an already-rendered clause, and identifiers are validated by quote_identifier (^[A-Za-z0-9_]+$);
-    # all values travel in from_params and where.params as %s placeholders.
-    return (
-        f'DELETE {quote_identifier(target_table)} FROM {from_sql}'  # nosec B608
-        f' WHERE {where.sql}',
-        from_params + list(where.params),
-    )
+    # Every interpolation is an identifier or an already-rendered clause, and identifiers
+    # are validated by quote_identifier; all values travel in from_params and
+    # where.params as %s placeholders.
+    sql = sql_dialect.current().delete_joined(quote_identifier(target_table), from_sql, where.sql)
+    return sql, from_params + list(where.params)
 
 
 def _quoted_column_list(column_names: tuple[str, ...] | list[str]) -> str:
@@ -839,11 +873,45 @@ def _quoted_column_list(column_names: tuple[str, ...] | list[str]) -> str:
 
     The parentheses that enclose a column list are added by the caller.
     """
-    return _SEPARATOR.join(quote_identifier(name) for name in column_names)
+    return SEPARATOR.join(quote_identifier(name) for name in column_names)
 
 
-def replace_into_values(table_name: str, column_names: tuple[str, ...] | list[str]) -> str:
-    """Return the SQL of a `REPLACE INTO <table> (...) VALUES (%s,...)`.
+def _replace_into(
+    table_name: str,
+    column_names: tuple[str, ...] | list[str],
+    source_sql: str,
+    unique_key: Sequence[str],
+) -> str:
+    """Return the dialect's write that replaces rows, from a source of new rows.
+
+    Parameters:
+        table_name: The table written to.
+        column_names: The columns the source supplies, in order.
+        source_sql: ``VALUES (...)`` or a rendered ``SELECT``.
+        unique_key: The columns of the unique key a new row replaces an existing row on.
+
+    Raises:
+        ValueError: If a column of the key is not among the columns written.
+    """
+    missing = [name for name in unique_key if name not in column_names]
+    if missing:
+        raise ValueError(f'The unique key columns {missing!r} are not among those written')
+    return sql_dialect.current().replace_into(
+        quote_identifier(table_name),
+        [quote_identifier(name) for name in column_names],
+        source_sql,
+        [quote_identifier(name) for name in unique_key],
+    )
+
+
+def replace_into_values(
+    table_name: str, column_names: tuple[str, ...] | list[str], *, unique_key: Sequence[str] = ()
+) -> str:
+    """Return the SQL of a write of rows that replace the rows holding their unique key.
+
+    Renders `REPLACE INTO <table> (...) VALUES (%s,...)` on MySQL, and `INSERT INTO
+    <table> (...) VALUES (%s,...) ON CONFLICT (<unique_key>) DO UPDATE SET ...` on
+    PostgreSQL (`opus_app.apps.tools.sql_dialect.PostgreSQLDialect.replace_into`).
 
     One placeholder per column, so the statement is what `cursor.executemany` wants:
     the caller supplies one tuple of values per row.
@@ -852,12 +920,20 @@ def replace_into_values(table_name: str, column_names: tuple[str, ...] | list[st
     an observation that is already in the cart safe against a concurrent request:
     the cart table's (session_id, obs_general_id) unique key turns the second write
     into a replacement instead of a duplicate.
+
+    Parameters:
+        table_name: The table written to.
+        column_names: The columns each row supplies, in order.
+        unique_key: The columns of the unique key a new row replaces an existing row on,
+            all among `column_names`. MySQL finds the key from the table and does not
+            name it; PostgreSQL names it, and refuses a statement given none.
+
+    Raises:
+        ValueError: If a column of the key is not among the columns written, or, on
+            PostgreSQL, if no key is given.
     """
-    placeholders = _SEPARATOR.join(['%s'] * len(column_names))
-    return (
-        f'REPLACE INTO {quote_identifier(table_name)}'
-        f' ({_quoted_column_list(column_names)}) VALUES ({placeholders})'
-    )
+    placeholders = SEPARATOR.join(['%s'] * len(column_names))
+    return _replace_into(table_name, column_names, f'VALUES ({placeholders})', unique_key)
 
 
 def insert_into_select(
@@ -872,14 +948,30 @@ def insert_into_select(
 
 
 def replace_into_select(
-    table_name: str, column_names: tuple[str, ...] | list[str], select: Select
+    table_name: str,
+    column_names: tuple[str, ...] | list[str],
+    select: Select,
+    *,
+    unique_key: Sequence[str] = (),
 ) -> tuple[str, list[Any]]:
-    """Return the `(sql, params)` of a `REPLACE INTO <table> (...) SELECT ...`."""
+    """Return the `(sql, params)` of a write of selected rows that replace existing ones.
+
+    Renders `REPLACE INTO <table> (...) SELECT ...` on MySQL and its `INSERT ... ON
+    CONFLICT` form on PostgreSQL, as `replace_into_values` does. The selected rows must
+    not hold one unique key twice: PostgreSQL refuses a statement that changes a row
+    twice, where MySQL keeps the last.
+
+    Parameters:
+        table_name: The table written to.
+        column_names: The columns the statement's columns are written to, in order.
+        select: The statement selecting the new rows.
+        unique_key: As for `replace_into_values`.
+
+    Raises:
+        ValueError: As for `replace_into_values`.
+    """
     sql, params = select.build()
-    return (
-        f'REPLACE INTO {quote_identifier(table_name)} ({_quoted_column_list(column_names)}) {sql}',
-        params,
-    )
+    return _replace_into(table_name, column_names, sql, unique_key), params
 
 
 def update(
@@ -902,6 +994,6 @@ def update(
     # every assigned value is a %s placeholder appended to params above.
     return (
         f'UPDATE {quote_identifier(table_name)} SET '  # nosec B608
-        f'{_SEPARATOR.join(sets)} WHERE {where.sql}',
+        f'{SEPARATOR.join(sets)} WHERE {where.sql}',
         params + list(where.params),
     )

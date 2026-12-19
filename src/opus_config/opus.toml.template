@@ -22,19 +22,24 @@
 
 [database]
 
-# The brand of the back-end SQL database: "MySQL" or "PostgreSQL". Only MySQL is
-# implemented. Optional; the default is "MySQL".
+# The brand of the back-end SQL database: "MySQL" or "PostgreSQL". The web
+# application runs on both; the import pipeline writes MySQL alone and refuses
+# PostgreSQL. Optional; the default is "MySQL".
 brand = "MySQL"
 
 # The host the OPUS and dictionary schemas live on. Usually "localhost".
 host = "<HOST_NAME>"
 
 # The database to connect to. MySQL ignores this and connects to `schema`
-# instead; PostgreSQL connects to this database. Optional; the default is "".
+# instead; PostgreSQL connects to this database, so with brand = "PostgreSQL" it is
+# required, must not be empty and must be at most 63 bytes of UTF-8. Optional for
+# MySQL; the default is "".
 database = ""
 
 # The namespace the OPUS tables live in: the database name under MySQL, the
-# schema name under PostgreSQL.
+# schema name under PostgreSQL, which the web application's connection puts on its
+# search_path. With brand = "PostgreSQL" it must not be empty and must be at most 63
+# bytes of UTF-8.
 schema = "<SCHEMA_NAME>"
 
 # The database user and password. This user needs most privileges, including

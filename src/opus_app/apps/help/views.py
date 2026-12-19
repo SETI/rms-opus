@@ -48,6 +48,7 @@ from opus_app.apps.tools.app_utils import (
     get_git_version,
     http404_no_request,
 )
+from opus_app.apps.tools.db_utils import text_order
 from opus_app.apps.tools.import_constants import mult_table
 
 log = logging.getLogger(__name__)
@@ -132,7 +133,7 @@ def api_bundles(request: HttpRequest, fmt: str) -> HttpResponse:
     instruments = mult_table('obs_general.instrument_id')
     for d in (
         ObsGeneral.objects.values('instrument_id', 'bundle_id')
-        .order_by('instrument_id', 'bundle_id')
+        .order_by('instrument_id', *text_order('bundle_id'))
         .distinct()
     ):
         instrument_name = instruments.rows[d['instrument_id']].label

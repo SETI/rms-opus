@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
+from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import render
 from django.template.loader import get_template
@@ -72,7 +73,7 @@ from opus_app.apps.tools.app_utils import (
     json_response,
     strip_numeric_suffix,
 )
-from opus_app.apps.tools.db_utils import lookup_pretty_value_for_mult
+from opus_app.apps.tools.db_utils import lookup_pretty_value_for_mult, text_equal_filter
 from opus_app.apps.tools.dictionary import get_def_for_tooltip, get_definition
 from opus_app.apps.tools.file_utils import (
     get_displayed_browse_products,
@@ -794,7 +795,9 @@ def api_init_detail_page(request: HttpRequest, **kwargs: str) -> HttpResponse:
     opus_id = kwargs['opus_id']
 
     try:
-        obs_general = ObsGeneral.objects.get(opus_id=sql_builder.ascii_comparable(opus_id))
+        obs_general = ObsGeneral.objects.get(
+            text_equal_filter('opus_id', sql_builder.ascii_comparable(opus_id))
+        )
     except ObjectDoesNotExist as err:
         # This OPUS ID isn't even in the database!
         raise Http404 from err
@@ -818,7 +821,12 @@ def api_init_detail_page(request: HttpRequest, **kwargs: str) -> HttpResponse:
     in_cart = True
     try:
         session_id = get_session_id(request)
-        Cart.objects.get(opus_id=obs_general.opus_id, session_id=session_id, recycled=0)
+        # The filters keep the order keyword arguments would sort into.
+        Cart.objects.get(
+            text_equal_filter('opus_id', obs_general.opus_id),
+            Q(recycled=0),
+            text_equal_filter('session_id', session_id),
+        )
     except ObjectDoesNotExist:
         in_cart = False
 
@@ -1826,7 +1834,9 @@ def api_normalize_url(request: HttpRequest) -> HttpResponse:
     if original_slugs.get('detail'):
         opus_id = original_slugs['detail']
         try:
-            _ = ObsGeneral.objects.get(opus_id=sql_builder.ascii_comparable(opus_id))
+            _ = ObsGeneral.objects.get(
+                text_equal_filter('opus_id', sql_builder.ascii_comparable(opus_id))
+            )
         except ObjectDoesNotExist:
             msg = (
                 'The OPUS_ID specified for the "detail" tab '

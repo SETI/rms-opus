@@ -37,6 +37,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from opus_app.apps.search.views import search_number_cache_key
+from opus_app.apps.tools import sql_dialect
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser
@@ -161,12 +162,17 @@ class Command(BaseCommand):
         call_command('clearsessions')
         self.stdout.write(f'Cleared {expired} expired sessions')
 
+        dialect = sql_dialect.current()
+        # The session key and the cart's session ID are columns of different collations.
+        same_session = dialect.text_columns_identical('s.session_key', 'c.session_id')
+        orphan_carts = dialect.delete_joined(
+            'cart',
+            f'cart AS c LEFT JOIN django_session AS s ON {same_session}',
+            's.session_key IS NULL',
+            alias_sql='c',
+        )
         with connection.cursor() as cursor:
-            cursor.execute(
-                'DELETE c FROM cart AS c '
-                'LEFT JOIN django_session AS s ON s.session_key = c.session_id '
-                'WHERE s.session_key IS NULL'
-            )
+            cursor.execute(orphan_carts)
             carts = cursor.rowcount
         self.stdout.write(f'Removed {carts} cart rows of sessions that no longer exist')
 
@@ -186,10 +192,7 @@ class Command(BaseCommand):
             cursor.execute('SELECT COUNT(*) FROM user_searches')
             (search_count,) = cursor.fetchone()
             # The table's size on disk, from the server's own statistics.
-            cursor.execute(
-                'SELECT DATA_LENGTH, INDEX_LENGTH FROM information_schema.TABLES '
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'search_results'"
-            )
+            cursor.execute(sql_dialect.current().table_size('search_results'))
             data_bytes, index_bytes = cursor.fetchone()
         total_bytes = int(data_bytes) + int(index_bytes)
         held = sum(search.rows for search in searches)
@@ -220,11 +223,14 @@ def _read_searches() -> list[StoredSearch]:
 
 
 def _aware(value: datetime.datetime) -> datetime.datetime:
-    """Return a time a raw cursor read from a ``DATETIME`` column as an aware UTC time.
+    """Return a time a raw cursor read from a datetime column as an aware UTC time.
 
-    The column holds UTC, and the driver returns it with no time zone.
+    The column holds UTC. MySQL's driver returns it with no time zone, which is UTC's;
+    PostgreSQL's returns a ``timestamptz`` with its zone, which is converted to UTC.
     """
-    return value.replace(tzinfo=datetime.UTC)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=datetime.UTC)
+    return value.astimezone(datetime.UTC)
 
 
 def _delete_search(search: StoredSearch) -> bool:
@@ -254,12 +260,10 @@ def _delete_search(search: StoredSearch) -> bool:
 
 def _delete_results(search_id: int) -> None:
     """Delete a search's rows of ``search_results``, a chunk per statement."""
+    chunk = sql_dialect.current().delete_limited('search_results', 'search_id = %s')
     with connection.cursor() as cursor:
         while True:
-            cursor.execute(
-                'DELETE FROM search_results WHERE search_id = %s LIMIT %s',
-                [search_id, DELETE_CHUNK_ROWS],
-            )
+            cursor.execute(chunk, [search_id, DELETE_CHUNK_ROWS])
             if cursor.rowcount < DELETE_CHUNK_ROWS:
                 return
 

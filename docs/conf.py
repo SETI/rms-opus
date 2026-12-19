@@ -187,6 +187,9 @@ REFERENCE_ALIASES = {
     'Http404': 'django.http.Http404',
     'django.http.response.Http404': 'django.http.Http404',
     'django.db.models.base.Model': 'django.db.models.Model',
+    'Q': 'django.db.models.Q',
+    'Lookup': 'django.db.models.Lookup',
+    'django.apps.config.AppConfig': 'django.apps.AppConfig',
     'django.forms.forms.Form': 'django.forms.Form',
     'django.forms.fields.Field': 'django.forms.Field',
     'QuerySet': 'django.db.models.query.QuerySet',
@@ -261,6 +264,10 @@ nitpick_ignore = [
     # it is meant for that one function: `grep -rnE "def \w+\[T\b" src` lists every
     # function declaring a type parameter named T, and should list only it.
     ('py:class', 'T'),
+    # The expression Django's `asc()` and `desc()` return. Django documents the two
+    # methods but not the class, so its inventory has no entry for either spelling.
+    ('py:class', 'OrderBy'),
+    ('py:class', 'django.db.models.expressions.OrderBy'),
 ]
 
 nitpick_ignore_regex: list[tuple[str, str]] = []

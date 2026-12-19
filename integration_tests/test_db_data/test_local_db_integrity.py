@@ -32,8 +32,8 @@ from opus_app.apps.search.models import (
     Partables,
     TableNames,
 )
-from opus_app.apps.tools.db_utils import MYSQL_TABLE_NOT_EXISTS
 from opus_app.apps.tools.import_constants import mult_field_id
+from opus_app.apps.tools.sql_dialect import MYSQL_TABLE_NOT_EXISTS
 
 
 def _mult_rows(param_qualified_name: str) -> QuerySet[Mult]:

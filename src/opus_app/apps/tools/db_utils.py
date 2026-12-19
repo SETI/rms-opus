@@ -17,13 +17,18 @@ names the table by, and the body's id, from ``table_names``. A mult field stores
 rather than a value, so displaying one means a second lookup, which reads the process's
 copy of the field's rows from `import_constants`.
 
-The MySQL error numbers are the failures that callers of these tables catch when
-they inspect a database exception; `is_lock_timeout_error` and `is_deadlock_error` are
-the places that read the numbers of a lock wait that timed out and of a broken deadlock.
+`is_lock_timeout_error` and `is_deadlock_error` say whether a database exception is a
+lock wait that timed out or a deadlock the server broke, which the brand's dialect
+(`opus_app.apps.tools.sql_dialect`) tells from the error the driver raised.
 
 `unserved_observations_exist` reads the version row to say whether the schema holds rows
 of a generation it does not serve, which decides whether a statement reading a child table
 joins the served observations (`sql_builder.served_observations_join`).
+
+`text_equal_filter`, `text_in_filter` and `text_order` are the ORM's forms of
+`opus_app.apps.tools.sql_text.text_equals`, `opus_app.apps.tools.sql_text.text_in` and
+`opus_app.apps.tools.sql_text.text_sort_keys`: they compare and sort an ASCII column as
+MySQL's collation does, which ignores case, on either brand.
 """
 
 from __future__ import annotations
@@ -36,49 +41,43 @@ from django.apps import apps
 from django.conf import settings
 from django.db import DatabaseError, connection
 
-from opus_app.apps.tools import sql_builder
+from opus_app.apps.tools import sql_builder, sql_dialect
 from opus_app.apps.tools.import_constants import mult_table, table_names
 from opus_import.generations import PENDING_GENERATION_COLUMN, REVERTIBLE_COLUMN
 from opus_import.schema_version import SCHEMA_VERSION_TABLE
 from opus_support import ASCII_COLLATION, parse_form_type
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
-    from django.db.models import QuerySet
+    from django.db.models import OrderBy, Q, QuerySet
+    from django.db.models.lookups import Lookup
 
     from opus_app.apps.paraminfo.models import ParamInfo
-
-MYSQL_TABLE_NOT_EXISTS = 1146
-MYSQL_EXECUTION_TIME_EXCEEDED = 3024
-MYSQL_LOCK_WAIT_TIMEOUT = 1205
-MYSQL_DEADLOCK = 1213
 
 
 def is_lock_timeout_error(exc: BaseException) -> bool:
     """Return whether a database exception is a lock wait that timed out.
 
     Parameters:
-        exc: The exception, as Django raises it, which carries the driver's error
-            number as its first argument.
+        exc: The exception, as Django raises it.
 
     Returns:
-        True for MySQL's error 1205.
+        True for MySQL's error 1205, and for PostgreSQL's SQLSTATE 55P03.
     """
-    return bool(exc.args) and exc.args[0] == MYSQL_LOCK_WAIT_TIMEOUT
+    return sql_dialect.current().is_lock_timeout_error(exc)
 
 
 def is_deadlock_error(exc: BaseException) -> bool:
     """Return whether a database exception is a deadlock the server broke.
 
     Parameters:
-        exc: The exception, as Django raises it, which carries the driver's error
-            number as its first argument.
+        exc: The exception, as Django raises it.
 
     Returns:
-        True for MySQL's error 1213.
+        True for MySQL's error 1213, and for PostgreSQL's SQLSTATE 40P01.
     """
-    return bool(exc.args) and exc.args[0] == MYSQL_DEADLOCK
+    return sql_dialect.current().is_deadlock_error(exc)
 
 
 def unserved_observations_exist() -> bool:
@@ -113,10 +112,80 @@ def unserved_observations_exist() -> bool:
             cursor.execute(sql, params)
             rows = cursor.fetchall()
     except DatabaseError as error:
-        if error.args and error.args[0] == MYSQL_TABLE_NOT_EXISTS:
+        if sql_dialect.current().is_missing_table_error(error):
             return False
         raise
     return any(pending is not None or revertible == 1 for pending, revertible in rows)
+
+
+def text_equal_filter(field: str, text: str | None) -> Q | Lookup[Any]:
+    """Return the filter that an ASCII column equals a caller's text, ignoring case.
+
+    ``Q(<field>=<text>)`` on MySQL; ``UPPER(<column>) = UPPER(%s)`` on PostgreSQL
+    (`opus_app.apps.tools.sql_dialect.SQLDialect.orm_text_equal`).
+
+    Parameters:
+        field: The field, or a path to it such as ``obs_general__opus_id``.
+        text: The text, already folded (`sql_builder.ascii_comparable`), or None.
+
+    Returns:
+        A filter for ``QuerySet.filter`` or ``QuerySet.get``.
+    """
+    return sql_dialect.current().orm_text_equal(field, text)
+
+
+def text_in_filter(field: str, texts: Sequence[str]) -> Q | Lookup[Any]:
+    """Return the filter that an ASCII column equals one of some texts, ignoring case.
+
+    Parameters:
+        field: The field, or a path to it.
+        texts: The texts, already folded (`sql_builder.ascii_comparable`).
+
+    Returns:
+        A filter for ``QuerySet.filter``.
+    """
+    return sql_dialect.current().orm_text_in(field, texts)
+
+
+def text_order(field: str) -> list[str | OrderBy]:
+    """Return the ``QuerySet.order_by`` terms that sort an ASCII column as MySQL does.
+
+    Parameters:
+        field: The field.
+
+    Returns:
+        The terms, most significant first.
+    """
+    return sql_dialect.current().orm_text_order(field)
+
+
+def is_text_search_column(table_name: str, column_name: str, form_type: str | None) -> bool:
+    """Return whether a column compares and sorts as MySQL's case-insensitive collations do.
+
+    Such a column is an ASCII column or a string-search column. MySQL's collations make
+    them ignore case; PostgreSQL holds them under ``COLLATE "C"``, so a statement reaches
+    the same rows, and sorts them as MySQL does, through
+    `opus_app.apps.tools.sql_text.text_equals`, `opus_app.apps.tools.sql_text.text_like` and
+    `opus_app.apps.tools.sql_text.text_sort_keys`.
+
+    Parameters:
+        table_name: The table, such as a `ResolvedCategory.table`.
+        column_name: The column.
+        form_type: The ``param_info`` form type of the column's field, parsed
+            (``STRING``, ``RANGE``, ...), or None for a column no field describes.
+
+    Returns:
+        True for a ``STRING`` field's column, and for an ASCII column of a field with no
+        form type, which is displayed but not searched; False for every other field,
+        whose column is a number or a mult id.
+
+    Raises:
+        LookupError: If the `search` app has no model for the table.
+        django.core.exceptions.FieldDoesNotExist: If the model has no such field.
+    """
+    if form_type is not None:
+        return form_type == 'STRING'
+    return is_ascii_column(table_name, column_name)
 
 
 def table_model_from_name(table_name: str) -> type[Any]:
@@ -157,6 +226,31 @@ def is_ascii_column(table_name: str, column_name: str) -> bool:
     """
     field = table_model_from_name(table_name)._meta.get_field(column_name)
     return getattr(field, 'db_collation', None) == ASCII_COLLATION
+
+
+#: The model fields whose columns hold text.
+_TEXT_FIELD_TYPES = frozenset(['CharField', 'TextField'])
+
+
+def is_text_column(table_name: str, column_name: str) -> bool:
+    """Return whether a table's column holds text, as its generated model declares.
+
+    A mult field's column the model declares as text holds the mult ids as digits; its
+    values are strings on both brands (`opus_app.apps.tools.sql_text.text_form`).
+
+    Parameters:
+        table_name: The table, such as a `ResolvedCategory.table`.
+        column_name: The column.
+
+    Returns:
+        True if the model's field is a ``CharField`` or a ``TextField``.
+
+    Raises:
+        LookupError: If the `search` app has no model for the table.
+        django.core.exceptions.FieldDoesNotExist: If the model has no such field.
+    """
+    field = table_model_from_name(table_name)._meta.get_field(column_name)
+    return field.get_internal_type() in _TEXT_FIELD_TYPES
 
 
 #: The column of a surface geometry category's table holding the body's id.
@@ -291,8 +385,10 @@ def query_table_for_opus_id(table_name: str, opus_id: str) -> QuerySet[Any]:
     # The model class is chosen by name, so its manager and everything that comes
     # off it are untyped; every return is that table's queryset.
     if table_name == 'obs_general':
-        return resolved.model.objects.filter(opus_id=opus_id)  # type: ignore[no-any-return]
-    rows = resolved.model.objects.filter(obs_general__opus_id=opus_id)
+        return resolved.model.objects.filter(  # type: ignore[no-any-return]
+            text_equal_filter('opus_id', opus_id)
+        )
+    rows = resolved.model.objects.filter(text_equal_filter('obs_general__opus_id', opus_id))
     if resolved.target_name is not None:
         rows = rows.filter(**{TARGET_COLUMN: resolved.target_name})
     return rows  # type: ignore[no-any-return]
@@ -338,7 +434,7 @@ def targets_for_opus_id(table: str, opus_id: str) -> frozenset[int]:
         LookupError: If the `search` app has no model for the table.
     """
     rows = table_model_from_name(table).objects.filter(
-        obs_general__opus_id=sql_builder.ascii_comparable(opus_id)
+        text_equal_filter('obs_general__opus_id', sql_builder.ascii_comparable(opus_id))
     )
     return frozenset(rows.values_list(TARGET_COLUMN, flat=True))
 

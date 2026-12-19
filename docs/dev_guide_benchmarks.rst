@@ -39,6 +39,11 @@ The commands, each run from the root of a checkout as ``python -m benchmarks.<na
 ``bench_server``
     Creates, starts, stops and reports on the MySQL server the harness owns.
 
+``pg_server``
+    Creates, starts, stops, cold-restarts and reports on the PostgreSQL server the
+    harness owns beside the MySQL one, which holds a copy of a MySQL import's rows so
+    that the two servers can be timed on the same statements.
+
 ``bench_import``
     Times import runs, invocation by invocation and step by step.
 
@@ -51,20 +56,26 @@ The commands, each run from the root of a checkout as ``python -m benchmarks.<na
     scenarios issue.
 
 ``bench_web``
-    Times the web scenarios against a gunicorn it starts, in three cache states.
+    Times the web scenarios against a gunicorn it starts, in three cache states, on
+    MySQL or on a PostgreSQL copy.
 
 ``option_prototypes``
     Builds a schema option that is measured before it is implemented on a copy of a
     schema, and times the build.
 
 ``compare``
-    Renders two result files as a before/after table, and computes noise floors.
+    Renders two result files as a before/after table, a thread sweep, or web sessions
+    of the two brands side by side, and computes noise floors.
+
+``brand_copy``, ``pg_dialect``, ``brand_probe``
+    Copy a MySQL import into PostgreSQL, translate a capture's statements, and time them
+    on both servers (:ref:`dev_guide_benchmarks_probe`).
 
 The servers it owns
 -------------------
 
 The harness never uses a server it did not start, and needs no administrator access.
-Three servers, all on the local machine:
+The servers, all on the local machine:
 
 * **MySQL**, from the generic Linux tarball, run from a directory in your home with
   its own data directory, socket and option file, and no TCP listener at all; the data
@@ -78,6 +89,26 @@ Three servers, all on the local machine:
   account is the server's ``root``, which has no password. The client library reads the variable once, when the driver is first
   imported, so each bench command starts itself again with the variable set if it was
   not.
+* **PostgreSQL**, built from its source tarball and installed in a directory in your
+  home, beside MySQL rather than in its place. The import writes MySQL alone, so the
+  server holds copies of a MySQL import's rows: ``bench_web --brand postgresql`` runs the
+  web application itself on such a copy
+  (:ref:`the web benchmark on PostgreSQL <dev_guide_benchmarks_web_postgresql>`), and
+  the cross-server probe replays a capture's MySQL statements on one, translated, so
+  that the two servers can be timed on the same statements
+  (:ref:`dev_guide_benchmarks_probe`). ``server.toml``'s ``[postgresql]`` table names
+  the installation and the data root, which holds the data directory, the socket, the
+  server log and a lock file, and is readable by your account alone.
+  ``benchmarks/scenarios/postgresql.conf.template`` is the configuration, and
+  :ref:`dev_guide_benchmarks_pg_tuning` states the rule behind every setting in it.
+  The server has no TCP listener, and its one authentication rule admits your account
+  through the socket as the database user of the same name (``peer``), the superuser
+  ``initdb`` created. It runs in a systemd scope that holds it to the memory budget
+  (:ref:`dev_guide_benchmarks_pg_scope`), as MySQL does when it is started for a
+  comparison of the two. Every ``pg_server`` command that changes the
+  server holds the lock file while it runs, so a second is refused rather than stopping
+  a server the first is using, and ``stop`` stops only a server running in that scope,
+  leaving one started any other way alone.
 * **memcached**, on the port ``benchmarks/scenarios/web.toml`` names, with the item
   memory it names. It is started and stopped by each command that needs it.
 * **gunicorn**, running the side's web application with ``gthread`` workers, the
@@ -190,6 +221,178 @@ The template also names the server's paths (``basedir``, ``datadir``, ``socket``
 is the server's default, and every result records the values the running server reports
 for the settings above and a few more (``RECORDED_SETTINGS`` in ``bench_server.py``).
 
+.. _dev_guide_benchmarks_pg_tuning:
+
+The PostgreSQL tuning baseline
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The harness-owned PostgreSQL server runs ``benchmarks/scenarios/postgresql.conf.template``,
+filled in by ``benchmarks/pg_server.py`` and written over the data directory's
+``postgresql.conf`` at every start. It is sized from the same budget as the MySQL
+server, read from the one place that states it, ``[mysql]``'s ``memory_budget_gb``;
+``--memory-budget-gb`` replaces it for one ``pg_server`` command. As for MySQL, a
+setting that departs from the server's default is a rule the server's documentation
+states, applied to the budget, with one exception kept apart in its own group: a
+setting matched to the MySQL baseline for parity. A setting the documentation gives no
+rule for, and that parity does not name, is left at its default. The template quotes
+each rule and its page beside the setting. With the budget at 24 GiB the server gets
+6 GiB of shared buffers, plans with a 24 GiB effective cache, and lets its WAL grow to
+14 GiB between checkpoints.
+
+Three things about durability are matched to the MySQL baseline, and no more. A commit
+is flushed to disk before it returns: MySQL keeps ``innodb_flush_log_at_trx_commit`` at
+its default of 1, and PostgreSQL keeps ``fsync`` and ``synchronous_commit`` on. A page
+torn by a crash can be repaired: MySQL keeps its doublewrite buffer, and PostgreSQL
+keeps ``full_page_writes`` on, logging a page whole at its first change after a
+checkpoint. Neither keeps a log for anything but crash recovery: MySQL writes no binary
+log, and PostgreSQL's ``wal_level`` is ``minimal``, with no archive. What each server
+writes to its log is not matched, since ``wal_level = minimal`` lets a PostgreSQL
+transaction that creates a table skip the WAL for its rows; :ref:`the copy loads
+<dev_guide_benchmarks_load_logging>` say what each load writes.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Setting
+     - Value
+     - Rule
+     - Source
+   * - ``shared_buffers``
+     - A quarter of the budget from 1 GiB of budget up, in whole 8 KiB blocks; the default (128 MiB) below
+     - "a reasonable starting value for shared_buffers is 25% of the memory in your system" on a dedicated server with 1 GB or more; the documentation names no figure below that
+     - `19.4. Resource Consumption <https://www.postgresql.org/docs/19/runtime-config-resource.html#GUC-SHARED-BUFFERS>`__
+   * - ``effective_cache_size``
+     - The budget
+     - The planner's estimate of the cache a query has, which counts "both PostgreSQL's shared buffers and the portion of the kernel's disk cache that will be used for PostgreSQL data files"; the memory scope holds the two to the budget together
+     - `19.7. Query Planning <https://www.postgresql.org/docs/19/runtime-config-query.html#GUC-EFFECTIVE-CACHE-SIZE>`__
+   * - ``wal_level``
+     - ``minimal``
+     - No WAL beyond "the information required to recover from a crash or immediate shutdown", as the MySQL server keeps no binary log
+     - `19.5. Write Ahead Log <https://www.postgresql.org/docs/19/runtime-config-wal.html#GUC-WAL-LEVEL>`__
+   * - ``max_wal_senders``
+     - 0
+     - The server does not start with ``wal_level = minimal`` and any WAL sender; the default is 10
+     - `19.6. Replication <https://www.postgresql.org/docs/19/runtime-config-replication.html#GUC-MAX-WAL-SENDERS>`__
+   * - ``fsync``, ``synchronous_commit``, ``full_page_writes``
+     - ``on``
+     - The defaults, stated: a commit is flushed before it returns, and a page's first change after a checkpoint is logged whole
+     - `19.5. Write Ahead Log <https://www.postgresql.org/docs/19/runtime-config-wal.html#GUC-FSYNC>`__
+   * - ``listen_addresses``
+     - empty
+     - No TCP listener: the harness and everything it runs connect through the socket
+     - `19.3. Connections and Authentication <https://www.postgresql.org/docs/19/runtime-config-connection.html#GUC-LISTEN-ADDRESSES>`__
+   * - ``unix_socket_directories``, ``unix_socket_permissions``
+     - The data root; ``0700``
+     - The socket in a directory only your account can enter, open to the owner alone
+     - `19.3. Connections and Authentication <https://www.postgresql.org/docs/19/runtime-config-connection.html#GUC-UNIX-SOCKET-DIRECTORIES>`__
+
+One setting is not a documentation rule but parity with the MySQL baseline. The two
+servers' crash-recovery logs are given the same size, so that neither checkpoints more
+often than the other merely because of a default. PostgreSQL's documentation gives no
+sizing figure for it.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Setting
+     - Value
+     - Parity with
+     - Source
+   * - ``max_wal_size``
+     - The MySQL baseline's ``innodb_redo_log_capacity`` for the same budget (``redo_log_capacity`` in ``bench_server.py``); the default is 1 GiB
+     - ``innodb_redo_log_capacity``, sized by ``innodb_dedicated_server``'s rule
+     - `19.5. Write Ahead Log <https://www.postgresql.org/docs/19/runtime-config-wal.html#GUC-MAX-WAL-SIZE>`__
+
+``initdb`` creates the cluster with the ``UTF8`` encoding and the C locale from the C
+library, and with data checksums, which ``pg_server init`` asks for (``initdb``'s
+default only from PostgreSQL 18) because InnoDB's page checksums are on by default. A
+copy that needs an ICU collation creates it in its own schema.
+
+These defaults are left as they are because the documentation gives no rule for them
+and parity names none, and each bears on a comparison with MySQL:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Setting
+     - Default
+     - What it means for a comparison
+   * - ``random_page_cost``
+     - 4.0
+     - The documentation states no figure for solid-state storage
+   * - ``work_mem``, ``maintenance_work_mem``
+     - 4 MiB, 64 MiB
+     - Sorts, hashes and index builds spill to disk beyond them
+   * - ``max_parallel_workers_per_gather``, ``max_parallel_maintenance_workers``, ``max_parallel_workers``
+     - 2, 2, 8
+     - A query or an index build may use worker processes beside its own
+   * - ``io_method``, ``io_min_workers``, ``io_max_workers``
+     - ``worker``, 2, 8
+     - Reads are issued ahead by I/O worker processes
+   * - ``effective_io_concurrency``, ``maintenance_io_concurrency``
+     - 16, 16
+     - How many reads a session issues ahead
+   * - ``jit``
+     - ``off``
+     - No query is compiled; the installation is built without LLVM in any case
+   * - ``autovacuum``
+     - ``on``
+     - The launcher may vacuum or analyze a table while statements are timed
+   * - ``huge_pages``
+     - ``try``
+     - Ordinary pages wherever the machine reserves no huge pages
+
+``server_environment`` in ``pg_server.py`` reads the values the running server reports
+for the settings of these tables and a few more (``RECORDED_SETTINGS``), with the
+``memory.max`` of the scope the server runs in.
+
+.. _dev_guide_benchmarks_pg_scope:
+
+The memory scope and the cold start
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The MySQL server reads its files with ``O_DIRECT``, so its buffer pool is all the cache
+it has. PostgreSQL reads through the operating system's page cache as well as its
+shared buffers, so a budget given to shared buffers alone would let it cache the rest of
+the machine. ``python -m benchmarks.pg_server start`` therefore starts the postmaster
+with ``systemd-run --user --scope``, in a scope named ``opus-bench-postgresql`` whose
+``MemoryMax`` is the budget and whose ``MemorySwapMax`` is zero. Every process the
+postmaster starts runs in the scope, and the page cache a process reads into is charged
+to its cgroup, so shared buffers, the backends' own memory and the cache of the data
+files are held to the budget together; at the limit the kernel reclaims the scope's
+cache. The user's own systemd instance makes the scope, so no administrator access is
+involved, but its memory controller has to be available to that instance.
+
+``python -m benchmarks.bench_server start --memory-scope`` starts mysqld the same way,
+in a scope named ``opus-bench-mysql`` held to the same budget, so that a comparison of
+the two servers holds both to one limit, each process and cache included. MySQL started
+without the option runs as every other bench command expects it to, outside any scope.
+Both commands share the mechanism, ``benchmarks/memory_scope.py``; each waits, before it
+starts its server, for systemd to collect a scope of the same name that a stopped server
+left, since the name is refused until then.
+
+Once the server answers, ``start`` reads the server's cgroup from
+``/proc/<pid>/cgroup``, and that cgroup's ``memory.max`` and ``memory.swap.max``. If the
+server is not in its scope, ``memory.max`` is not the budget, or swap is allowed, it
+shuts the server down and fails: the server never runs without the limit it was started
+to have. ``python -m benchmarks.pg_server status`` and
+``python -m benchmarks.bench_server status`` print the server's cgroup and, when it is
+the harness's scope, its limits, its ``memory.current`` and its ``memory.peak``, page
+cache included. ``memory.peak`` is the most the scope has held since it was made, so it
+starts again with each start of the server.
+
+A restart alone is not a cold start for PostgreSQL, since its files stay in the page
+cache; pages already cached are also charged to whichever cgroup first read them, not to
+the scope. ``python -m benchmarks.pg_server cold-restart`` stops the server, syncs every
+regular file of the data directory and advises ``POSIX_FADV_DONTNEED`` over it, which
+needs no privilege, and starts the server again. ``benchmarks/page_cache.py`` does the
+eviction, and counts each file's cached pages with ``mincore`` over a mapping of the
+file, which reads nothing into the cache. The command prints the data directory's cached
+pages once the server has stopped and once the eviction is done, so a run can record
+that its cold start was cold.
+
+.. _dev_guide_benchmarks_setup:
+
 Setting up a machine
 --------------------
 
@@ -197,7 +400,9 @@ Install the harness's own dependencies beside the development ones::
 
     pip install -e ".[dev,benchmarks]"
 
-The ``benchmarks`` extra is gunicorn, ``psutil`` and ``pymemcache``. Without
+The ``benchmarks`` extra is gunicorn, ``psutil``, ``psycopg`` (with its binary extra,
+which carries its own ``libpq``, so no PostgreSQL client library has to be installed)
+and ``pymemcache``. Without
 ``pymemcache`` the web application falls back to its local-memory cache, and
 ``bench_web`` refuses to run.
 
@@ -224,6 +429,66 @@ Keep ``server.toml``'s ``memory_budget_gb`` within what the machine can spare, a
 a complete-scale import check that the data directory's filesystem has room for the
 whole schema.
 
+PostgreSQL is built from its source tarball from postgresql.org, checked against the
+SHA-256 published beside it, and installed under your home at the prefix
+``server.toml``'s ``[postgresql]`` ``basedir`` names. The build needs a C compiler, GNU
+make, Perl, Flex and Bison -- which the build requires, and which build from their own
+source tarballs into a private prefix put first on ``PATH`` for the build where the
+distribution's are not installed -- and the headers of zlib, OpenSSL, zstd and ICU.
+:ref:`The application layout <dev_guide_benchmarks_application_layout>` gives text an
+ICU collation, which a server built without ICU cannot create. Readline and LZ4 are
+left out, so no headers beyond those are needed. From a build directory beside the unpacked
+source, build and install the server with its contrib modules::
+
+    ../postgresql-<version>/configure --prefix=$HOME/opt/postgresql/postgresql-<version> \
+        --with-ssl=openssl --with-zstd --with-icu --without-readline --without-lz4
+    make world-bin
+    make install-world-bin
+
+Then create its data directory once, and start it::
+
+    python -m benchmarks.pg_server init
+    python -m benchmarks.pg_server start
+
+It stays up until ``python -m benchmarks.pg_server stop``. Both servers take the same
+budget, so with both up the machine holds two budgets; ``--memory-budget-gb`` gives one
+``pg_server`` or ``bench_server`` command a smaller one where there is not room for
+that. Never time a step on both servers at once.
+
+A second PostgreSQL installation, such as another major version, runs beside the first
+from a file of ``server.toml``'s form whose ``[postgresql]`` table names that
+installation, a data root of its own, and in ``scope_unit`` a scope of its own (the
+scope is ``opus-bench-postgresql`` where the table names none). Its ``[mysql]``
+``memory_budget_gb`` is the budget that server is sized and held to, so a file meant for
+timing gives the same figure as ``server.toml``. ``[postgresql]``'s optional
+``library_dir`` is put first on ``LD_LIBRARY_PATH`` for ``initdb`` and for every start of
+the server, cold restarts included, as ``[mysql]``'s is for mysqld: an installation
+unpacked from a distribution's packages rather than installed may need it for a library
+its packages depend on, such as the one its JIT provider loads. ``pg_server``,
+``brand_copy`` and ``bench_web`` read the file in place of ``server.toml`` when given
+``--server-file``::
+
+    python -m benchmarks.pg_server --server-file <file> init
+    python -m benchmarks.pg_server --server-file <file> start
+    python -m benchmarks.brand_copy --server-file <file> load-postgresql ...
+    python -m benchmarks.bench_web --brand postgresql --server-file <file> ...
+
+They read only the PostgreSQL server from that file; the MySQL server, memcached and the
+results directory still come from ``server.toml``. For ``bench_web --brand postgresql``
+every step on PostgreSQL goes to that server: the copy check, the connection limit, the
+saved rows, the cold restarts, the memory scope and the configuration the application is
+started with. Whichever installation a server is of, a PostgreSQL run refuses to start
+while any PostgreSQL server of the account other than its own is running, and a MySQL
+run with ``--memory-scope`` while any is, naming each one's data directory and the
+``pg_ctl`` command that stops it. A result file records the server's
+``server_version`` and its settings, ``jit`` among them, and holds one server's runs, since the version is pinned. Sessions of
+two PostgreSQL versions share the ``postgresql`` brand in their names and are told apart
+by their session labels and by that version: ``compare --brands`` sets two servers side
+by side, each named by its brand and version, so it takes MySQL against one PostgreSQL
+version or one PostgreSQL version against another (the first file's is then the
+baseline), and refuses a third. Two PostgreSQL servers' copies must be loads of one dump,
+in one layout and schema.
+
 The holdings scales read the holdings roots from ``import_test.toml`` and
 ``import_complete.toml``, which name them through the ``PDS_DROPBOX_ROOT`` environment
 variable: set it to the directory holding ``holdings/`` and ``pds4-holdings/``.
@@ -237,7 +502,12 @@ from one checkout -- named by ``--python`` (the environment's interpreter) and
 changed, and asks each side's own ``opus_import --help`` how that side spells each step
 of the sequence, so it measures older commits as well as its own. Every command refuses
 to run with ``PYTHONPATH`` set, since everything it starts would import from there
-rather than from the side's checkout.
+rather than from the side's checkout. For the same reason, before it runs anything,
+every command asks the side's interpreter where it finds ``opus_app`` and
+``opus_import``, and refuses, naming both directories, unless each is under the
+checkout's ``src``: an environment with another checkout installed would run that
+checkout's code under this one's commit. Each side's environment therefore has its own
+checkout installed editable, as ``pip install -e`` does.
 
 Every command takes the same label options, which name the result file it writes:
 ``--scale``, ``--side`` (``before`` for the base, ``after`` for the change),
@@ -542,7 +812,8 @@ update imports. What is safe beside which phase:
 * **The switch**: never beside a web run. It empties the search tables and flushes the
   cache a web run is reading. Every ``bench_web`` command holds a lock file in the owned
   server's data root shared for as long as it runs, and the switch and its purge hold it
-  exclusive, each taking it without waiting: ``bench_generation`` refuses to switch
+  exclusive, as do a ``brand_probe`` session on MySQL and ``brand_copy``'s
+  ``load-mysql``, ``drop-reload`` and ``verify``, each taking it without waiting: ``bench_generation`` refuses to switch
   while a web command holds it, and a web command refuses to start during a switch.
   The switch also refuses while anything listens on ``web.toml``'s gunicorn or memcached
   port, which a server started outside the harness would.
@@ -783,8 +1054,123 @@ result file refuses web runs that differ in either, or in ``promotion_cart_rows`
 Every request slot -- each thread of each gunicorn worker -- keeps the database connection
 its first request opened, so before it starts gunicorn ``bench_web`` refuses a server
 whose ``max_connections`` does not exceed the slots plus the harness's own connections
-(``HARNESS_CONNECTIONS`` in ``benchmarks/bench_server.py``): a server out of
+(``HARNESS_CONNECTIONS`` in ``benchmarks/web_command.py``): a server out of
 connections would fail requests, and the run would time the refusals.
+
+.. _dev_guide_benchmarks_web_postgresql:
+
+**On PostgreSQL.** ``--brand postgresql`` times the same application, scenarios and
+passes on the harness's PostgreSQL server, against a copy of the side's MySQL schema
+that ``python -m benchmarks.brand_copy load-postgresql --application-layout`` loaded
+(:ref:`the application layout <dev_guide_benchmarks_application_layout>`).
+``--database`` names the database
+holding the copy, ``opus_probe`` unless given; the schema is the one ``--schema`` names
+or, without it, the one the label's MySQL import result names, since a copy keeps the
+name of the schema it copies. The result file is the label's with the brand
+``postgresql``, and its scratch directory is ``web_postgresql`` beside MySQL's ``web``.
+The command refuses a schema whose load left no completion record, or left one of a
+single text collation rather than the application layout, naming the command that loads
+it. ``--copy`` names the copy's dump directory, and the command refuses a copy that is not
+the load a clean ``brand_copy verify`` of the database recorded, on this server, naming
+the ``verify`` command to run. The application's configuration names the server's socket directory as its host,
+the copy's database, and the account running the harness as its user, which the server
+admits by ``peer`` with no password; its environment carries ``PGPORT`` for the owned
+server and no other ``PG`` variable. Like every configuration the harness writes, the
+file is readable by its owner alone. Before anything is saved or timed, the side's own
+interpreter is asked which server, database and schema its application connects to
+under that file, and the command refuses, naming what it reached instead, unless it is
+PostgreSQL, the server the harness reaches (the same system identifier and postmaster
+start time), the copy's database and the copy's schema; a side whose application cannot
+connect there at all, as one that predates PostgreSQL cannot, is refused with its error.
+
+Each step of a run is MySQL's except these:
+
+- **The search tables** are emptied by the harness with one ``TRUNCATE`` of
+  ``user_searches`` and ``search_results``, since the side's ``opus_import`` refuses
+  PostgreSQL. Each identity keeps its place, so a new search's id is above every id the
+  tables held, as after the side's own reset; memcached, which that reset flushes, is
+  restarted by every reset of the run anyway.
+- **The db-cold restart** is the server's cold restart
+  (:ref:`dev_guide_benchmarks_pg_scope`): stopped, its data directory evicted from the
+  page cache, started again. A start that leaves more of the data directory cached than
+  ``scenarios/brand_probe.toml``'s ``[cold_start.postgresql]`` limit allows fails the
+  run, naming the figure. Each run's details record every cold start under the scenario
+  it came before, as ``cold_start``: the data directory's files and pages, the pages
+  cached once the server had stopped, and those cached once the eviction was done.
+- **The version row** is restamped by the harness as ``bench_server.restamp_version``
+  restamps a MySQL schema's, a ``ready`` row only. A copy with no version row is
+  refused, since only the import writes one.
+- **Per scenario** the run records no server counters, statement count or statement
+  shapes, which come from MySQL's global status and ``performance_schema``; the
+  environment's ``not_applicable`` names each, and ``replaced_steps`` the two steps above.
+  The table count, the workers' peak resident set and every check on memcached are
+  MySQL's.
+
+The command refuses ``--promotion-carts``, whose carry-over is a step of the side's
+import, and ``--app-cold-only``, which serves a schema beside an incremental update that
+only MySQL's import makes; both refusals are recorded in ``not_applicable`` with their
+reasons. It refuses to run while the harness's MySQL server runs, holds the PostgreSQL
+server's lock for as long as it runs, and starts the server if it is down, stopping it
+again when it finishes. The connection check reads the server's ``max_connections`` with
+``SHOW`` and names ``postgresql.conf.template`` as the place to raise it.
+
+**The copy ends a command as it began.** The application writes ``user_searches``,
+``search_results``, ``cart`` and ``django_session``, and the harness writes the version
+row. Before the first run, the command makes a schema named after the copy's with
+``_bench_web_saved``, holding a table like each of those the copy has (and
+``schema_version``), a table of their identity sequences' states, and an empty
+``bench_web_saved_mark`` table that marks it as the harness's; then, in one transaction,
+it copies each table's rows and each sequence's state into it and puts a row in the
+mark. When the command ends, however it ends -- a failed request, an interrupt, or a
+termination or hang-up signal, which the command turns into an exit while the copy is
+saved -- the saved rows replace the copy's, each sequence is set back, and the mark is
+emptied, in one transaction; each table is then analyzed and the schema dropped. A
+restore that fails keeps the schema and fails the command, naming it. A schema of that
+name without the mark is refused and left as it is. One holding the mark, left by a
+command that did not finish (one killed outright, or whose restore failed), is dropped
+by the next command on the copy before its save; when its mark holds a row, its rows
+are put back first, in one transaction, and the command says so, or, if they cannot
+be, the command stops before any run and says how to put them back by hand. While the
+mark holds a row, ``brand_copy load-postgresql --replace`` refuses to drop the copy.
+
+**The memory each server held.** The PostgreSQL server always runs in its memory scope;
+one already running is refused unless its scope holds it to the budget the command's
+configuration names.
+``--memory-scope`` makes a MySQL command's terms the same: its server is started in
+its own scope (``bench_server start --memory-scope``), a server already running outside
+that scope is refused, and the command refuses to run while the PostgreSQL server runs.
+Either way the environment records the scope's ``memory.max`` as
+``server_scope_memory_max_bytes``, and each
+run's details record, as ``memory_scope``, that limit and the largest ``memory.peak``
+the run's own work reached. A restart makes a new scope, whose peak starts again, and
+``memory.peak`` cannot be reset otherwise, so the scope is first read just after the
+run's first database restart; it is read again just before and just after each later
+restart, and when the run ends, and ``since`` is ``first_restart``. A run that never
+restarts the server (``--app-cold-only``) reads it when it starts as well, so its peak
+is the scope's since the server started, and ``since`` is ``server_start``. Without
+``--memory-scope`` a MySQL command records none of these. Every web run records the
+schema served as ``served_schema`` and
+``web_measurement``, the scope's ``memory.max``, the schema served and the PostgreSQL
+copy, each null where there is none, and a result file refuses web runs whose
+``web_measurement`` differs from its earlier ones', or that add one to a file whose
+earlier web runs record none, so runs with and without the scope, on two schemas or on
+two copies, never share a file; import runs record none and share any.
+
+To time both brands on one schema, at test scale, stop the PostgreSQL server and time
+MySQL in its scope, then stop MySQL and time the copy, giving each brand's sessions
+names of their own::
+
+    python -m benchmarks.pg_server stop
+    python -m benchmarks.bench_server start --memory-scope
+    python -m benchmarks.bench_web --scale test --side before --pr <tag> \
+        --session m1 --python venv/bin/python --repo-root . --schema <schema> \
+        --memory-scope --runs 3
+    python -m benchmarks.bench_server stop
+    python -m benchmarks.bench_web --scale test --side before --pr <tag> \
+        --session p1 --python venv/bin/python --repo-root . --schema <schema> \
+        --brand postgresql --database <database> --copy <dump directory> --runs 3
+
+``compare --brands`` (below) sets the sessions side by side.
 
 .. _dev_guide_benchmarks_thread_sweep:
 
@@ -950,7 +1336,7 @@ Result files
 
 Everything a command measures goes into the **results directory**, one file per label::
 
-    <date>_<tag>_<side>_<scale>_mysql_<session>.json
+    <date>_<tag>_<side>_<scale>_<brand>_<session>.json
 
 holding ``{"format", "environment", "runs"}``. The environment records the commit and
 whether the checkout had changes, the interpreter, the side's schema version (null for
@@ -1055,6 +1441,30 @@ count alone, and every other environment entry is the same in all of them; each 
 load average is recorded with the run, so it may differ. It names any other entry that
 differs and refuses.
 
+**Two brands** (:ref:`timed by bench_web <dev_guide_benchmarks_web_postgresql>`) are not a
+before and an after, so they too have a command of their own, which takes one or more
+web sessions of each brand::
+
+    python -m benchmarks.compare --brands "$m1" "$p1" "$m2" "$p2"
+
+prints a table of the sessions -- each file's runs, the range of their load averages,
+the scope's ``memory.max``, the largest ``memory.peak`` and the most pages a cold start
+left cached -- then a row for every web metric both brands recorded: each brand's median
+of its sessions' medians, its number of sessions and its spread (the range of its
+sessions' medians over that figure, or one session's own spread over its runs), the
+ratio of PostgreSQL's figure to MySQL's, and whether the two are **apart**: ``yes`` when
+neither brand's range of session medians overlaps the other's, ``no`` when they overlap,
+and ``too few sessions`` when either brand has fewer than two. Under it, the metrics only
+one brand recorded are counted by kind, the MySQL server counters among them. It judges
+nothing. It accepts the files only when each is given once, they are of one change, side
+and scale, there is
+a session of each brand, each records ``server_scope_memory_max_bytes`` and
+``served_schema`` (a MySQL session timed without ``--memory-scope`` records no
+``server_scope_memory_max_bytes``),
+they share the commit, the scenarios, the cold and warm states, the server model, the
+cache and its size, the memory budget and limit and the schema served, and the
+PostgreSQL sessions served one copy; it names what differs and refuses.
+
 A spread leaves out an **outlying run**: one more than three robust standard deviations
 (1.4826 times the median absolute deviation) from its session's median. The median every
 comparison is made on is barely moved by one such run, so the run does not set the noise
@@ -1092,6 +1502,688 @@ noise (``floor_abs``, or for a time metric its family's jitter where that is lar
 over the before median, and the before side's own spread. A metric the floors file has no
 entry for -- a scenario added after the floor sessions -- is judged against the before
 side's spread and, for a time metric, its family's jitter over the before median.
+
+.. _dev_guide_benchmarks_probe:
+
+Comparing MySQL with PostgreSQL
+-------------------------------
+
+The web application serves from either brand, and the import writes MySQL alone. Two
+comparisons time the brands: ``bench_web --brand postgresql`` runs the web application
+itself on a PostgreSQL copy (:ref:`the web benchmark on PostgreSQL
+<dev_guide_benchmarks_web_postgresql>`), and the
+**cross-server probe** replays the statements OPUS issues on MySQL on PostgreSQL,
+translated by the probe's own translator rather than rendered by the application. It
+copies one MySQL import into the harness's PostgreSQL server value for value, translates
+the statements a ``bench_db`` capture recorded into PostgreSQL's dialect, runs every
+captured read and search build on each server by the same rules, and sets the two servers' times side by side only for the statements that
+return the same rows on both. Three commands make it, each run from the root of a
+checkout as ``python -m benchmarks.<name>``:
+
+``brand_copy``
+    Dumps a MySQL schema, measures the translator's text profile from it, loads it into
+    PostgreSQL (and, for a load-time comparison, back into MySQL), and proves the copies
+    hold the same values.
+
+``pg_dialect``
+    Translates a capture's statements and counts what it did with them.
+
+``brand_probe``
+    Runs a capture's statements on one server as one **session**, shows what a session
+    sends, and compares sessions of the two servers.
+
+The copy
+~~~~~~~~
+
+``python -m benchmarks.brand_copy ACTION --dir DIR`` works in a **dump directory**,
+which holds everything one copy needs and nothing that belongs in the repository:
+
+``dump --schema S``
+    With MySQL running, reads the schema without changing it: ``definition.json``
+    records every base table's columns, types, nullability, character sets, collations
+    and keys, and every view; ``rows/`` holds each table's rows in primary-key order in
+    a text form both servers' bulk loaders read. The directory and ``rows/`` are made
+    readable by their owner alone, and every file is created that way. A table, view or
+    key whose name holds a dot is refused, as is a primary key with a descending part.
+``profile``
+    With MySQL running, measures the **text profile** the translator reads,
+    ``text_profile.json``, and the facts behind it, ``text_profile_facts.json``. For
+    every column of every table and view the profile gives its nullability and its
+    order class: ``bytes`` when the byte order of its stored values is MySQL's order,
+    ``upper`` when the byte order of their upper-cased values is, ``differs`` when
+    neither is (and for every JSON column), ``unmeasured`` for a text column that holds
+    no value but NULL, so that nothing could be measured, ``enum`` for every ``enum``
+    column, and ``not_text`` for every other column. Each text class is measured on the
+    stored values, read in MySQL's own order. A view's column takes the class of the
+    column of its name in the table the view reads. It refuses a source schema whose
+    tables no longer hold as many rows as the dump wrote of them, naming each table, and
+    a ``--profile`` naming a file of the dump.
+``load-postgresql``
+    With PostgreSQL running, loads the dump into a schema of the source's name in the
+    database ``--database`` names (``opus_probe`` unless given); ``--replace`` drops
+    that schema first, and refuses while a web run's saved rows of the copy wait to be
+    put back. A ``--profile`` of another schema than the dump's is refused, here and by
+    ``verify``. ``--text-collation NAME`` gives every text column, and so every
+    index on text, that collation instead of ``C``, to measure what linguistic
+    comparison costs; a name the server's ``pg_collation`` lacks, or one a ``COLLATE``
+    clause does not find outside the copy's schema, is refused before anything
+    changes. With ``--icu-locale LOCALE`` the load creates collation ``NAME``
+    itself, with provider ``icu`` and that locale, in the copy's schema before any
+    table, so it goes with the schema; ``--nondeterministic`` makes it nondeterministic,
+    so that strings the locale's strength does not tell apart compare equal, as MySQL's
+    case- and accent-insensitive collations compare them: ``--text-collation ci_ai
+    --icu-locale und-u-ks-level1 --nondeterministic`` ignores case and accents. The load
+    refuses ``--nondeterministic`` without ``--icu-locale``, a name the database already
+    gives a collation outside the copy's schema, a locale ICU cannot validate, and a
+    server built without ICU, before the copy's schema changes. A nondeterministic
+    collation changes what some statements may do: PostgreSQL refuses ``ILIKE``, regular
+    expressions and ``SIMILAR TO`` on its columns, and a B-tree index on them cannot
+    deduplicate its entries. The collation changes neither the text profile nor the
+    translation, so those statements fail in a session as errors.
+    ``--logged-rows`` writes every row and index to the WAL (see below).
+    ``--application-layout`` loads the copy in the **application layout**, the schema
+    the web application runs on (see below), in place of one collation; it refuses
+    every collation option, even ``--text-collation C``. A view reading a table of
+    another schema is refused before the schema changes.
+``load-mysql``, ``drop-reload``
+    With MySQL running, loads the same files into a new MySQL schema, the reload, by the
+    same work, so that the two loads can be compared, and drops it again. Each holds
+    ``web_runs.lock`` in MySQL's data root exclusive while it changes the reload, and is
+    refused while a ``bench_web`` command, a generation switch or a probe session holds
+    it.
+``verify``
+    With both servers running, checks the source, the reload and the PostgreSQL copy in
+    ``--database`` together, and fails, naming what is absent, unless all three exist.
+    It streams every table from each and reduces it, by one piece of code, to its row
+    count and a checksum per column of values read in a form that keeps every bit, and
+    compares the reload with the source row by row on the MySQL server itself, which no
+    driver's reading of a value can mislead. It checks that each copy has every key,
+    unique key, foreign key and view of the dump under the name its load gives it (and
+    on PostgreSQL every ``upper()`` twin, a B-tree indexing at each position what its
+    load built there, every index valid and every foreign key validated), that both
+    loads ran to their end, from the dump as it is now, and that every text column has
+    the collation its load recorded, by name and by the definition the catalog gives it;
+    for a copy in the application layout, that each column has the type and collation
+    of its class, as the dump gives the classes now, every index is a B-tree, and the
+    stored text still fits the layout. No check compares text under the copy's
+    collation, so each means the same under a nondeterministic one. A difference fails
+    the command and names the copy and what differs. The result is written to
+    ``verified/DATABASE.json`` in the dump directory. It holds MySQL's
+    ``web_runs.lock`` and the PostgreSQL server's harness lock from before it deletes the
+    old record until it has written the new one, so no load or drop changes a copy while
+    it is read. A MySQL web run changes the
+    schema it serves -- it empties the search tables and writes sessions -- so a copy
+    is verified against its source before that source is served, or against a source
+    restored from the dump.
+``sizes --server source|reload|postgresql``
+    Prints a copy's rows and bytes per table.
+
+Each load records its timings, phase by phase, as a ``brand_load`` run in the label's
+result file of its server's brand, and takes the label options every command takes. A
+label whose result file would refuse the run is refused before the copy changes, and a
+load refused by any check keeps the copy's verification. A
+PostgreSQL load's details also record its text collation, by name and as the catalog
+defines it (schema, provider, locale, whether deterministic, and the provider's collation
+version), which its completion record holds too, whether its rows were logged, and the
+WAL it wrote, in all (``wal_bytes``) and by phase (``wal_phase_bytes``: the rows, with
+the creation of the schema, of a collation the load creates, and of the tables; the
+indexes; the ``upper()`` twins; the foreign keys, with their validation; the views; the
+identity restarts; and the settling), which the command also prints. The type map keeps
+every value as MySQL stores it: integers stay integers of the same width (an unsigned
+type is widened one step only where its stored values need it); ``float`` is ``real``
+and ``double`` is ``double precision``; ``char`` and ``varchar`` are ``varchar`` and
+the text types ``text``, every text column in the load's one collation (in the
+application layout, the type of its class, below); an ``enum`` is
+an enum type of the same members in the same order, so both servers sort it by member
+position; ``datetime`` and ``timestamp`` are ``timestamp without time zone``;
+``json`` is ``jsonb``; binary types are ``bytea``; and an ``AUTO_INCREMENT`` column is
+an identity column that keeps the copied ids. The dump, both loads and the MySQL digests
+run their sessions in UTC: a ``datetime`` is written and read as stored, which the web
+application stores in UTC, and a ``timestamp`` as its UTC value. The PostgreSQL digest
+and MySQL's row-by-row comparison keep the server's time zone, which changes neither
+result: PostgreSQL returns a zoned value as an instant, which the digest reads as UTC,
+and the comparison compares each ``timestamp`` with its reload's on the server itself,
+both in the one session's zone. Every MySQL
+key becomes an index; where the text profile classes a column ``upper``, an index on it,
+the primary key's included, also gets a twin on ``upper(column)``, named with
+``__upper``, so that the translated sorts and ``LIKE`` patterns can use an index as
+MySQL's do (in the application layout, every index on a ``c_upper`` column does
+instead). The load ends with ``VACUUM (FREEZE, ANALYZE)``.
+``benchmarks/brand_copy/_pg_types.py`` gives the reason for each mapping. A view is
+copied only when its ``SELECT`` is plain columns of one table, each under its own name;
+any other view is refused by name.
+
+.. _dev_guide_benchmarks_application_layout:
+
+The **application layout** is the schema the web application runs on when it runs on
+PostgreSQL: choose it for a copy the application or its golden-response suite is to run
+against, and the single-collation forms for measuring what one collation costs. It gives
+each column a type by its class, and records each column's class in the load's details
+and its completion record:
+
+``mult_id``
+    A text column of a mult field (a field whose ``param_info`` form type is ``GROUP``
+    or ``MULTIGROUP``), which the application compares with the ids of ``mult``. It
+    becomes the integer type ``mult.id`` has in the copy, or the narrowest wider one
+    that holds every value, and the load records the type it gave each such column.
+    Every value must be an integer written as its own decimal digits, so that the
+    integer prints back as the stored text; the load fails, before it connects to a
+    server, naming each column and how many values are not, or naming each column
+    holding a value no integer type holds.
+``c_upper``
+    Any other text column whose MySQL character set is ASCII, and every string-search
+    column (``param_info`` form type ``STRING``) whatever its character set. It gets
+    collation ``"C"``, so that ``ILIKE`` and regular expressions run on it, and every
+    index on it gets a twin on ``upper(column)``, named with ``__upper``, so that
+    ``upper(column) = upper(value)``, ``ORDER BY upper(column), column`` and a prefix
+    pattern on ``upper(column)`` use an index.
+``icu_level1``
+    Every other text column. It gets a nondeterministic ICU collation of locale
+    ``und-u-ks-level1``, which the load creates in the copy's schema as
+    ``case_accent_insensitive``. While every value is ASCII it compares, groups and
+    sorts as MySQL's case- and accent-insensitive collations do, so that an equality
+    finds a stored value whatever its case; outside ASCII the two can differ, so the
+    load refuses such a value (below). Its MySQL collation must be
+    ``utf8mb4_0900_ai_ci``, which ignores case and accents and counts a trailing space as
+    the ICU collation does; the load refuses any other, naming the table, column and
+    collation, before it reaches a server.
+``timestamptz``
+    Every ``datetime`` and ``timestamp`` column. It becomes ``timestamp with time
+    zone``, the value read as UTC, which the application reads back as an aware time,
+    as it does from MySQL.
+
+Every other column keeps the type the type map gives it, and no index other than a
+B-tree is built. The load learns which columns are string-search and mult fields from
+the dump's own ``param_info`` rows, the table the application reads to decide how a
+field is searched, reading each form type as the application does (a ``%`` format or a
+``:`` unit after the type leaves the type as it is), so it needs no server and describes
+the import that was dumped. A field of a view is the column of that name in the table
+the view reads. A field the dump cannot place fails the load, naming the field, but for
+one case: a mult field whose category names no table or view has no column of its own,
+and the load records it among ``unstored_mult_fields``.
+
+Both text classes reproduce MySQL's comparisons only while every value is ASCII:
+``upper()`` under ``"C"`` folds ASCII letters alone, and the ICU collation's equality
+and order can differ from MySQL's outside ASCII. A ``c_upper`` value must also not end
+in a space, which MySQL's ASCII collation ignores and ``"C"`` does not; MySQL's
+``utf8mb4`` collations compare a trailing space, as ICU does, so an ``icu_level1`` value
+may end in one. After the rows are in and before any index is built, the load counts
+the values of each text column that break its class's condition, and fails naming the
+class, table and column and how many values do, leaving no completion record;
+``verify`` counts them again on the copy it finds. Neither changes a value.
+
+.. _dev_guide_benchmarks_load_logging:
+
+The two loads do not write the same log. MySQL's ``LOAD DATA`` writes every row to
+InnoDB's redo log, and MySQL writes no redo for a sorted index build, ending it with a
+checkpoint instead. PostgreSQL's load, under the server's ``wal_level = minimal``,
+creates and fills each table in one transaction, so its rows skip the WAL and are
+synced to disk at the commit; each index, built in a transaction of its own, skips the
+WAL the same way unless it is smaller than ``wal_skip_threshold``. With
+``--logged-rows`` each table is created and committed before its rows are copied, so
+every row is written to the WAL as MySQL's are, and the session's ``wal_skip_threshold``
+is raised to its largest value, so every index is written to the WAL as its build
+commits.
+
+Each load's last step leaves a **completion record** in the copy, the JSON of what it
+loaded: on PostgreSQL the comment on the copy's schema, on MySQL a one-row view,
+``brand_copy_load``, in the reload schema. A load that stops part way leaves none,
+and ``verify`` fails such a copy. Each load also deletes the verification records of the
+copies it changes before it changes them (a MySQL reload all of them, a PostgreSQL load
+its database's), and ``verify`` deletes its own before it starts. A probe session reads
+a copy through ``read_verified_copy`` in ``benchmarks/brand_copy``, which connects to
+no server and refuses, with
+the command to run, a database never verified, one whose verification found a
+difference or names no server, and one whose dump or text profile has changed since.
+The record names the data directory of the PostgreSQL server the copy was verified on
+and the completion records of the copies it read; before it times anything, the session
+refuses a PostgreSQL server other than that one, and a copy it reads (the PostgreSQL
+copy, or the MySQL reload) whose completion record is not the one verified, as when it
+has been loaded again from another dump since.
+
+The translator
+~~~~~~~~~~~~~~
+
+``translate`` in ``benchmarks/pg_dialect`` turns one captured MySQL statement into the
+statement PostgreSQL is to run over the same rows, or names why it does not. Statements
+that set session state, control transactions, define or show the schema, and the
+general log's ``None`` are **not replayed**. A statement holding a construct no rule
+covers is **refused**, with the reason and the text it names: an unknown function, a
+MySQL-only keyword or operator, a sort key the text profile does not list, among others.
+Nothing unknown is passed through. ``RULES`` and ``REFUSALS`` in
+``benchmarks/pg_dialect/_result.py`` list every rule and every reason with what each
+means, and a translation records the rules that changed it.
+
+The rules keep MySQL's meaning where PostgreSQL's differs. Identifiers are
+double-quoted in their exact case, and string literals are written so PostgreSQL reads
+the same value. The ``MAX_EXECUTION_TIME`` hint is removed and its limit kept for the
+runner; other hints, index hints and comments are removed. ``LIMIT offset, count`` is
+rewritten. A sort key on a column that can be NULL gets ``NULLS FIRST`` ascending and
+``NULLS LAST`` descending, where MySQL puts NULLs. A sort key on a text column sorts by
+the column where the profile classes it ``bytes``, by ``upper(column)`` where it classes
+it ``upper``, and is left as it is where it classes it ``differs`` or ``unmeasured``, in
+which case the translation is **flagged** ``order_may_differ``. A sort key naming a
+select-list item in another letter case, which MySQL matches, is written as the item
+spells it; a sort key that is a position in a select list holding ``*`` or ``x.*`` is
+refused. A sort key on an ``enum`` is left as it is, since both servers sort an enum
+by member position; but MySQL compares an enum by its string in ``MIN``, ``MAX``,
+``<``, ``<=``, ``>``, ``>=`` and ``BETWEEN``, where PostgreSQL uses the position, so a
+statement using an enum column there is refused. ``LIKE`` on a column the profile
+classes ``upper`` becomes ``upper(column) LIKE upper(pattern)`` (and ``upper()`` of an
+``ESCAPE`` character), which the copy's ``upper()`` index can serve for a prefix; any
+other ``LIKE`` becomes ``ILIKE``. Both are case-insensitive as MySQL's collations are,
+and both keep a backslash escape's meaning. ``=`` on text is left as written, and so is
+case-sensitive in PostgreSQL. ``REGEXP`` becomes ``~*`` and is flagged
+``regex_dialect_differs``, since the two servers' regular-expression dialects differ.
+An ``INSERT ... SELECT`` comes back with its target table, its columns and its
+``SELECT``.
+
+::
+
+    python -m benchmarks.pg_dialect CAPTURE --profile DIR/text_profile.json --show refused
+
+prints the capture's statements counted per class and outcome, per rule, per flag and
+per refusal reason, and lists each refused statement; ``--show all`` lists every
+statement beside its translation.
+
+Sessions
+~~~~~~~~
+
+``python -m benchmarks.brand_probe run --brand mysql|postgresql --copy DIR`` runs a
+whole capture on one server and appends one run of kind ``brand_probe`` to the label's
+result file, whose name carries the brand. ``--copy`` names the copy's dump directory.
+It refuses a copy whose three-way verification of ``--database`` (``opus_probe`` unless
+given) is not clean, with the command to run, and reads the text profile that
+verification used, refusing it if its bytes have changed since or it profiles another
+schema than the copy's. On MySQL it runs against the copy's reload, which went through
+the same bulk load as the PostgreSQL copy; ``--mysql-copy source`` runs it against the
+schema the import built instead, as a control. On PostgreSQL it runs against the schema
+of the source's name in ``--database``. The result records which MySQL schema was timed,
+the PostgreSQL database, the collation of the copy's text columns there, and the
+completion records of the loads the verification read (``verified_loads``). On the
+reload it refuses a capture whose executed statements name the source schema, which
+they would read there. On PostgreSQL it refuses a copy holding rows a ``bench_web`` run
+saved and did not put back, naming the command that puts them back, and a scratch schema
+name longer than PostgreSQL keeps (63 bytes).
+
+A session never starts a server. It refuses to run while the other server the harness
+owns is running, since the two would compete for the machine, and refuses a server that
+is not held to the memory budget in its scope (:ref:`dev_guide_benchmarks_pg_scope`):
+MySQL has to have been started with ``bench_server start --memory-scope``, and its
+restarts during the session start it the same way. The budget is ``server.toml``'s
+unless ``--memory-budget-gb`` gives another, as the server was started with; the
+session reads the limit from the running scope, records it, and stops when a reading
+does not match. It records the scope's ``memory.peak`` at the end of each pass, and in
+a cold pass the largest of the peaks read before each restart, since each start makes a
+new scope. A MySQL session holds the lock ``bench_web`` and ``bench_generation`` take
+(``web_runs.lock`` in MySQL's data root) exclusive while it runs, as ``brand_copy``'s
+``load-mysql``, ``drop-reload`` and ``verify`` do, so none of them can use the server
+meanwhile, and it is refused while one of them runs; the lock is taken
+without waiting, so no two commands ever wait on each other. Each captured statement is
+
+* a **read**: executed, and every row fetched;
+* a **locking read** (``FOR UPDATE`` or ``FOR SHARE``): the same, inside a transaction
+  begun before the clock starts and rolled back after it stops;
+* a **build** (``INSERT ... SELECT``, a search filling ``search_results``): two units.
+  The build runs at the statement's place: a table with the target's definition is
+  created empty in a scratch schema of the probe's own (``bench_probe_scratch`` unless
+  ``--scratch-schema`` names another), a transaction is begun, and the clock runs from
+  the insert into it through the commit; the table is dropped after. Its ``SELECT``
+  alone runs next, executed and fetched like a read;
+* a **write** that reads nothing, which is counted and never executed;
+* **not replayed** or **refused**, as the translator says, counted by reason; each
+  refusal is listed with its reason.
+
+The scratch schema is made when the session starts, with a table,
+``brand_probe_scratch_mark``, that marks it as the probe's, and dropped when the session
+ends, whether it finishes or fails. A schema of that name without the mark is someone
+else's: the session refuses it and touches nothing, as it does a schema it could not
+create. One with the mark, which a session that could not drop it left, is dropped and
+made again. When the drop at the end fails
+after the session itself failed, the session's own failure is the one reported, with the
+drop's failure added to it.
+
+The **clock** is the client's wall time, ``time.perf_counter``, around the execution
+and the fetch of every row, by the same code on both servers. The time to the end of the
+execution and the time to the last row fetched are recorded apart as well as their sum,
+which is the time compared. A statement that carried
+``MAX_EXECUTION_TIME`` keeps it on MySQL, in its text; on PostgreSQL the same limit is
+set as ``statement_timeout`` before the clock starts and reset after it stops. A
+statement stopped by its limit is recorded as a **timeout**, any other failure as an
+**error** with its class (the driver's exception, and MySQL's error number or
+PostgreSQL's SQLSTATE), and the session goes on; a failure of anything outside the clock
+ends it.
+
+A connection is set up outside the clock when it opens: on MySQL with the session state
+the capture's own ``SET`` statements leave a connection in (for each setting, the last
+value the capture sets, which may only be the character set, ``autocommit``, the
+transaction's isolation and ``innodb_lock_wait_timeout``, each to a value that reads no
+variable; a capture setting anything else is refused); on PostgreSQL with the schema as
+its search path,
+``standard_conforming_strings`` on and the time zone UTC. A session makes two
+**passes**, as ``bench_web`` has two cache states:
+
+* the **cold** pass restarts the server before each block, and runs the block once on a
+  new connection, as the application's first request after a restart has. On MySQL the
+  restart alone is cold, since the server reads its files past the page cache; the run
+  records the buffer pool's data pages once it answers. On PostgreSQL it is
+  ``pg_server``'s cold restart (:ref:`dev_guide_benchmarks_pg_scope`), and the run
+  records the data directory's pages cached when the server stopped and after the
+  eviction. Each start is checked: the buffer pool's data pages on MySQL, and the pages
+  still cached after the eviction on PostgreSQL, may be no more than the limit
+  ``brand_probe.toml``'s ``[cold_start]`` tables set for the brand, and a start above it
+  stops the session with an error naming the figure, its value and the limit. The
+  file's comments say how each limit was chosen.
+* the **warm** pass restarts nothing, and opens one connection that every block runs
+  on, as the application keeps each worker thread's connection across requests for
+  ``conn_max_age`` seconds. Each block runs once untimed and then ``web.toml``'s run
+  count for the scale (``--repetitions`` replaces it, and must be one or more), so a warm figure is the time of a
+  block on a connection already in use, whose pages, and the server's other caches, the
+  same block filled a moment before. After each execution, outside the clock, the
+  connection is left as it was: a transaction still open is rolled back (PostgreSQL's
+  driver says whether one is; MySQL is sent the rollback regardless), the statement
+  limit is lifted, and the block's scratch tables are dropped. A failure that breaks the
+  connection is recorded on its statement, a new connection is opened in its place, and
+  the pass lists each one, beside any transaction it found open.
+
+What a connection itself costs is measured apart, after the passes, and counts in no
+block's figure. A number of fresh connections are each opened, set up, sent
+``SELECT 1`` and closed, each step timed; and one small block (``pages.broad/page_1``
+where the capture has it, its first block otherwise) is executed that many times on a
+fresh connection set up outside the clock, then again on the same connection. The
+difference between the two is what a new connection adds to a request, which the
+application pays when a connection passes its age and is opened again.
+
+``--pass`` makes one pass only, and ``--block`` limits the session to the blocks it
+names. **Planner variants** are settings a PostgreSQL session also runs under, in the
+passes the variant names, set on the pass's connection after the set-up and stored under
+the variant's name beside the server as configured, which stays the baseline. They are
+data, in ``benchmarks/scenarios/brand_probe.toml``, whose comments say what each one
+asks; ``--no-variants`` leaves them out. One sets ``max_parallel_workers_per_gather`` to
+zero, so that every statement runs in one process, as MySQL runs it. After
+the passes, each executed statement's plan is recorded once, per variant: on MySQL by
+``EXPLAIN ANALYZE`` and ``EXPLAIN FORMAT=JSON`` as ``bench_db`` records them, on
+PostgreSQL by ``EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)``; the result keeps the
+summary (the plan's shape, its node types and indexes, its rows, and on PostgreSQL the
+shared buffers hit and read), and the plans whole go to the session's scratch directory.
+
+Per unit and execution the run records the time, its execution and fetch parts, the
+outcome, the row count and two **checksums** of the rows: one over the rows in the order
+returned, one over them sorted. The first rows of each unit are kept as canonical text
+in the scratch directory,
+``benchmarks/scratch/<session>/<side>_<scale>/brand_probe/<brand>_<time>/``, beside the
+plans and a copy of the run. The run's details also list every captured statement with
+what the probe did with it, the translator's rules, flags and reason, and its
+top-level ``ORDER BY`` and ``LIMIT``.
+
+``python -m benchmarks.brand_probe show --brand B --capture C --copy DIR`` prints every
+statement a session on that server sends, block by block, each marked as set-up,
+untimed, timed or clean-up, and connects to nothing; it takes ``--mysql-copy``,
+``--database``, ``--block`` and ``--scratch-schema`` as ``run`` does, ``--variant``
+to show a planner variant's set-up, and refuses an unverified copy as ``run`` does.
+
+Rows the two servers return
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The checksums are taken over a **canonical text** of each row, written by
+``benchmarks/brand_probe/_canonical.py`` so that one value read by either driver gives
+one text. Each field is a tag and a text: a number of any type (an integer, a decimal, a
+double, a boolean) is its exact decimal value, without trailing zeros, a double taken at
+its shortest round-trip form; text and enum labels are the string; binary values are
+hexadecimal; a date and time is written to the microsecond, a zone-aware one in UTC. A
+column the result set types as single precision (MySQL's ``FLOAT``, PostgreSQL's
+``real``) is narrowed to 32 bits and written to six significant digits, which is what
+MySQL's driver receives and what PostgreSQL's 32-bit value rounds to; a column typed as
+JSON is parsed and written with its keys sorted, so ``jsonb``'s order and spacing do not
+count. The module's docstring gives the rule for each type.
+
+The **verdict** on a statement compares every successful execution of it on every
+session of the two servers:
+
+``equal``
+    The same rows in the same order.
+``equal_unordered``
+    The same rows in another order, with the reason: ``no_order_by`` (the statement has
+    no ``ORDER BY`` at its top level), ``order_may_differ`` (the translator flagged its
+    order), or ``neither``, which is a finding: a statement that orders its rows, and
+    whose order the translator expected to reproduce, came back in another order. An
+    ``ORDER BY`` over a column with repeated values is the usual cause: each server
+    breaks the ties its own way, and the differences file shows which rows moved.
+``different``
+    Other rows, with ``limit`` where the statement has a ``LIMIT``, which over an order
+    that is not total may pick other rows, and ``no_limit`` otherwise. A build whose
+    ``SELECT`` is equal but whose two inserts wrote different numbers of rows is
+    ``different`` too.
+``timeout``, ``error``
+    An execution failed on one server or both, in the passes named; a failure in one pass
+    leaves the statement compared in the other.
+``missing``
+    One server has no successful execution of it at all.
+
+A server whose own executions of a statement disagree is named **unstable** beside the
+verdict. Only ``equal`` and ``equal_unordered`` statements, in a pass in which no
+execution of them failed, are timed for comparison.
+
+Comparing sessions
+~~~~~~~~~~~~~~~~~~
+
+::
+
+    python -m benchmarks.brand_probe compare RESULT.json...
+
+takes the result files of one or more sessions of each server and refuses them unless
+they share one capture, one copy directory, one verified dump (the dump the
+``verified_loads`` name; sessions that record none are compared only with each other),
+one text profile, one way of connecting and the one memory limit read from the servers'
+scopes; among the PostgreSQL sessions, one database, one text collation and one set of
+settings per planner variant's name; and among the MySQL sessions, one MySQL schema timed
+(the reload or the source). A MySQL session records the database whose verification it
+read, which does not change what it timed, so MySQL sessions run with the default
+``--database`` may be set beside PostgreSQL sessions on another database's copy. A
+result file whose sessions record none of these is refused, naming what it lacks. It
+prints Markdown:
+
+* the capture, the profile, the database, the collation and the MySQL schema timed; the
+  sessions, each with its start, load average, passes, whether the other server was
+  running, its MySQL schema, its memory limit, the largest ``memory.peak`` of its
+  passes, and its least cold start: the largest value its cold-start figure took,
+  beside its limit;
+* the PostgreSQL runs: every column headed "as configured" is the server as its
+  configuration file sets it, the baseline set against MySQL; a column headed
+  "variant" is the same server with the variant's settings, listed with them, and is
+  never the baseline;
+* per pass, a table of blocks, a table of search builds and a table of totals by
+  scenario family. Each row gives each server's figure, the median over its sessions of
+  the medians over each session's executions, with the number of sessions behind it and
+  their spread; the ratio of PostgreSQL's to MySQL's; and whether the two are
+  **apart**: ``yes`` when the range of one server's session figures does not overlap
+  the other's, ``no`` when it does, and ``too few sessions`` when either server has
+  fewer than two, since one session says nothing of a server's own noise. A block's
+  figure is the sum of its statements that are compared, a build counted by its insert
+  and not its ``SELECT`` alone; a family's is the sum of its blocks, taken only from a
+  session that ran each of them. Every block and family row says how many of its
+  statements were compared, of how many executed. The warm pass adds each planner
+  variant's median, sessions and ratio, left out where the variant changes which
+  statements are compared, and a table of the share of each family's compared warm
+  time each server spent fetching rows rather than executing;
+* per pass, every executed statement left out of the sums, under each PostgreSQL run,
+  with its verdict and reason and what each server did with it: the median time of
+  its successful executions, the timeouts with the statement's limit, and the errors by
+  class;
+* each server's connection cost, medians over the samples and then over the sessions: a
+  fresh connection in all and by step, and the small block on a fresh connection against
+  the same connection's next execution, with the difference; under it the connections a
+  failure broke and the transactions found open;
+* the statements per verdict, per pass and PostgreSQL run, and ``equal_unordered`` per
+  reason;
+* every statement that is not ``equal``, per pass and PostgreSQL run, with its verdict,
+  reason, row counts and the server it was unstable on; the refused statements; and the
+  counts of what was not replayed.
+
+For each statement ``different``, or ``equal_unordered`` for no reason, the first rows
+in which the two servers differ are written to a file named in the list, under
+``--differences`` (the first PostgreSQL session's scratch directory unless given).
+``benchmarks.compare`` does not compare probe sessions; its ``--brands`` compares web
+sessions.
+
+What it measures, and what it does not
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+It measures how long each server takes to answer the statements one commit's web
+scenarios issue, as one client on the same machine sees it, on the same rows, with each
+server tuned by the rules of its own documentation from one memory budget
+(:ref:`dev_guide_benchmarks_tuning`, :ref:`dev_guide_benchmarks_pg_tuning`) and held to
+that budget by its scope, cold and warm; and whether the rows are the same. It does not
+say which server is faster for OPUS, and these differences between the two stand in
+every figure:
+
+* **Text comparison.** The copy's text columns are compared by byte value on PostgreSQL
+  (``COLLATE "C"``), and the source's case- and accent-insensitively on MySQL, as OPUS
+  needs it there. Comparing bytes is cheaper, so every sort, join, ``=`` and index search
+  on text costs PostgreSQL less by design. The translator keeps MySQL's order where it
+  matters by sorting on ``upper()``, which PostgreSQL pays for. A copy loaded with
+  ``--text-collation`` measures what linguistic comparison costs PostgreSQL; the
+  comparison refuses to set sessions of two collations side by side.
+* **Parallel workers.** PostgreSQL may run one statement in several processes, and
+  MySQL runs each statement in one. The variant ``parallel_query_off`` times
+  PostgreSQL in one process per statement as well.
+* **Caching.** Each server caches as its own documentation recommends within the same
+  limit: MySQL's buffer pool takes half or three quarters of it, by the budget's size,
+  and its files are read past the page cache; PostgreSQL's shared buffers take a
+  quarter, and the page cache of its files has what the scope has left. The bytes each
+  can hold in memory differ, as do the forms they hold them in.
+* **One connection.** One client runs one statement at a time, so nothing about
+  concurrent load is measured.
+
+It does not measure OPUS on PostgreSQL. The statements are MySQL's, translated: the
+application would issue its own on PostgreSQL, and a schema designed for it might index
+differently. Writes other than the search builds are not run; the time the application
+spends around a statement, and the network, are outside the clock. A warm figure leaves
+out what opening a connection costs, as most of the application's requests do; the
+connection cost table gives it separately. A fetch is timed as each driver receives and
+decodes rows, so the share spent fetching differs by driver as well as by server. A
+statement whose rows differ, or that failed in a pass, is reported, never timed. At test
+scale the times are too small, and too easily moved by the machine, to say anything
+about the complete database.
+
+Running one comparison
+~~~~~~~~~~~~~~~~~~~~~~
+
+From a MySQL schema an import built, to the comparison table. Run every command in one
+bash shell, from the root of the checkout, with its virtual environment active, on a
+machine set up as above with both servers initialized
+(:ref:`dev_guide_benchmarks_setup`). The commands are separate processes, so the one
+variable they read from the environment has to be exported, not only set: ``bench_db``
+reads the scale's scenario, which names the holdings through ``PDS_DROPBOX_ROOT``. The
+other variables below are read by the shell alone. Only one server runs during anything
+timed: the capture, each load, and each session. The first step, each turn of the
+sessions and the last step stop both servers before they start one, so each holds
+whether a server was left running or stopped; stopping a server that is already stopped
+does nothing. First name the schema, the change's tag, the label of
+the capture and the copy, the labels of the probe's sessions (one session of each
+server per label), the date their result files are named by, and the dump directory,
+which must not exist yet or be empty, and needs room for the schema's rows::
+
+    unset PYTHONPATH
+    export PDS_DROPBOX_ROOT=<the directory holding holdings/ and pds4-holdings/>
+    schema=bench_test_before_a_1
+    tag=PR-probe
+    capture_session=c1
+    probe_sessions='p1 p2 p3'
+    date=$(date +%F)
+    copy=~/opus_bench/copy/${schema}_$capture_session
+
+1. Stop PostgreSQL and start MySQL::
+
+       python -m benchmarks.pg_server stop
+       python -m benchmarks.bench_server stop
+       python -m benchmarks.bench_server start
+
+2. Capture the web scenarios' statements on the schema. ``bench_db`` empties the
+   schema's search tables first, so the copy is taken after it, holding the searches the
+   capture's statements name::
+
+       python -m benchmarks.bench_db --scale test --side before --pr "$tag" \
+           --session "$capture_session" --python .venv/bin/python --repo-root . \
+           --schema "$schema" --dump-queries
+       capture=benchmarks/scratch/$capture_session/before_test/queries_before.sql
+
+3. Dump the schema and measure its text profile, check what the translator makes of the
+   capture (a refused statement is listed with its reason), and load the dump back into
+   MySQL, which ``verify`` compares with the source::
+
+       python -m benchmarks.brand_copy dump --dir "$copy" --schema "$schema"
+       python -m benchmarks.brand_copy profile --dir "$copy"
+       profile=$copy/text_profile.json
+       python -m benchmarks.pg_dialect "$capture" --profile "$profile" --show refused
+       python -m benchmarks.brand_copy load-mysql --dir "$copy" --replace \
+           --scale test --side before --pr "$tag" --session "$capture_session"
+
+4. Stop MySQL, start PostgreSQL, and load the copy (``--replace`` replaces an earlier
+   copy of the same schema)::
+
+       python -m benchmarks.bench_server stop
+       python -m benchmarks.pg_server start
+       python -m benchmarks.brand_copy load-postgresql --dir "$copy" --replace \
+           --scale test --side before --pr "$tag" --session "$capture_session"
+
+5. Start MySQL beside it, nothing being timed, and prove the copy exact::
+
+       python -m benchmarks.bench_server start
+       python -m benchmarks.brand_copy verify --dir "$copy"
+
+6. Run the sessions, alternating the servers: for each label a MySQL session, then a
+   PostgreSQL session, each with the other server stopped and its own started in its
+   memory scope. Alternating spreads whatever drifts on the machine over both servers,
+   and several sessions of each give the comparison the spread of each server's figures
+   and its verdict on whether they lie apart. The subshell stops at the first command
+   that fails::
+
+       (
+           set -e
+           for label in $probe_sessions; do
+               python -m benchmarks.pg_server stop
+               python -m benchmarks.bench_server stop
+               python -m benchmarks.bench_server start --memory-scope
+               python -m benchmarks.brand_probe run --brand mysql --capture "$capture" \
+                   --copy "$copy" --scale test --side before --pr "$tag" \
+                   --session "$label" --date "$date"
+               python -m benchmarks.bench_server stop
+               python -m benchmarks.pg_server start
+               python -m benchmarks.brand_probe run --brand postgresql \
+                   --capture "$capture" --copy "$copy" --scale test --side before \
+                   --pr "$tag" --session "$label" --date "$date"
+           done
+       )
+
+   A server started with a budget other than ``server.toml``'s, through
+   ``--memory-budget-gb`` on ``bench_server start`` or ``pg_server start``, needs the
+   same ``--memory-budget-gb`` on its ``brand_probe run``, which otherwise refuses it.
+   ``--mysql-copy source`` on the MySQL sessions times the schema the import built
+   instead of the reload, under labels of their own, since the comparison refuses to
+   mix the two.
+
+7. Compare the sessions. Each result file is in the results directory,
+   ``[results] root`` in ``server.toml``, which is ``~/opus_bench/results`` unless the
+   machine's copy of that file says otherwise, under a name made of the date, the tag,
+   the side, the scale, the server and the label. Name each file exactly, so that no
+   other file whose label begins the same way is read::
+
+       results=~/opus_bench/results
+       files=()
+       for label in $probe_sessions; do
+           for brand in mysql postgresql; do
+               files+=("$results/${date}_${tag}_before_test_${brand}_${label}.json")
+           done
+       done
+       python -m benchmarks.brand_probe compare "${files[@]}"
+
+8. Leave the machine as the other commands expect it, with MySQL running outside any
+   scope::
+
+       python -m benchmarks.pg_server stop
+       python -m benchmarks.bench_server stop
+       python -m benchmarks.bench_server start
 
 The idle rule
 -------------

@@ -68,15 +68,26 @@ while suggesting.
 **It has two query strategies, and says which one it used.** The restricted one joins the
 field's table to the search's results and is used when the search has fewer results than
 the configured threshold, a count it reads from the search's ``user_searches`` row. If
-the search has more than that, or if the restricted query exceeds its execution-time
-hint, it falls back to querying the whole database and reports ``full_search: true``.
-Both queries carry a ``MAX_EXECUTION_TIME`` hint, because an autocomplete that takes
-seconds is worse than one that answers approximately.
+the search has more than that, or if the restricted query runs out of time, it falls
+back to querying the whole database and reports ``full_search: true``. Both queries are
+built by :func:`~opus_app.apps.tools.sql_text.distinct_values`, whose statement
+differs in shape between the brands, and both carry a time limit -- MySQL's
+``MAX_EXECUTION_TIME`` hint, or PostgreSQL's ``statement_timeout`` set by the dialect's
+:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.time_limit` -- because an
+autocomplete that takes seconds is worse than one that answers approximately.
+
+**Any field's choices may be asked for**, not only a ``STRING`` field's. The partial
+value is matched against a column
+:func:`~opus_app.apps.tools.db_utils.is_text_search_column` does not name through the
+column's text form (:func:`~opus_app.apps.tools.sql_text.text_form`), as MySQL converts
+it, and the choices read from a column the model declares as text
+(:func:`~opus_app.apps.tools.db_utils.is_text_column`) are strings on both brands.
 
 **The matched portion is highlighted** by re-applying the user's pattern to each
 suggestion. It uses the third-party ``regex`` module rather than :mod:`re`, because that
-is closer to the ICU regular expression library MySQL uses; and a pattern that fails to
-compile here is swallowed, because the highlighting is cosmetic and the results are not.
+is closer to ICU, whose syntax a string search's regular expression is written in; and a
+pattern that fails to compile here is swallowed, because the highlighting is cosmetic and
+the results are not.
 
 Results are cached in the Django cache, under a key
 (:func:`~opus_app.apps.search.views.string_choices_cache_key`) whose variable part is the
@@ -115,8 +126,8 @@ Five flags change what it does:
      - An unparsable value becomes None and parsing continues, instead of failing the
        whole request. This is what makes per-field validation possible.
    * - ``allow_regex_errors``
-     - A regular expression that the database will not accept is passed over rather than
-       rejected.
+     - A regular expression that the dialect refuses or the database will not accept is
+       passed over rather than rejected.
    * - ``return_slugs``
      - The keys are slugs as written in the URL, and each holds one value rather than a
        list.
@@ -220,7 +231,16 @@ the functions that do it.
     (:func:`~opus_app.apps.tools.app_utils.http500_search_cache_failed`). If the search's
     row is gone, or holds another search's hash, the search is added again, once. It
     must not be called inside a transaction, because adding the search and storing its
-    results each commit on their own.
+    results each commit on their own. Once a build that wrote many rows has committed,
+    the dialect's
+    :meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.refresh_planner_statistics`
+    refreshes the planner's statistics of ``search_results.search_id``, so the
+    statements that join the new search are planned for its size: on PostgreSQL an
+    ``ANALYZE`` of that column, skipped when it would wait for the table's lock, and on
+    MySQL nothing, since InnoDB counts a key's rows from the index. PostgreSQL analyzes
+    the table only for a role it allows to, such as the table's owner; for another role
+    it warns that it is skipping the table, the statement succeeds without waiting for
+    the lock, and the statistics stay as they were.
 
 :func:`~opus_app.apps.search.views.get_search_id`
     The same, returning only the number. The results, metadata and cart views join the
@@ -304,9 +324,24 @@ Four builders produce the clauses:
 :func:`~opus_app.apps.search.views.get_string_query`
     ``contains``, ``begins`` and ``ends`` become ``LIKE`` with the wildcards placed
     accordingly; ``matches`` becomes equality; ``excludes`` becomes ``NOT LIKE``; and
-    ``regex`` becomes ``RLIKE``. **Escaping is per query type**: a backslash is escaped
-    for everything but ``regex``, and the two SQL wildcards are escaped for everything but
-    ``regex`` and ``matches``. Clauses are ORed.
+    ``regex`` becomes a regular-expression match. Each ignores case on both brands, built
+    by :func:`~opus_app.apps.tools.sql_text.text_like`,
+    :func:`~opus_app.apps.tools.sql_text.text_equals` and
+    :func:`~opus_app.apps.tools.sql_text.regex_match` (``RLIKE`` on MySQL, ``~*`` on
+    PostgreSQL), but for a ``regex`` that turns case folding off with a leading ``(?-i)``,
+    which tells case apart on both brands: MySQL's engine reads the flag itself, and on
+    PostgreSQL the translator (:func:`~opus_app.apps.tools.icu_regex.to_postgresql`)
+    writes it ``(?c)``; a column :func:`~opus_app.apps.tools.db_utils.is_text_search_column`
+    does not name is compared through its text form
+    (:func:`~opus_app.apps.tools.sql_text.text_form`). The value is first folded for the
+    column: to ASCII for an ASCII column
+    (:func:`~opus_app.apps.tools.sql_builder.ascii_comparable`, with canonical
+    decomposition alone for a regular expression), and, unless it is a regular
+    expression, as the brand compares it with any other column
+    (:func:`~opus_app.apps.tools.sql_text.search_comparable`). **Escaping is per
+    query type**: a backslash is escaped for everything but ``regex``, and the two SQL
+    wildcards are escaped for everything but ``regex`` and ``matches``. Clauses are
+    ORed.
 
 :func:`~opus_app.apps.search.views.get_range_query`
     Three query types, each pairing one side of the user's range with one column:
@@ -354,9 +389,15 @@ observation's bodies -- of the bodies the search selects when it constrains the 
 of every body otherwise, as for the cart -- and NULL for an observation with none. A
 mult field sorts by and shows its label, so the column and the sort agree.
 
-``_valid_regex`` is how a user's regular expression is checked: **by asking the server**,
-since OPUS runs the expression through MySQL rather than through Python, and only MySQL
-knows what it will accept. Each worker remembers the patterns the server accepted, up to
+``_valid_regex`` is how a user's regular expression is checked. The user writes ICU's
+syntax, and the dialect first gives the pattern as the brand's server reads it
+(:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.regular_expression`): unchanged on
+MySQL, whose engine is ICU's, and translated on PostgreSQL, where the dialect refuses a
+pattern PostgreSQL's engine would read differently
+(:ref:`dev_guide_webapp_tools_icu_regex`). The pattern is then checked **by asking the
+server**, since OPUS runs the expression in the database rather than in Python, and only
+the server knows what it will accept. A pattern refused by either is an invalid regular
+expression. Each worker remembers the patterns the server accepted, up to
 ``_REGEX_CACHE_SIZE`` of them, and asks again about one it refused, because a lost
 connection is refused the same way a bad pattern is.
 
