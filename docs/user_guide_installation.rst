@@ -310,12 +310,11 @@ has two costs that a switch to a new name does not:
   names would answer from what the old schema's searches cached. Stop every worker
   process before the schema is dropped, and keep them stopped until the cache is empty:
   a request still running could otherwise store an answer from the old rows after the
-  cache was emptied. Empty the shared cache by restarting memcached, or with ``python
-  -m opus_app.clear_django_cache`` under the installation's ``OPUS_CONFIG``. That command
-  empties memcached only if memcached answers when the command starts; when it does not,
-  the command empties a cache of its own and still succeeds, so restarting memcached is
-  the way that does not depend on it. Then start the workers, and warm the common
-  searches (:ref:`user_guide_deployment_warm_search`).
+  cache was emptied. Empty the shared cache by restarting memcached, as a deploy does.
+  ``python -m opus_app.clear_django_cache`` does not stand in for the restart here: it
+  ends the same way whether or not it emptied memcached, so it cannot show that the old
+  rows' answers are gone. Then start the workers, and warm the common searches
+  (:ref:`user_guide_deployment_warm_search`).
 - **The sessions and carts stored in the schema go with it.** They cannot be had back
   from the schema that replaces it, which holds what its source held. A deploy to a new
   schema carries them over (:ref:`user_guide_deployment_carry_over`), which is the way
