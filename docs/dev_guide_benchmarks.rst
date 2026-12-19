@@ -1620,16 +1620,26 @@ version), which its completion record holds too, whether its rows were logged, a
 WAL it wrote, in all (``wal_bytes``) and by phase (``wal_phase_bytes``: the rows, with
 the creation of the schema, of a collation the load creates, and of the tables; the
 indexes; the ``upper()`` twins; the foreign keys, with their validation; the views; the
-identity restarts; and the settling), which the command also prints. The type map keeps
-every value as MySQL stores it: integers stay integers of the same width (an unsigned
-type is widened one step only where its stored values need it); ``float`` is ``real``
+identity restarts; and the settling), which the command also prints. The PostgreSQL
+table layout -- types, collations, indexes, twins, foreign keys, views and every name --
+is the import's own (``opus_import.importdb.pg_layout``, see
+:ref:`dev_guide_import_db_pg_layout`), which ``benchmarks/brand_copy/_pg_layout.py``
+reads the dump's MySQL catalog for; the harness keeps only what a copy alone needs: the
+rows, the checks of what they hold, the index builds' memory, the timings and the
+settling. The type map keeps every value as MySQL stores it: an integer takes the
+signed type of its declared width (``tinyint`` and ``smallint`` ``smallint``,
+``mediumint`` and ``int`` ``integer``, ``bigint`` ``bigint``), except
+``obs_files.size``, which is ``bigint``; a load refuses, before it reaches a server,
+naming each column, a dump holding an integer, or an identity whose restart, past the
+largest its type holds; ``float`` is ``real``
 and ``double`` is ``double precision``; ``char`` and ``varchar`` are ``varchar`` and
 the text types ``text``, every text column in the load's one collation (in the
 application layout, the type of its class, below); an ``enum`` is
 an enum type of the same members in the same order, so both servers sort it by member
 position; ``datetime`` and ``timestamp`` are ``timestamp without time zone``;
 ``json`` is ``jsonb``; binary types are ``bytea``; and an ``AUTO_INCREMENT`` column is
-an identity column that keeps the copied ids. The dump, both loads and the MySQL digests
+an identity column that keeps the copied ids and restarts past MySQL's counter and the
+largest id. The dump, both loads and the MySQL digests
 run their sessions in UTC: a ``datetime`` is written and read as stored, which the web
 application stores in UTC, and a ``timestamp`` as its UTC value. The PostgreSQL digest
 and MySQL's row-by-row comparison keep the server's time zone, which changes neither
@@ -1637,13 +1647,15 @@ result: PostgreSQL returns a zoned value as an instant, which the digest reads a
 and the comparison compares each ``timestamp`` with its reload's on the server itself,
 both in the one session's zone. Every MySQL
 key becomes an index; where the text profile classes a column ``upper``, an index on it,
-the primary key's included, also gets a twin on ``upper(column)``, named with
-``__upper``, so that the translated sorts and ``LIKE`` patterns can use an index as
-MySQL's do (in the application layout, every index on a ``c_upper`` column does
-instead). The load ends with ``VACUUM (FREEZE, ANALYZE)``.
-``benchmarks/brand_copy/_pg_types.py`` gives the reason for each mapping. A view is
-copied only when its ``SELECT`` is plain columns of one table, each under its own name;
-any other view is refused by name.
+the primary key's included, also gets a twin on ``upper(column)``, so that the
+translated sorts and ``LIKE`` patterns can use an index as MySQL's do (in the
+application layout, every index on a ``c_upper`` column does instead). Every object is
+named by the layout from its table and columns, not by MySQL's key names; the load's
+timings, its ``upper_twins`` and the ``sizes`` figures name each index by the MySQL key
+it comes from (``PRIMARY`` for the primary key's), so they stay comparable with the
+reload's. The load ends with ``VACUUM (FREEZE, ANALYZE)``. A view is copied only when
+its ``SELECT`` is plain columns of one table, each under its own name; any other view is
+refused by name.
 
 .. _dev_guide_benchmarks_application_layout:
 
@@ -1656,12 +1668,11 @@ and its completion record:
 ``mult_id``
     A text column of a mult field (a field whose ``param_info`` form type is ``GROUP``
     or ``MULTIGROUP``), which the application compares with the ids of ``mult``. It
-    becomes the integer type ``mult.id`` has in the copy, or the narrowest wider one
-    that holds every value, and the load records the type it gave each such column.
-    Every value must be an integer written as its own decimal digits, so that the
-    integer prints back as the stored text; the load fails, before it connects to a
-    server, naming each column and how many values are not, or naming each column
-    holding a value no integer type holds.
+    becomes the integer type ``mult.id`` has in the layout, and the load records the
+    type it gave each such column. Every value must be an integer written as its own
+    decimal digits, so that the integer prints back as the stored text, and no larger
+    than that type holds; the load fails, before it connects to a server, naming each
+    column and how many values are not, or naming each column holding a larger one.
 ``c_upper``
     Any other text column whose MySQL character set is ASCII, and every string-search
     column (``param_info`` form type ``STRING``) whatever its character set. It gets

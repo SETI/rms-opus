@@ -16,7 +16,9 @@ the same rows. Its actions, each ``python -m benchmarks.brand_copy ACTION --dir 
     (`benchmarks.brand_copy._profile`).
 ``load-postgresql``
     With PostgreSQL running: load the dump into a schema of the source's name in the
-    probe's database (`benchmarks.brand_copy._postgres`), its text columns in the
+    probe's database (`benchmarks.brand_copy._postgres`), laid out by the import's
+    PostgreSQL table layout (`opus_import.importdb.pg_layout`, read from the dump's
+    catalog by `benchmarks.brand_copy._pg_layout`), its text columns in the
     collation ``--text-collation`` names (``C`` unless given), which the load creates in
     the copy's schema from ``--icu-locale``, nondeterministic with
     ``--nondeterministic``, when that is given; or, with ``--application-layout``, in the

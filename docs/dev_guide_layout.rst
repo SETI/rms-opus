@@ -88,8 +88,11 @@ directory has a chapter of its own, it is named beside it.
     │   │   │                             #   rows.py, bulk_load.py and index_build.py;
     │   │   │                             #   definition.py (a table schema read as a
     │   │   │                             #   neutral definition), errors.py, mysql.py,
-    │   │   │                             #   and settings.py (the connection settings
-    │   │   │                             #   every brand takes)
+    │   │   │                             #   settings.py (the connection settings
+    │   │   │                             #   every brand takes), and pg_layout/ (the
+    │   │   │                             #   PostgreSQL table layout: types, indexes
+    │   │   │                             #   and names, from the table schemas or
+    │   │   │                             #   from a dump's MySQL catalog)
     │   │   ├── obs/                      # the obs_* class hierarchy, one row per observation
     │   │   ├── steps/                    # the do_* steps; the do_import_* modules are
     │   │   │                             #   internals of do_import, not steps

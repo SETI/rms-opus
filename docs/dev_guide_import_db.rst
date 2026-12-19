@@ -559,6 +559,73 @@ The catalog chooses the keys a table is created with -- the keep set for an
 observation or mult table, every declared key for any other
 (:ref:`dev_guide_import_db_keys`) -- and hands them to the brand beside the definition.
 
+.. _dev_guide_import_db_pg_layout:
+
+The PostgreSQL table layout
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:mod:`opus_import.importdb.pg_layout` is the one definition of what an OPUS table is on
+PostgreSQL: each column's type and collation, the indexes and their ``upper()`` twins,
+the foreign keys, the ``obs_general`` view, and the name of every object. Its rules read
+a neutral description of the tables, so that two sources describe them and get one
+layout: the import's table schemas, and the MySQL catalog of a dump, which the
+benchmark harness's PostgreSQL copy reads (:ref:`dev_guide_benchmarks`). It sends
+nothing to a server.
+
+:mod:`~opus_import.importdb.pg_layout.model`
+    The description: a :class:`~opus_import.importdb.pg_layout.model.Table` of
+    :class:`~opus_import.importdb.pg_layout.model.Column` values, each a kind of value
+    (integer, floating-point, decimal, text, enum, binary, date and time, date, JSON)
+    with its size -- an integer's or a floating-point number's declared bytes, a text's
+    most characters, a decimal's digits, a time's fraction digits -- and its nullability,
+    default, identity, whether its text is limited to ASCII, and the role of the search
+    field it is (a string search or a mult field); the primary key, the keys in order,
+    each part a column with a prefix and a direction; the foreign keys with what they do
+    on update and delete; and a :class:`~opus_import.importdb.pg_layout.model.View` as
+    the plain columns of one table. The description is checked as it is built: a key on
+    a column the table lacks, or an integer of no width, is refused.
+:mod:`~opus_import.importdb.pg_layout.names`
+    Every name is made from its table and columns, never from MySQL's key names: a
+    primary key ``<table>__pkey``, a unique index ``<table>__<columns>__key``, any other
+    index ``<table>__<columns>__idx``, an ``upper()`` twin its index's name and
+    ``__upper``, a foreign key ``<table>__<columns>__fkey``, an identity's sequence
+    ``<table>__<column>__seq`` and an enum type ``<table>__<column>``, the parts joined
+    by ``__``. A name longer than PostgreSQL's 63 bytes is cut at a character's boundary
+    and ends in ``_`` and eight hexadecimal digits of the whole name's SHA-256, so two
+    long names stay apart.
+:mod:`~opus_import.importdb.pg_layout.column_types`
+    The types. An integer takes the signed type of its declared width, whatever the
+    source's sign: one or two bytes ``smallint``, three or four ``integer``, eight
+    ``bigint``; ``obs_files.size`` alone is ``bigint`` (``WIDENED_INTEGER_COLUMNS``). A
+    value past the type's largest (``INTEGER_LIMITS``) is refused by whatever writes
+    it, never widened into. In the application layout a column's class gives its type
+    and collation: a mult field's text column takes the type of ``mult.id``; any other
+    text column limited to ASCII or of a string-search field is ``c_upper``, collation
+    ``"C"``; other text is ``icu_level1``, the nondeterministic ICU collation
+    ``case_accent_insensitive`` (locale ``und-u-ks-level1``) created in the schema; a
+    date and time is ``timestamp with time zone``. A layout of one collation gives
+    every text column that collation and no class.
+:mod:`~opus_import.importdb.pg_layout.layout`
+    The rules over a whole schema: each table's columns, primary key, indexes in the
+    description's order, ``upper()`` twins (every index on a ``c_upper`` column in the
+    application layout, or the columns a caller names), and foreign keys, each named.
+    Two objects the layout would give one name, in the schema's namespace of relations
+    or of types, are refused.
+:mod:`~opus_import.importdb.pg_layout.statements`
+    The statements a layout is created by: ``CREATE TYPE`` and ``CREATE TABLE`` with the
+    primary key alone, each identity naming its sequence; each index; the foreign keys,
+    checked or added ``NOT VALID`` and validated apart; the view, run as its invoker;
+    an identity's restart.
+:mod:`~opus_import.importdb.pg_layout.schema_files`
+    The adapter from the table schemas. It reads each through
+    :func:`~opus_import.importdb.definition.table_definition`, so a ``field_type`` is a
+    kind and a size, ``pi_form_type`` the search role, and an empty default no default.
+    It describes each table as the import leaves it on MySQL: every declared key, each
+    ``CONSTRAINT ... UNIQUE`` entry as a unique key, and for a foreign key whose columns
+    lead no key, a plain key on them, which the import adds to an observation or mult
+    table and MySQL adds to any other; ``obs_general`` is the table
+    ``obs_general_rows``, its view listing every column but the generation columns.
+
 .. _dev_guide_import_db_statements:
 
 Sending a statement
