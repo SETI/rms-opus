@@ -26,7 +26,8 @@ if TYPE_CHECKING:
 
     import pdslogger
 
-    from opus_import.importdb.super import ImportDBError, ResultRow
+    from opus_import.importdb.errors import ImportDBError
+    from opus_import.importdb.super import ResultRow
 
 
 class NullLogger:

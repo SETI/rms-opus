@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from opus_import import import_util, mult_fields
-from opus_import.importdb.super import ImportDBError
+from opus_import.importdb.errors import ImportDBError
 from opus_import.mult_fields import MULT_FIELD_TABLE, MULT_GROUP_TABLE, MULT_TABLE
 from opus_support import collation_key
 

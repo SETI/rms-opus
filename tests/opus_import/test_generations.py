@@ -31,9 +31,10 @@ from opus_import.generations import (
     GenerationState,
 )
 from opus_import.import_fault import IMPORT_FAULT_ENV_VAR, InjectedImportFaultError
+from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.mysql import ImportDBMySQL
 from opus_import.importdb.settings import ConnectionSettings
-from opus_import.importdb.super import ImportDBError, ImportDBSuper
+from opus_import.importdb.super import ImportDBSuper
 from opus_import.schema_version import SCHEMA_STATE_READY, SCHEMA_VERSION
 from opus_import.steps import (
     do_django,

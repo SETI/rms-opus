@@ -82,11 +82,14 @@ directory has a chapter of its own, it is named beside it.
     │   │   ├── surface_geometry.py       # obs_surface_geometry_target's categories
     │   │   ├── validation_queries.py     # the rows validation reads, and how
     │   │   ├── import_fault.py           # named failure points for the recovery tests
-    │   │   ├── importdb/                 # the SQL backend: super.py (the abstract base
-    │   │   │                             #   a brand inherits), statements.py (how that
-    │   │   │                             #   base sends a statement), mysql.py, and
-    │   │   │                             #   settings.py (the connection settings every
-    │   │   │                             #   brand takes)
+    │   │   ├── importdb/                 # the SQL backend: super.py (the interface a
+    │   │   │                             #   brand inherits), built on the layers
+    │   │   │                             #   statements.py, connection.py, catalog.py,
+    │   │   │                             #   rows.py, bulk_load.py and index_build.py;
+    │   │   │                             #   definition.py (a table schema read as a
+    │   │   │                             #   neutral definition), errors.py, mysql.py,
+    │   │   │                             #   and settings.py (the connection settings
+    │   │   │                             #   every brand takes)
     │   │   ├── obs/                      # the obs_* class hierarchy, one row per observation
     │   │   ├── steps/                    # the do_* steps; the do_import_* modules are
     │   │   │                             #   internals of do_import, not steps

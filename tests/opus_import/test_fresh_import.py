@@ -19,8 +19,10 @@ import pytest
 
 from opus_import import cli, import_util
 from opus_import.generations import PENDING_WRITING, GenerationState
+from opus_import.importdb.errors import ImportDBError
+from opus_import.importdb.index_build import IndexStatement
 from opus_import.importdb.settings import ConnectionSettings
-from opus_import.importdb.super import ImportDBError, ImportDBSuper, IndexStatement
+from opus_import.importdb.super import ImportDBSuper
 from opus_import.schema_version import SCHEMA_VERSION
 from opus_import.steps import (
     do_duplicate_ids,

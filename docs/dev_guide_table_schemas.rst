@@ -181,9 +181,9 @@ Defining the column
    * - ``comments``
      - A note for whoever reads the schema. Nothing consumes it.
 
-The ``field_type`` values, and the SQL each produces, are decided by
-:meth:`opus_import.importdb.mysql.ImportDBMySQL.create_table`; a value it does not
-recognize raises :exc:`NotImplementedError` rather than being guessed at.
+The ``field_type`` values, and the SQL each produces, are decided by the MySQL brand
+(:data:`opus_import.importdb.mysql.MYSQL_FIELD_TYPE_SQL`); a value it does not recognize
+raises :exc:`NotImplementedError` rather than being guessed at.
 
 .. list-table::
    :header-rows: 1

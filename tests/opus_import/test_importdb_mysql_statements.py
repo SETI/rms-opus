@@ -16,15 +16,14 @@ from typing import Any
 
 import pytest
 
+from opus_import.importdb.bulk_load import BULK_LOAD_PATH_INSERT
+from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.settings import ConnectionSettings
-from opus_import.importdb.super import ImportDBError, ImportDBSuper
+from opus_import.importdb.super import ImportDBSuper
 
 MySQLdb = pytest.importorskip('MySQLdb')
 
-from opus_import.importdb.mysql import (  # noqa: E402 - follows the skip
-    BULK_LOAD_PATH_INSERT,
-    ImportDBMySQL,
-)
+from opus_import.importdb.mysql import ImportDBMySQL  # noqa: E402 - follows the skip
 
 _REFUSED = MySQLdb.OperationalError(1227, 'Access denied')
 

@@ -252,16 +252,18 @@ brand.
 1. **Implement every abstract member** of
    :class:`~opus_import.importdb.super.ImportDBSuper`, listed in
    :ref:`dev_guide_import_db_importdb`; a class that lacks one cannot be instantiated. Its
-   constructor takes a :class:`~opus_import.importdb.settings.ConnectionSettings`. Two
-   of the contracts are not optional:
-   :meth:`~opus_import.importdb.super.ImportDBSuper.table_names` must return its names
-   **sorted**, or two imports of identical holdings will disagree about every row id;
-   and every identifier must be validated before it is quoted, because quoting alone
-   does not escape the quote character. Two of the abstract members are how the brand's
-   driver sends a statement, ``_run_statement``, and which of its errors are the
-   database's, ``_translate_error``; every statement goes through the base class's
-   ``_run`` or ``_statements``, which commit, translate and log the same way for every
-   brand (:ref:`dev_guide_import_db_statements`).
+   constructor takes a :class:`~opus_import.importdb.settings.ConnectionSettings`. The
+   layers own every flow brands share -- the catalog's caches and the walk from a table
+   schema to a neutral definition, packets of rows, the bulk load's chunks, guard and
+   fall back, the index build, and what a read-only run answers -- so most abstract
+   members are hooks that render one statement or send one unit: a brand never walks a
+   schema, splits rows or keeps a cache itself. One contract is not optional: every
+   identifier must be validated before it is quoted, because quoting alone does not
+   escape the quote character. Two of the abstract members are how the brand's driver
+   sends a statement, ``_run_statement``, and which of its errors are the database's,
+   ``_translate_error``; every statement goes through the base class's ``_run`` or
+   ``_statements``, which commit, translate and log the same way for every brand
+   (:ref:`dev_guide_import_db_statements`).
 2. **Add the branch** to :func:`opus_import.importdb.get_db`.
 3. **Check the web application's side.** :mod:`opus_app.settings` maps both
    brands :data:`~opus_config.config.DATABASE_BRANDS` accepts to an engine and a
@@ -269,12 +271,14 @@ brand.
    :mod:`opus_app.apps.tools.sql_dialect`, on PostgreSQL against the schema of
    :ref:`the application layout <dev_guide_benchmarks_application_layout>`. A
    PostgreSQL import has to write that schema for the application to run on it.
-4. **Check the schema translation.**
-   :meth:`~opus_import.importdb.super.ImportDBSuper.create_table` and
-   :meth:`~opus_import.importdb.super.ImportDBSuper.table_info` are a matched pair: the
-   first turns a schema's ``field_type`` into the brand's SQL type and the second turns
-   it back. :ref:`dev_guide_table_schemas` lists the types a schema may name, and an
-   unrecognized one must raise rather than be guessed at.
+4. **Check the schema translation.** The brand's ``_create_table_statement`` and
+   ``_read_columns``, behind
+   :meth:`~opus_import.importdb.catalog.ImportDBCatalog.create_table` and
+   :meth:`~opus_import.importdb.catalog.ImportDBCatalog.table_info`, are a matched pair:
+   the first turns a definition's ``field_type`` into the brand's SQL type
+   (:ref:`dev_guide_import_db_definition`) and the second turns it back.
+   :ref:`dev_guide_table_schemas` lists the types a schema may name, and an unrecognized
+   one must raise rather than be guessed at.
 
 Nothing else in the pipeline names a brand, so there is no third place to change.
 

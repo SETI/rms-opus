@@ -255,7 +255,7 @@ live. In order:
     observations, and in one its served rows are retired at the pending generation and
     only rows that generation added are deleted; it is imported through
     :func:`~opus_import.steps.do_import.import_one_bundle` with the checks off
-    (:meth:`~opus_import.importdb.super.ImportDBSuper.foreign_keys_unchecked`), which
+    (:meth:`~opus_import.importdb.connection.ImportDBConnection.foreign_keys_unchecked`), which
     validation's orphan count stands in for; and it is marked ``done``, or ``failed``
     when it logged an error, unless ``--ignore-errors``. Deleting first is what makes
     importing a bundle again, in the same invocation or a later one, replace it rather
@@ -291,7 +291,7 @@ registration's lock, so it waits for a registration in progress, whose new rows 
 locking read passes over until they commit, and claims once more before the importer
 exits. Before the first claim, an importer whose schema has no registry waits the same
 way, reads the table names from the server again
-(:meth:`~opus_import.importdb.super.ImportDBSuper.forget_table_names`), and fails with a
+(:meth:`~opus_import.importdb.catalog.ImportDBCatalog.forget_table_names`), and fails with a
 message naming ``--register-bundles`` if there is still none. A bundle whose import
 raises or logs an error has its rows deleted while it is still ``importing`` under the
 importer, its registry row held on a second connection, so no claim and no plain
@@ -389,7 +389,7 @@ take the numbers its order gives.
 
 **Every move between states is conditional** on the state the bundle is expected to be
 in, by an ``UPDATE`` whose condition names it
-(:meth:`~opus_import.importdb.super.ImportDBSuper.conditional_update`), so that two
+(:meth:`~opus_import.importdb.rows.ImportDBRows.conditional_update`), so that two
 processes never both hold one bundle. A queue importer takes a bundle only from
 ``pending`` (:func:`~opus_import.bundle_registry.claim_bundle`), and ``--import`` takes
 one it names from any state but ``importing``
@@ -500,7 +500,7 @@ here. It then adds them in three phases:
 
 1. **The plain keys**, grouped per table into ``ALTER TABLE ... ADD KEY ..., ADD KEY
    ...`` statements, run for different tables at once over ``[import] index_workers``
-   connections (:meth:`~opus_import.importdb.super.ImportDBSuper.build_indexes`), as
+   connections (:meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.build_indexes`), as
    :mod:`opus_import.cli` resolved it against the ceiling
    (:ref:`dev_guide_import_running_parallelism`) -- ``"max"`` is the ceiling itself. The
    list includes a plain key on every foreign-key column no other key leads, so the
@@ -775,7 +775,7 @@ set of tables, parents first, and a fill function, and:
    with statistics that mislead the optimizer, and the queries that read it, validation
    among them, are planned from those statistics;
 5. swaps the whole set in with one rename
-   (:meth:`~opus_import.importdb.mysql.ImportDBMySQL.rename_tables_atomically`), then
+   (:meth:`~opus_import.importdb.catalog.ImportDBCatalog.rename_tables_atomically`), then
    drops the ``__old`` tables.
 
 The dictionary is the set that needs step 2: ``contexts`` and ``definitions`` swap
@@ -1324,7 +1324,7 @@ Importing every observation one primary index file describes.
 :class:`~opus_import.steps.do_import_index.TableRowSink`
     Where the import's own process sends each finished row, by table. A table's rows are
     loaded as soon as ``[import] transaction_rows`` of them are waiting
-    (:meth:`~opus_import.importdb.super.ImportDBSuper.bulk_load_rows`), so the import
+    (:meth:`~opus_import.importdb.bulk_load.ImportDBBulkLoad.bulk_load_rows`), so the import
     holds at most that many rows of a table at once rather than a whole index's. A
     surface geometry row arrives under its body's category and waits with
     ``obs_surface_geometry_target``'s rows
@@ -1434,7 +1434,7 @@ it inherited is ever closed or flushed on its way out, and its initializer is th
 place it deals with it:
 
 * every database connection the import's process had open is let go of without a byte
-  sent on it (:func:`~opus_import.importdb.super.close_inherited_connections`): every
+  sent on it (:func:`~opus_import.importdb.connection.close_inherited_connections`): every
   :class:`~opus_import.importdb.super.ImportDBSuper` instance registers itself when
   created, and the worker closes each one's socket descriptor with :func:`os.close`,
   which leaves the import's session untouched, then keeps the instance referenced for the
@@ -1554,7 +1554,7 @@ A value is stored as a string, and an absent value (None) as the empty string. A
 the field lacks takes the next id of the field's counter, ``mult_field.last_id``, which
 holds the highest id the counter has handed out in the field, or -1 before the first, so
 a field's first value is 0. The id is taken in a short transaction of its own
-(:meth:`~opus_import.importdb.super.ImportDBSuper.increment_counter`, run again on a
+(:meth:`~opus_import.importdb.rows.ImportDBRows.increment_counter`, run again on a
 deadlock), which locks the counter's row for one statement and reads no ``MAX``. A
 value that would need an id above
 :data:`~opus_import.steps.do_import_mult.MAX_MULT_ID` (the largest ``smallint

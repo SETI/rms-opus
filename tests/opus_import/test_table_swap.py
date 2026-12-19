@@ -12,8 +12,9 @@ from typing import Any
 import pytest
 
 from opus_import import import_fault, table_swap
+from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.settings import ConnectionSettings
-from opus_import.importdb.super import ImportDBError, ImportDBSuper
+from opus_import.importdb.super import ImportDBSuper
 
 from .conftest import make_context
 

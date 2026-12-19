@@ -21,8 +21,8 @@ MySQL is the only brand the pipeline implements.
 The package's whole public surface is :func:`~opus_import.importdb.get_db`,
 :func:`~opus_import.importdb.lock_name`, which names a server-wide lock belonging to one
 schema (:meth:`~opus_import.importdb.super.ImportDBSuper.named_lock`), and
-:exc:`~opus_import.importdb.super.ImportDBError`, the exception the layer raises. Its
-subclass, :exc:`~opus_import.importdb.super.RollbackError`, is a failed transaction whose
+:exc:`~opus_import.importdb.errors.ImportDBError`, the exception the layer raises. Its
+subclass, :exc:`~opus_import.importdb.errors.RollbackError`, is a failed transaction whose
 rollback failed too. A failed database operation always aborts the import, except the
 ones :ref:`dev_guide_import_db_transactions` describes as run again or handled by their
 caller.
@@ -30,8 +30,34 @@ caller.
 A connection's identity -- the host, the database name, the schema, the user and the
 password -- is one frozen :class:`~opus_import.importdb.settings.ConnectionSettings`.
 :func:`~opus_import.importdb.get_db` builds it, a brand's constructor takes it, and
-:meth:`~opus_import.importdb.super.ImportDBSuper.open_sibling_connection` hands the same
+:meth:`~opus_import.importdb.connection.ImportDBConnection.open_sibling_connection` hands the same
 object to the connection it opens. The password is not part of its ``repr``.
+
+The interface is built in layers, each a module of its own and each the base class of the
+next, so that a flow every brand shares is written once and a brand writes only what is
+its own: the SQL it renders and the driver it sends it through. Read from the bottom up:
+
+- :class:`~opus_import.importdb.statements.StatementRunner` sends a statement, logs it,
+  skips it in a read-only run, and translates its failure
+  (:ref:`dev_guide_import_db_statements`).
+- :class:`~opus_import.importdb.connection.ImportDBConnection` holds the settings, the
+  transaction a body runs in, the Python warnings an operation collects, and the state
+  every layer above shares, so that one constructor makes the whole object.
+- :class:`~opus_import.importdb.catalog.ImportDBCatalog` owns the schema's tables: the
+  caches of their names and columns, and the walk from a table schema to a neutral
+  definition (:ref:`dev_guide_import_db_definition`) and the keys a table is created
+  with.
+- :class:`~opus_import.importdb.rows.ImportDBRows` writes rows in packets and answers for
+  the writes a read-only run does not send (:ref:`dev_guide_import_db_read_only`).
+- :class:`~opus_import.importdb.bulk_load.ImportDBBulkLoad` loads rows a transaction at a
+  time, guarded or not, and falls back to packets (:ref:`dev_guide_import_db_bulk_load`).
+- :class:`~opus_import.importdb.index_build.ImportDBIndexBuild` builds keys on several
+  tables at once over sibling connections (:ref:`dev_guide_import_db_siblings`).
+- :class:`~opus_import.importdb.super.ImportDBSuper` adds the retry of a transaction, the
+  named lock, and the operations each brand writes whole; it is the class the pipeline
+  holds.
+
+:mod:`opus_import.importdb.errors` holds the two exceptions, below every layer.
 
 .. mermaid::
     :zoom:
@@ -47,86 +73,90 @@ object to the connection it opens. The password is not part of its ``repr``.
             #_run()
             #_statements()
             #_execute_and_fetchall()
-            #_commit()
-            #_rollback()
-            #_log_failure()
             #_run_statement()*
             #_translate_error()*
         }
-        class ImportDBSuper {
+        class ImportDBConnection {
             <<abstract>>
             +settings
             +bulk_load
             +scratch_dir
             +transaction_rows
-            +JOINED_PARENT_ALIAS
-            +table_exists()
-            +read_rows()
             +transaction()
-            +retrying()
             +failures_expected()
             +open_sibling_connection()
-            +build_indexes()
             +foreign_keys_unchecked()
+            #_operation()
             +quote_identifier()*
-            +create_obs_general_view()*
-            +drop_obs_general_view()*
-            +repoint_cart()*
-            +carry_over_sessions()*
-            +table_names()*
-            +forget_table_names()*
-            +table_info()*
-            +create_table()*
-            +drop_table()*
-            +rename_tables_atomically()*
-            +analyze_table()*
-            +insert_row()*
-            +insert_rows()*
-            +bulk_load_rows()*
-            +update_row()*
-            +conditional_update()*
-            +upsert_row()*
-            +upsert_rows()*
-            +delete_rows()*
-            +delete_joined_rows()*
-            +general_select()*
-            +stream_select()*
-            +list_junction_mismatches()*
-            +find_column_max()*
-            +read_table_keys()*
+            +close()*
+            +socket_descriptor()*
+            #_set_foreign_key_checks()*
+        }
+        class ImportDBCatalog {
+            <<abstract>>
+            +table_names()
+            +forget_table_names()
+            +table_exists()
+            +table_info()
+            +create_table()
+            +drop_table()
+            +rename_tables_atomically()
+            +run_ddl()
+            +analyze_table()
+            #_read_table_names()*
+            #_read_columns()*
+            #_create_table_statement()*
+            #_drop_table_statement()*
+            #_rename_tables_statement()*
+            #_execute_waiting_for_locks()*
+            #_analyze_table_statement()*
+        }
+        class ImportDBRows {
+            <<abstract>>
+            +read_rows()
+            +insert_rows()
+            +upsert_rows()
+            +update_row()
+            +conditional_update()
+            +increment_counter()
+            +repoint_cart()
+            #_insert_packet()*
+            #_upsert_packet()*
+            #_update_matched_rows()*
+            #_update_changed_rows()*
+            #_counter_statement()*
+            #_advance_counter()*
+            #_repoint_cart_statements()*
+            #_counted_writes()*
+        }
+        class ImportDBBulkLoad {
+            <<abstract>>
+            +bulk_load_path
+            +bulk_load_rows()
+            #_load_chunk()*
+        }
+        class ImportDBIndexBuild {
+            <<abstract>>
+            +build_indexes()
             +add_keys_statement()*
             +add_foreign_key_statement()*
             +add_foreign_keys()*
             +key_space_bytes()*
             +index_space_budget()*
-            +run_ddl()*
-            +close()*
-            +socket_descriptor()*
-            +named_lock()*
-            +try_named_lock()*
-            +release_named_lock()*
-            +holds_named_lock()*
-            +named_lock_holder()*
-            +set_idle_timeout()*
-            +increment_counter()*
-            +lock_first_row()*
-            +lock_row()*
-            +last_insert_id()*
-            +set_next_id()*
-            +insert_rows_keeping_existing()*
-            +is_retryable_error()*
-            +is_duplicate_key_error()*
-            #_prepare_index_session()*
-            #_size_index_sort()*
-            #_set_foreign_key_checks()*
-            #_operation()
-            #_enter()
-            #_exit()
+            +read_table_keys()*
+        }
+        class ImportDBSuper {
+            <<abstract>>
+            +JOINED_PARENT_ALIAS
+            +retrying()
+            +named_lock()
+            #_wait_for_named_lock()*
+            #_free_named_lock()*
+            +the operations a brand writes whole()*
         }
         class ImportDBMySQL {
             +default_engine
             +mysql_version
-            +bulk_load_path
             implements every abstract member
         }
         class ImportDBError {
@@ -136,7 +166,12 @@ object to the connection it opens. The password is not part of its ``repr``.
             ImportDBError
         }
 
-        StatementRunner <|-- ImportDBSuper
+        StatementRunner <|-- ImportDBConnection
+        ImportDBConnection <|-- ImportDBCatalog
+        ImportDBCatalog <|-- ImportDBRows
+        ImportDBRows <|-- ImportDBBulkLoad
+        ImportDBBulkLoad <|-- ImportDBIndexBuild
+        ImportDBIndexBuild <|-- ImportDBSuper
         ImportDBSuper <|-- ImportDBMySQL
         ImportDBError <|-- RollbackError
         ImportDBMySQL ..> ImportDBError : raises
@@ -151,7 +186,7 @@ the one the web application reads, whichever write path an import takes
 (:ref:`dev_guide_import_write_paths`), so no method adds a prefix or any other qualifier
 to a name, and neither does any step.
 
-:meth:`~opus_import.importdb.super.ImportDBSuper.foreign_keys_unchecked` is a context
+:meth:`~opus_import.importdb.connection.ImportDBConnection.foreign_keys_unchecked` is a context
 manager that turns the connection's foreign key checks off while its body runs and back
 on however the body ends. The brand supplies ``_set_foreign_key_checks(enabled)``, which
 the MySQL brand implements as ``SET SESSION foreign_key_checks``. With the checks off a
@@ -159,7 +194,7 @@ write is not checked against the foreign keys and **a delete cascades nothing**,
 import turns them off for two things only: loading a bundle, whose orphans validation
 counts instead (:ref:`dev_guide_import_steps_do_validate`), and adding foreign keys in
 finalization, which is then an in-place change that does not read the rows already there
-(:meth:`~opus_import.importdb.super.ImportDBSuper.add_foreign_keys`). Every delete -- a
+(:meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_foreign_keys`). Every delete -- a
 bundle's before it is loaded, ``--delete-bundles``, the duplicate step -- runs with the
 checks on, so that ``cart``'s cascading foreign key removes the cart rows it would
 otherwise orphan.
@@ -173,7 +208,7 @@ Keys on a fresh import
 :class:`~opus_import.table_keys.TableKey` values -- a kind, the columns in order and,
 for a foreign key, what it references and what it does on delete -- which compare by
 those and never by name, because the server names an unnamed key itself.
-:meth:`~opus_import.importdb.mysql.ImportDBMySQL.create_table` always creates a table
+:meth:`~opus_import.importdb.catalog.ImportDBCatalog.create_table` always creates a table
 whose name begins ``obs_`` or ``mult_``
 (:data:`~opus_import.table_keys.KEY_FILTERED_TABLE_PREFIXES`) with **the keep set**,
 :func:`~opus_import.table_keys.create_time_keys`, exactly: the primary key, every unique
@@ -218,12 +253,12 @@ the delete reads.
 Sibling connections and the index build
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-:meth:`~opus_import.importdb.super.ImportDBSuper.open_sibling_connection` opens a second
+:meth:`~opus_import.importdb.connection.ImportDBConnection.open_sibling_connection` opens a second
 connection to the same schema, configured as the first, **with no logger**: ``_enter`` and ``_exit`` swap the process-wide :func:`warnings.showwarning`,
 which is not safe to do from several threads at once, so a sibling reports nothing and
 the connection that opened it logs on its behalf.
 
-:meth:`~opus_import.importdb.super.ImportDBSuper.build_indexes` runs statements that add
+:meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.build_indexes` runs statements that add
 keys, each table's in order on one connection, for **different tables at once** across
 up to ``workers`` siblings, one per thread, or one table at a time on the connection
 itself when ``serial`` asks for it or there is one worker. Each connection is prepared
@@ -236,20 +271,91 @@ key, its share divided among the indexes the statement builds at once
 beside the statements already running, and one larger than the whole budget is refused
 before anything runs. A failed statement stops its own table; the other tables finish,
 and the failures are raised together as one
-:exc:`~opus_import.importdb.super.ImportDBError` once every table is done. The
+:exc:`~opus_import.importdb.errors.ImportDBError` once every table is done. The
 parent logs each table's duration as it finishes.
 
-The abstract contract
-~~~~~~~~~~~~~~~~~~~~~
+What the layers do, and what a brand supplies
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 :class:`~opus_import.importdb.super.ImportDBSuper` declares the whole database interface.
-Some members are implemented in the base class because they are the same for any brand;
-the rest are abstract methods (:mod:`abc`) and are what a brand supplies: a brand class
-that lacks one cannot be instantiated. The table gives each abstract member's contract,
-and the docstrings in ``src/opus_import/importdb/super.py`` give the full one. The class
-lists them itself, so this prints them from the code::
+The operations every brand shares are written once, in the layer that owns them; the
+rest are abstract methods (:mod:`abc`) and are what a brand supplies: a brand class that
+lacks one cannot be instantiated. The class lists them itself, so this prints them from
+the code::
 
     python -c "from opus_import.importdb.super import ImportDBSuper; print(*sorted(ImportDBSuper.__abstractmethods__), sep='\\n')"
+
+The operations the layers write for every brand, each calling the brand's hooks for what
+is its own:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Operation
+     - Contract
+   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.table_names`\ ``(prefix=None)``
+     - The tables in the schema, optionally filtered by one prefix or several, read once
+       (``_read_table_names``) and cached. **They are sorted**, because a caller handing
+       out row ids while iterating this would otherwise produce a different database on a
+       different machine.
+   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.forget_table_names`\ ``()``
+     - Make the next ``table_names`` read the names from the server again, for a table
+       another process may have created since a cached read.
+   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.table_info`\ ``(table_name)``
+     - The table's columns as the database currently defines them, in the same shape a
+       packaged schema has, read once per table (``_read_columns``) and forgotten
+       whenever a definition changes through the connection.
+   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.create_table`\ ``(table_name, schema, ignore_if_exists=True)``
+     - Create a table from an OPUS table schema, with the keys
+       :ref:`dev_guide_import_db_keys` describes, from the neutral definition
+       (:ref:`dev_guide_import_db_definition`) the brand renders
+       (``_create_table_statement``). Returns True if it created one, False if it was
+       already there.
+   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.drop_table`\ ``(table_name, ignore_if_not_exists=True)``
+     - Delete a table.
+   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.rename_tables_atomically`\ ``(renames, *, lock_wait_timeout_s, attempts)``
+     - Rename several tables in one statement that takes effect all at once, for the
+       swap (:ref:`dev_guide_import_steps_table_swap`).
+   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.analyze_table`\ ``(table_name)``
+     - Recompute the table's key distribution statistics.
+   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.run_ddl`\ ``(cmd)``
+     - Run one statement that changes a table's definition.
+   * - :meth:`~opus_import.importdb.rows.ImportDBRows.insert_rows` / :meth:`~opus_import.importdb.rows.ImportDBRows.upsert_rows`
+     - Insert many rows, or insert them updating any whose key is already present, in
+       packets of :data:`~opus_import.importdb.rows.INSERT_PACKET_ROWS` rows, each one
+       statement of the brand's (``_insert_packet``, ``_upsert_packet``). An upsert's rows
+       are grouped by the columns they carry first.
+   * - :meth:`~opus_import.importdb.bulk_load.ImportDBBulkLoad.bulk_load_rows`\ ``(table_name, rows, guard=None)``
+     - Write many rows by the brand's fast path (``_load_chunk``), at most
+       ``transaction_rows`` to a transaction, or as ``insert_rows`` does where the server
+       allows nothing faster. The observation rows go through it
+       (:ref:`dev_guide_import_db_bulk_load`).
+   * - :meth:`~opus_import.importdb.rows.ImportDBRows.update_row`\ ``(table_name, row, where, where_params=None)``
+     - Assign new values to the rows a WHERE clause selects, and return how many rows
+       the clause matched; 0 in a read-only run.
+   * - :meth:`~opus_import.importdb.rows.ImportDBRows.conditional_update`\ ``(table_name, row, where, where_params)``
+     - The same, returning how many rows changed: 0 when the clause, the condition the
+       change depends on, selected none, and -1 in a read-only run. Every move between
+       the bundle registry's states is one.
+   * - :meth:`~opus_import.importdb.rows.ImportDBRows.increment_counter`\ ``(table_name, column, key_column, key)``
+     - Add one to a counter column of one row and return the new value as this
+       connection set it, locking only that row until the transaction ends; raise when
+       no row has the key. A read-only run returns the stored value advanced by every
+       addition the run has made (``_simulated_count``). ``mult_field.last_id`` is the
+       one counter.
+   * - :meth:`~opus_import.importdb.rows.ImportDBRows.repoint_cart`\ ``(generation)``
+     - Point every ``cart`` row at a generation's observation with the same OPUS ID, or
+       delete it when the generation has none, in one transaction; a generation's switch
+       and revert. A read-only run moves and deletes nothing.
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.named_lock`\ ``(name)``
+     - A context manager holding a server-wide named lock while its body runs, waiting
+       for it first. The lock belongs to the connection, so it survives the body's
+       commits; a release that fails after a failed body does not replace the body's
+       exception. A read-only run takes no lock.
+
+The abstract members, each brand's own: the operations it writes whole, then the hooks
+the layers call. The docstrings in ``src/opus_import/importdb/`` give each full contract.
 
 .. list-table::
    :header-rows: 1
@@ -257,68 +363,28 @@ lists them itself, so this prints them from the code::
 
    * - Abstract member
      - Contract
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.quote_identifier`\ ``(s)``
+   * - :meth:`~opus_import.importdb.connection.ImportDBConnection.quote_identifier`\ ``(s)``
      - Return a name quoted for use as an identifier. The name ``obs_general`` is
        rendered as ``obs_general_rows``, the base table the import reads and writes
        (:ref:`dev_guide_import_generations`), and ``table_names``, ``table_info`` and
        ``read_table_keys`` report that table as ``obs_general``.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.create_obs_general_view`\ ``(schema)`` / :meth:`~opus_import.importdb.super.ImportDBSuper.drop_obs_general_view`\ ``()``
+   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.create_obs_general_view`\ ``(schema)`` / :meth:`~opus_import.importdb.catalog.ImportDBCatalog.drop_obs_general_view`\ ``()``
      - Create, or drop, the ``obs_general`` view of the served generation.
        ``create_table`` creates it after ``obs_general_rows``, with ``schema_version``
        empty first when that is absent, and ``drop_table`` drops it before the table.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.repoint_cart`\ ``(generation)``
-     - Point every ``cart`` row at a generation's observation with the same OPUS ID, or
-       delete it when the generation has none, in one transaction; a generation's switch
-       and revert.
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.carry_over_sessions`\ ``(source_schema)``
      - Replace the schema's ``django_session`` and ``cart`` rows with another schema's
        on the same server, in one transaction: the source's unexpired sessions that own
        a cart row, and each cart row whose observation (by OPUS ID) and session are both
        in this schema. Return what was copied; ``--carry-over-sessions-from``.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.table_names`\ ``(prefix=None)``
-     - The tables in the schema, optionally filtered by one prefix or several. **An
-       implementation must sort them**, because a caller handing out row ids while
-       iterating this would otherwise produce a different database on a different
-       machine.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.forget_table_names`\ ``()``
-     - Make the next ``table_names`` read the names from the server again, for a table
-       another process may have created since a cached read.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.table_info`\ ``(table_name)``
-     - The table's columns as the database currently defines them, in the same shape a
-       packaged schema has.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.create_table`\ ``(table_name, schema, ignore_if_exists=True)``
-     - Create a table from an OPUS table schema, with the keys
-       :ref:`dev_guide_import_db_keys` describes. Returns True if it created one, False
-       if it was already there.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.drop_table`\ ``(table_name, ignore_if_not_exists=True)``
-     - Delete a table.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.rename_tables_atomically`\ ``(renames, *, lock_wait_timeout_s, attempts)``
-     - Rename several tables in one statement that takes effect all at once, for the
-       swap (:ref:`dev_guide_import_steps_table_swap`).
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.analyze_table`\ ``(table_name)``
-     - Recompute the table's key distribution statistics.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.insert_row` / :meth:`~opus_import.importdb.super.ImportDBSuper.insert_rows`
-     - Insert one row, or many.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.bulk_load_rows`\ ``(table_name, rows)``
-     - Write many rows the fastest way the server allows, at most
-       ``transaction_rows`` to a transaction, checking that every row arrived unchanged;
-       or as ``insert_rows`` does where the server allows nothing faster. The
-       observation rows go through it (:ref:`dev_guide_import_db_bulk_load`).
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.update_row`\ ``(table_name, row, where, where_params=None)``
-     - Assign new values to the rows a WHERE clause selects.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.conditional_update`\ ``(table_name, row, where, where_params)``
-     - The same, returning how many rows changed: 0 when the clause, the condition the
-       change depends on, selected none, and -1 in a read-only run. Every move between
-       the bundle registry's states is one.
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.insert_row`\ ``(table_name, row)``
+     - Insert one row.
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.upsert_row`\ ``(table_name, key_name, row)``
+     - Insert one row, updating it if its key is already present. The key column is
+       written on an insert and never assigned on an update.
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.insert_rows_keeping_existing`\ ``(table_name, key_name, rows)``
      - Insert rows, leaving alone any whose key a stored row holds, while a value a
        column cannot hold still fails; the ``mult_group`` insert.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.increment_counter`\ ``(table_name, column, key_column, key)``
-     - Add one to a counter column of one row and return the new value as this
-       connection set it, locking only that row until the transaction ends; raise when
-       no row has the key. A read-only run returns the stored value advanced by every
-       addition the run has made (``_simulated_count``). ``mult_field.last_id`` is the
-       one counter.
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.lock_first_row`\ ``(table_name, column, where, where_params, order_by)``
      - Lock the first row a WHERE clause selects in descending ``order_by`` order,
        passing over rows another session has locked, and return one column of it, or
@@ -348,17 +414,9 @@ lists them itself, so this prints them from the code::
      - Whether this connection holds a named lock; the server's id of the connection
        that holds one, or None when it is free, which is how a stopped process's lock is
        told from a live one's.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.named_lock`\ ``(name)``
-     - A context manager holding a server-wide named lock while its body runs, waiting
-       for it first. The lock belongs to the connection, so it survives the body's
-       commits; a release that fails after a failed body does not replace the body's
-       exception.
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.is_retryable_error`\ ``(exc)`` / :meth:`~opus_import.importdb.super.ImportDBSuper.is_duplicate_key_error`\ ``(exc)``
      - Whether a failure, the driver's error or an ``ImportDBError`` raised from one, is
        a deadlock or a lock wait that timed out; or a duplicate primary or unique key.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.upsert_row` / :meth:`~opus_import.importdb.super.ImportDBSuper.upsert_rows`
-     - Insert, updating any row whose key is already present. The key column is written
-       on an insert and never assigned on an update.
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.delete_rows`\ ``(table_name, where=None, where_params=None, *, all_rows=False)``
      - Delete the rows a WHERE clause selects. With no clause it deletes nothing and
        raises, so a clause that came out empty cannot empty the table; ``all_rows=True``
@@ -384,50 +442,116 @@ lists them itself, so this prints them from the code::
        is given; ``--validate``.
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.find_column_max`\ ``(table_name, column_name)``
      - The largest value in a column.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.read_table_keys`\ ``()``
+   * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.read_table_keys`\ ``()``
      - Every table's keys as the server reports them, as
        :class:`~opus_import.table_keys.TableKey` values.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.add_keys_statement`\ ``(table_name, keys)`` / :meth:`~opus_import.importdb.super.ImportDBSuper.add_foreign_key_statement`\ ``(table_name, key)``
+   * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_keys_statement`\ ``(table_name, keys)`` / :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_foreign_key_statement`\ ``(table_name, key)``
      - One statement that adds plain keys to a table, or one foreign key.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.add_foreign_keys`\ ``(statements)``
+   * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_foreign_keys`\ ``(statements)``
      - Add foreign keys one at a time without checking the rows already there.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.key_space_bytes`\ ``(table_name, schema, key)`` / :meth:`~opus_import.importdb.super.ImportDBSuper.index_space_budget`\ ``(server_tmpdir)``
+   * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.key_space_bytes`\ ``(table_name, schema, key)`` / :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.index_space_budget`\ ``(server_tmpdir)``
      - A key build's estimated temporary space, and the budget the builds running at
        once share, or None for none.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.run_ddl`\ ``(cmd)`` / :meth:`~opus_import.importdb.super.ImportDBSuper.close`
-     - Run one statement that changes a table's definition; close the connection.
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.socket_descriptor`\ ``()``
+   * - :meth:`~opus_import.importdb.connection.ImportDBConnection.close`\ ``()``
+     - Close the connection.
+   * - :meth:`~opus_import.importdb.connection.ImportDBConnection.socket_descriptor`\ ``()``
      - The file descriptor of the connection's socket, or None with no open connection,
        so a forked pool worker can close it without a word sent on it
        (:ref:`dev_guide_import_db_inherited`).
-   * - ``_set_foreign_key_checks(enabled)``
-     - Turn the connection's foreign key checks on or off, for
-       :meth:`~opus_import.importdb.super.ImportDBSuper.foreign_keys_unchecked`.
-   * - ``_prepare_index_session(workers, server_tmpdir)``
-     - Set a connection's session up for building indexes.
-   * - ``_size_index_sort(sort_bytes, key_count)``
-     - Size a connection's sort memory for the next statement that builds indexes, from
-       its largest key's estimated sort and how many indexes it builds.
    * - ``_run_statement(cur, cmd, param_list)``
      - Run one statement on a cursor of the brand's driver
        (:ref:`dev_guide_import_db_statements`).
    * - ``_translate_error(error)``
      - The import's error for a failure of the brand's driver, or None for any other
        failure.
+   * - ``_set_foreign_key_checks(enabled)``
+     - Turn the connection's foreign key checks on or off, for
+       :meth:`~opus_import.importdb.connection.ImportDBConnection.foreign_keys_unchecked`.
+   * - ``_read_table_names()``
+     - The names of the schema's base tables, in any order, for ``table_names``.
+   * - ``_read_columns(table_name)``
+     - A table's columns from the server's catalog, in the shape a packaged schema has,
+       the OPUS ``field_type`` mapped back from the server's type, for ``table_info``.
+   * - ``_create_table_statement(definition, keys, *, if_not_exists)``
+     - The ``CREATE TABLE`` for a neutral definition and the keys it is created with
+       (:ref:`dev_guide_import_db_definition`).
+   * - ``_drop_table_statement(table_name)`` / ``_rename_tables_statement(renames)`` / ``_analyze_table_statement(table_name)``
+     - The statement that drops a table, after anything that must go first; the one
+       statement that applies several renames at once; the one that recomputes a
+       table's statistics.
+   * - ``_execute_waiting_for_locks(cmd, what, *, lock_wait_timeout_s, attempts)``
+     - Run a DDL statement with a bounded wait for its locks, tried again when the wait
+       times out; the swap's rename.
+   * - ``_obs_general_type()``
+     - What ``obs_general`` is in the brand's catalog, or None when it is absent, so that
+       ``create_table`` gives a table without its view one.
+   * - ``_insert_packet(table_name, column_names, rows)`` / ``_upsert_packet(table_name, key_name, column_names, rows)``
+     - Send one statement that inserts a packet of rows, or inserts them updating any
+       already present.
+   * - ``_update_matched_rows(cmd, params, failure)`` / ``_update_changed_rows(cmd, params, failure)``
+     - Send an ``UPDATE`` the layer rendered and return how many rows it matched, or
+       changed.
+   * - ``_counter_statement(table_name, column, key_column)`` / ``_advance_counter(cmd, table_name, key_column, key)``
+     - The statement that adds one to a counter; sending it and returning the value it
+       set.
+   * - ``_repoint_cart_statements(generation)`` / ``_counted_writes(statements, failure)``
+     - The statements that point the cart at a generation, with their parameters; sending
+       statements as one transaction and returning each one's row count.
+   * - ``_load_chunk(table_name, column_names, rows, start, end)``
+     - Load one chunk of a bulk load by the brand's fast path as one transaction, raising
+       :exc:`~opus_import.importdb.bulk_load.BulkLoadRefusedError` when the server refuses
+       it (:ref:`dev_guide_import_db_bulk_load`).
+   * - ``_wait_for_named_lock(name)`` / ``_free_named_lock(name)``
+     - Take a named lock, waiting as long as it takes; free it.
+   * - ``_prepare_index_session(workers, server_tmpdir)``
+     - Set a connection's session up for building indexes.
+   * - ``_size_index_sort(sort_bytes, key_count)``
+     - Size a connection's sort memory for the next statement that builds indexes, from
+       its largest key's estimated sort and how many indexes it builds.
 
-The concrete members are the constructor,
-:meth:`~opus_import.importdb.super.ImportDBSuper.open_sibling_connection`,
-:meth:`~opus_import.importdb.super.ImportDBSuper.build_indexes`,
-:meth:`~opus_import.importdb.super.ImportDBSuper.foreign_keys_unchecked`,
-:meth:`~opus_import.importdb.super.ImportDBSuper.table_exists`,
-:meth:`~opus_import.importdb.super.ImportDBSuper.read_rows`,
-:meth:`~opus_import.importdb.super.ImportDBSuper.transaction`,
+The other concrete members are the constructor,
+:meth:`~opus_import.importdb.connection.ImportDBConnection.open_sibling_connection`,
+:meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.build_indexes`,
+:meth:`~opus_import.importdb.connection.ImportDBConnection.foreign_keys_unchecked`,
+:meth:`~opus_import.importdb.catalog.ImportDBCatalog.table_exists`,
+:meth:`~opus_import.importdb.rows.ImportDBRows.read_rows`,
+:meth:`~opus_import.importdb.connection.ImportDBConnection.transaction`,
 :meth:`~opus_import.importdb.super.ImportDBSuper.retrying`,
-:meth:`~opus_import.importdb.super.ImportDBSuper.failures_expected`,
+:meth:`~opus_import.importdb.connection.ImportDBConnection.failures_expected`,
 ``_simulated_count``, the warning collector ``_make_warning_handler``, ``_restoring``,
 which puts back what its body changed however the body ends, and ``_operation`` with the
 ``_enter``/``_exit`` pair it runs, together with the statement members
 :ref:`dev_guide_import_db_statements` describes.
+
+.. _dev_guide_import_db_definition:
+
+The table definition
+~~~~~~~~~~~~~~~~~~~~
+
+:func:`~opus_import.importdb.definition.table_definition` reads a table schema
+(:ref:`dev_guide_table_schemas`) into a frozen
+:class:`~opus_import.importdb.definition.TableDefinition`, and a brand renders its
+``CREATE TABLE`` from that, never from the schema's entries. A definition holds the
+table's name; its entries in schema order, each a
+:class:`~opus_import.importdb.definition.ColumnDefinition` or a
+:class:`~opus_import.importdb.definition.UniqueConstraint`; and the keys the schema
+declares, as :class:`~opus_import.table_keys.TableKey` values. A column carries its
+name, its ``field_type`` as the schema names it (``uint4``, ``varchar50``, ``mult_idx``,
+...), whether it is ``NOT NULL``, its default as the schema writes it (None for none, for
+null and for ``"NULL"``; an empty default is kept), whether it numbers the table's rows,
+its ``field_charset``, an ``enum`` column's values, and the ``param_info`` form type of
+the search field it is. Nothing in it is SQL: mapping a type to a server's type,
+character set and collation is the brand's.
+
+What the reader cannot read strictly it refuses with :exc:`ValueError`: a
+``{"constraint": ...}`` entry other than ``CONSTRAINT <name> UNIQUE (<column>,...)``,
+an enum whose values are not a plain ``'a','b',...`` list, and a referenced column on a
+column that is not a foreign key. An entry carrying ``pi_referred_slug`` declares nothing
+of the table and is skipped.
+
+The catalog chooses the keys a table is created with -- the keep set for an
+observation or mult table, every declared key for any other
+(:ref:`dev_guide_import_db_keys`) -- and hands them to the brand beside the definition.
 
 .. _dev_guide_import_db_statements:
 
@@ -439,7 +563,7 @@ Sending a statement
 It owns the control flow every statement shares, and a brand supplies only the two parts
 that are its driver's: ``_run_statement``, how the driver runs one statement on a cursor,
 and ``_translate_error``, which of the driver's errors become an
-:exc:`~opus_import.importdb.super.ImportDBError`.
+:exc:`~opus_import.importdb.errors.ImportDBError`.
 
 ``_execute`` sends one statement. It logs the statement when ``log_sql`` asks for it, and
 in a read-only run skips one the caller marks as mutating. Given a cursor, it runs the
@@ -483,12 +607,12 @@ Several import processes can write one schema at once
 takes no gap locks.
 
 Outside a transaction each statement commits as it runs.
-:meth:`~opus_import.importdb.super.ImportDBSuper.transaction` makes every statement the
+:meth:`~opus_import.importdb.connection.ImportDBConnection.transaction` makes every statement the
 body runs through the instance join one transaction instead, committed when the body
 returns and rolled back when it raises; transactions do not nest, and a bulk load, which
 commits each chunk itself, does not belong in one. When the rollback fails as well, the
 connection is in doubt, and
-:exc:`~opus_import.importdb.super.RollbackError` is raised, naming both failures and
+:exc:`~opus_import.importdb.errors.RollbackError` is raised, naming both failures and
 raised from the body's.
 
 :meth:`~opus_import.importdb.super.ImportDBSuper.retrying` runs a body as one such
@@ -501,7 +625,7 @@ a mult value's insert reads back, is raised at once, unlogged. Any other failure
 final attempt's, and a ``RollbackError`` always, is logged as fatal with the last
 statement run and raised. The body may run more than once, so it reads what it needs
 inside itself. While it runs,
-:meth:`~opus_import.importdb.super.ImportDBSuper.failures_expected` keeps the write
+:meth:`~opus_import.importdb.connection.ImportDBConnection.failures_expected` keeps the write
 methods from logging their own failures as fatal, since ``retrying`` decides which one
 is.
 
@@ -514,16 +638,18 @@ Every :class:`~opus_import.importdb.super.ImportDBSuper` adds itself, as it is
 constructed, to a module-level weak set of the instances this process has created. A
 forked pool worker (:ref:`dev_guide_import_steps_do_import_pool`) inherits every open
 connection's socket, and
-:func:`~opus_import.importdb.super.close_inherited_connections` is how it lets go of
+:func:`~opus_import.importdb.connection.close_inherited_connections` is how it lets go of
 them: for each instance in the set it closes the descriptor
-:meth:`~opus_import.importdb.super.ImportDBSuper.socket_descriptor` returns with
+:meth:`~opus_import.importdb.connection.ImportDBConnection.socket_descriptor` returns with
 :func:`os.close`, which sends nothing on the socket, so the session the import's process
 holds is untouched; and it keeps the instance referenced for the rest of the worker's
 life, so the driver's destructor never runs and never sends its quit message on a
 descriptor number the worker may since have reused. A worker that kept the socket open
 would keep the import's session alive after the import's process died. A brand that does
-not implement :meth:`~opus_import.importdb.super.ImportDBSuper.socket_descriptor` never
+not implement :meth:`~opus_import.importdb.connection.ImportDBConnection.socket_descriptor` never
 connected, and is passed over.
+
+.. _dev_guide_import_db_read_only:
 
 Read-only runs
 ~~~~~~~~~~~~~~
@@ -543,10 +669,16 @@ What a read-only import would have written and later reads back is kept in the r
 instead. A bundle registration writes no registry row, and keeps the row it would have
 added in :attr:`~opus_import.context.ImportContext.planned_ranges`, so a bundle the
 registry lacks takes its observation ids from the range it would have been given.
-:meth:`~opus_import.importdb.super.ImportDBSuper.increment_counter` logs its ``UPDATE``
+:meth:`~opus_import.importdb.rows.ImportDBRows.increment_counter` logs its ``UPDATE``
 and returns the stored counter advanced by the run's own additions, so a new mult value
 takes the id it would have. ``--join`` is refused with ``--read-only``: an importer whose
 claims are never written would claim the same bundle for ever.
+
+The layers answer for every brand: a table a read-only run would have created is not
+added to the cached names, so nothing later expects it; ``update_row`` reports no row
+matched and ``conditional_update`` reports -1, an outcome it cannot know;
+``repoint_cart`` reports nothing moved; and ``named_lock`` takes no lock. A brand's own
+hooks are never called for the writes a read-only run skips.
 
 Warnings
 ~~~~~~~~
@@ -566,8 +698,9 @@ MySQL: ImportDBMySQL
 
 :class:`opus_import.importdb.mysql.ImportDBMySQL`
 
-The one implemented brand. It renders the OPUS table schemas as MySQL DDL and builds the
-statements that read and write rows. Four things about it are worth knowing before
+The one implemented brand. It renders what the layers hand it -- a table definition,
+keys, packets of rows, a bulk-load chunk -- as MySQL, reads MySQL's catalog, and writes
+whole the operations no layer shares. Four things about it are worth knowing before
 changing anything.
 
 **Identifiers are validated, then quoted.** Every table, column and alias is matched
@@ -598,9 +731,9 @@ alias to differ from the table name, so a table called ``new`` gets the alias
 for this check); and the alias is emitted only alongside the clause that reads it,
 because a row of nothing but the key has nothing to assign.
 
-Both :meth:`~opus_import.importdb.super.ImportDBSuper.insert_rows` and
-:meth:`~opus_import.importdb.super.ImportDBSuper.upsert_rows` write in packets of
-:data:`~opus_import.importdb.mysql.INSERT_PACKET_ROWS` rows.
+Each packet :meth:`~opus_import.importdb.rows.ImportDBRows.insert_rows` and
+:meth:`~opus_import.importdb.rows.ImportDBRows.upsert_rows` hand it, of at most
+:data:`~opus_import.importdb.rows.INSERT_PACKET_ROWS` rows, is one statement.
 
 **Connecting.** The constructor connects without naming a database and then issues
 ``USE``; an unknown-database error makes it **create the schema** and retry, which is
@@ -615,7 +748,7 @@ account without the privilege for that gets one info line naming ``--skip-log-bi
 the grant instead, and the import goes on. The import's own connection is never closed
 explicitly -- there is no destructor and no context manager -- and each statement is run
 through its own cursor and committed immediately, except inside
-:meth:`~opus_import.importdb.super.ImportDBSuper.transaction`, where the statements
+:meth:`~opus_import.importdb.connection.ImportDBConnection.transaction`, where the statements
 commit together when the transaction ends; the index build closes the sibling
 connections it opens.
 
@@ -630,12 +763,16 @@ is not a simulation anything can be driven through.**
 The bulk load
 ~~~~~~~~~~~~~
 
-:meth:`~opus_import.importdb.mysql.ImportDBMySQL.bulk_load_rows` writes the observation
-rows: every ``obs_`` table's rows, ``obs_files``' among them. :class:`~opus_import.steps.do_import_index.TableRowSink` loads a table
+:meth:`~opus_import.importdb.bulk_load.ImportDBBulkLoad.bulk_load_rows` writes the observation
+rows: every ``obs_`` table's rows, ``obs_files``' among them. Its flow is every brand's
+-- the chunks, each chunk's transaction and guard, and the fall back to ``INSERT``
+statements from the chunk a server refuses on -- and the brand loads one chunk its
+fastest way (``_load_chunk``); what follows of the text, the scratch files and the check
+is the MySQL brand's. :class:`~opus_import.steps.do_import_index.TableRowSink` loads a table
 each time ``[import] transaction_rows`` of its rows wait, and the rest at the end of
 :func:`~opus_import.steps.do_import_index.import_one_index`. Each chunk runs under the
 bundle's guard (:class:`~opus_import.import_processes.BundleGuard`, a
-:class:`~opus_import.importdb.super.LoadGuard`): the chunk is one transaction, on the
+:class:`~opus_import.importdb.bulk_load.LoadGuard`): the chunk is one transaction, on the
 ``INSERT`` path as well, whose first statement advances the bundle's ``rows_done`` in the
 bundle registry and whose commit an importer drawing from the queue makes only while it
 holds its lock. The ``mult`` rows
@@ -671,7 +808,7 @@ and a value its column cannot hold is converted, each with a warning rather than
 error. So after every load the server's counts for the statement are read -- the
 connection's info string, ``Records``, ``Deleted``, ``Skipped`` and ``Warnings`` -- and a
 load that read fewer rows than its file holds, skipped any, or warned at all is rolled
-back and raised as :exc:`~opus_import.importdb.super.ImportDBError`, with the first
+back and raised as :exc:`~opus_import.importdb.errors.ImportDBError`, with the first
 warning's text from ``SHOW WARNINGS``. That check is the only thing that makes a key
 reject a duplicate on this path. The counts belong to the connection's last statement,
 so another connection loading into the same tables at the same time cannot change them.
@@ -691,9 +828,10 @@ import benefits from.
 The type mapping
 ~~~~~~~~~~~~~~~~
 
-:meth:`~opus_import.importdb.super.ImportDBSuper.create_table` is where a schema's
-``field_type`` becomes a MySQL type, and
-:meth:`~opus_import.importdb.super.ImportDBSuper.table_info` is the reverse.
+The MySQL brand's ``_column_clause``, which renders one column of a definition for
+:meth:`~opus_import.importdb.catalog.ImportDBCatalog.create_table`, is where a schema's
+``field_type`` becomes a MySQL type, and its ``_read_columns``, behind
+:meth:`~opus_import.importdb.catalog.ImportDBCatalog.table_info`, is the reverse.
 :ref:`dev_guide_table_schemas` lists the mapping. An unrecognized type raises
 :exc:`NotImplementedError` rather than being guessed at, in both directions.
 

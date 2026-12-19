@@ -24,8 +24,10 @@ import pytest
 
 import opus_import
 from opus_import import bundle_registry, import_processes
+from opus_import.importdb.bulk_load import BULK_LOAD_PATH_INSERT
+from opus_import.importdb.errors import ImportDBError, RollbackError
 from opus_import.importdb.settings import ConnectionSettings
-from opus_import.importdb.super import ImportDBError, ImportDBSuper, RollbackError
+from opus_import.importdb.super import ImportDBSuper
 
 # mysqlclient is a runtime dependency, but `importdb/mysql.py` guards its own import so
 # the package stays importable without it. Skip the whole module rather than failing
@@ -34,7 +36,6 @@ MySQLdb = pytest.importorskip('MySQLdb')
 
 from opus_import.importdb.mysql import (  # noqa: E402 - follows the skip
     BULK_LOAD_PATH_FILE,
-    BULK_LOAD_PATH_INSERT,
     ImportDBMySQL,
     load_data_text,
 )

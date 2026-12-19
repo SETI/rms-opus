@@ -254,3 +254,45 @@ wrote it.
   `SET SESSION innodb_tmpdir`, and refuses a schema only as absent; those sites are
   pinned by `tests/opus_import/test_importdb_mysql_statements.py` instead of the
   capture.
+
+### I3
+
+- The interface is a chain of modules, each class the base of the next, each using only
+  those below it: `statements.StatementRunner` → `connection.ImportDBConnection`
+  (settings, transaction, warnings, the shared state) → `catalog.ImportDBCatalog`
+  (names and columns caches, `create_table` / `drop_table` / renames / `analyze`) →
+  `rows.ImportDBRows` (packets, updates, the counter, the cart repoint) →
+  `bulk_load.ImportDBBulkLoad` (chunks, guard, fall back to packets) →
+  `index_build.ImportDBIndexBuild` (`build_indexes`) → `super.ImportDBSuper` (retry,
+  `named_lock`, the operations a brand writes whole) → `mysql.ImportDBMySQL`. The
+  exceptions are in `errors.py`. `python -c "from opus_import.importdb.super import
+  ImportDBSuper; print(*sorted(ImportDBSuper.__abstractmethods__), sep='\n')"` lists
+  what a brand implements. The boundaries follow what PostgreSQL adds to each: I5 adds
+  to the connection and catalog hooks, I6 to the catalog and index build, I7 to rows
+  and the bulk load, so no step has to move a method between modules again.
+- The neutral model is `definition.py`: `table_definition(name, schema)` builds a
+  frozen `TableDefinition` (name; `entries`, each a `ColumnDefinition` or a
+  `UniqueConstraint`, in schema order; `keys`, the declared `TableKey`s). A column has
+  `name`, `field_type` (the schema's name for it), `not_null`, `default` (None for
+  absent, null and `"NULL"`; `''` kept), `auto_increment`, `charset`, `enum_values`
+  and `form_type` (`param_info`'s). A constraint entry must read exactly
+  `CONSTRAINT <name> UNIQUE (<col>,...)`. The catalog chooses the keys (keep set or
+  declared) and hands both to `_create_table_statement(definition, keys, *,
+  if_not_exists)`. `key_space_bytes` still reads the raw schema; it renders nothing.
+- MySQL's `CREATE TABLE` rendered from the model equals the old render from the raw
+  schema for every packaged schema, both ways of `if_not_exists`:
+  `tests/opus_import/test_importdb_definition.py`.
+- Read-only answers are the base's: `_simulates_writes()` (MySQL adds "no driver"),
+  `[SIM]` logs, no cache change for a table not created, `update_row` 0,
+  `conditional_update` -1, `repoint_cart` (0, 0), `named_lock` takes nothing. A
+  read-only reimport and finalization run in the import suite
+  (`import_tests/test_read_only.py`) and change nothing.
+- The bulk load's refusal is `bulk_load.BulkLoadRefusedError`, raised by a brand's
+  `_load_chunk`; `bulk_load_path` is the base's attribute, `BULK_LOAD_PATH_INSERT`
+  by default; `BULK_LOAD_PATH_FILE` is MySQL's.
+- The grouping of key statements is not in the brand: `_group_keys` is in
+  `steps/do_indexes.py`, and I3 left it there. Moving it is a hook returning a table's
+  `IndexStatement`s from its keys and the space budget; MySQL's would be today's
+  grouping, PostgreSQL's one statement a key.
+- `mysql.py` is over 1000 lines still. The type tables with `_column_clause` and
+  `_read_columns`, and the row statements, are the parts that would split off whole.

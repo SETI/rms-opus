@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from opus_import import import_util
 from opus_import.import_fault import InjectedImportFaultError, import_fault_argument
-from opus_import.importdb.super import ImportDBError
+from opus_import.importdb.errors import ImportDBError
 
 if TYPE_CHECKING:
     from opus_import.context import ImportContext
@@ -111,7 +111,7 @@ def swap_in_keeping_previous(ctx: ImportContext, tables: Sequence[str]) -> bool:
         True if it swapped the set in, False if there was nothing to swap.
 
     Raises:
-        opus_import.importdb.super.ImportDBError: If only some of the ``__new`` tables
+        opus_import.importdb.errors.ImportDBError: If only some of the ``__new`` tables
             exist, which no rebuild leaves.
     """
     return _rename_set(ctx, tables, swap_new_name, swap_prev_name)
@@ -130,7 +130,7 @@ def swap_back_previous(ctx: ImportContext, tables: Sequence[str]) -> bool:
         True if it swapped the set back, False if there was nothing to swap.
 
     Raises:
-        opus_import.importdb.super.ImportDBError: If only some of the ``__prev`` tables
+        opus_import.importdb.errors.ImportDBError: If only some of the ``__prev`` tables
             exist.
     """
     return _rename_set(ctx, tables, swap_prev_name, swap_new_name)
@@ -155,7 +155,7 @@ def _rename_set(
         True if it renamed, False when no incoming table exists.
 
     Raises:
-        opus_import.importdb.super.ImportDBError: If only some incoming tables exist.
+        opus_import.importdb.errors.ImportDBError: If only some incoming tables exist.
     """
     db = ctx.db
     assert db is not None

@@ -25,13 +25,9 @@ import pytest
 
 from import_tests.tools import fixture_layout, golden_io, negative_cases, run_logs
 from opus_import import importdb
-from opus_import.importdb.mysql import (
-    BULK_LOAD_PATH_FILE,
-    BULK_LOAD_PATH_INSERT,
-    BULK_LOAD_PATH_PREFIX,
-    ImportDBMySQL,
-)
-from opus_import.importdb.super import ImportDBError
+from opus_import.importdb.bulk_load import BULK_LOAD_PATH_INSERT, BULK_LOAD_PATH_PREFIX
+from opus_import.importdb.errors import ImportDBError
+from opus_import.importdb.mysql import BULK_LOAD_PATH_FILE, ImportDBMySQL
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

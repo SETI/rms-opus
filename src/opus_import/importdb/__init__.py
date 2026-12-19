@@ -11,9 +11,9 @@ import hashlib
 from typing import TYPE_CHECKING
 
 from opus_config.config import DEFAULT_TRANSACTION_ROWS
+from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.mysql import ImportDBMySQL
 from opus_import.importdb.settings import ConnectionSettings
-from opus_import.importdb.super import ImportDBError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

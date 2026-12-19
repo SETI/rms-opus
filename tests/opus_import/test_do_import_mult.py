@@ -16,7 +16,8 @@ from typing import Any, cast
 import pytest
 
 from opus_import.context import ImportContext
-from opus_import.importdb.super import RETRY_SLEEPS, ImportDBError, ImportDBSuper
+from opus_import.importdb.errors import ImportDBError
+from opus_import.importdb.super import RETRY_SLEEPS, ImportDBSuper
 from opus_import.mult_fields import MultFieldInfo
 from opus_import.steps import do_import_mult
 from opus_import.steps.do_import_mult import MAX_MULT_ID, PINNED_ABSENT_ID, MultIdOverflowError

@@ -181,7 +181,7 @@ def start_importer(lock_db: ImportDBSuper, log_path: str) -> ImporterLock:
         The importer's row and lock.
 
     Raises:
-        opus_import.importdb.super.ImportDBError: If the server refuses a statement or
+        opus_import.importdb.errors.ImportDBError: If the server refuses a statement or
             does not grant the lock; nothing is committed then.
     """
     lock_db.set_idle_timeout(LOCK_CONNECTION_IDLE_SECONDS)
@@ -444,7 +444,7 @@ def read_snapshot(db: ImportDBSuper) -> Snapshot:
         The snapshot.
 
     Raises:
-        opus_import.importdb.super.ImportDBError: If a read fails, as it does when a
+        opus_import.importdb.errors.ImportDBError: If a read fails, as it does when a
             table is dropped between the check that it exists and its read.
     """
     q = db.quote_identifier

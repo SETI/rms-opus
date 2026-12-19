@@ -13,8 +13,8 @@ from typing import Any
 
 import pytest
 
+from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.statements import NULL_LOGGER, NullLogger, StatementRunner
-from opus_import.importdb.super import ImportDBError
 
 
 class _DriverError(Exception):

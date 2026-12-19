@@ -33,7 +33,8 @@ from typing import TYPE_CHECKING
 
 from opus_config import get_config
 from opus_import import import_util
-from opus_import.importdb.super import ImportDBError, IndexStatement
+from opus_import.importdb.errors import ImportDBError
+from opus_import.importdb.index_build import IndexStatement
 from opus_import.table_keys import KEY_FILTERED_TABLE_PREFIXES, TableKey, add_secondary_indexes
 
 if TYPE_CHECKING:
