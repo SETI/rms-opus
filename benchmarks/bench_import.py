@@ -68,6 +68,7 @@ import contextlib
 import functools
 import json
 import math
+import os
 import pstats
 import shutil
 import signal
@@ -78,10 +79,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from benchmarks import importer_logs, web_scenarios
+from benchmarks.app_servers import ServerError
 from benchmarks.bench_server import (
     DB_HOST,
     DB_PASSWORD,
     DB_USER,
+    SERVER_TOML,
     MysqlServer,
     counter_deltas,
     drop_schema,
@@ -91,7 +94,6 @@ from benchmarks.bench_server import (
     query,
     quote_identifier,
     reexec_with_socket,
-    server_environment,
 )
 from benchmarks.import_scenarios import (
     ImportScenario,
@@ -100,8 +102,14 @@ from benchmarks.import_scenarios import (
     require_empty_errors_log,
 )
 from benchmarks.monitor import InvocationMonitor, RunFailedError
-from benchmarks.opus_config_file import parse_import_keys, write_opus_config
+from benchmarks.opus_config_file import (
+    MYSQL_SECTION,
+    DatabaseSection,
+    parse_import_keys,
+    write_opus_config,
+)
 from benchmarks.results import (
+    BRANDS,
     RESULTS_DIR,
     SCALES,
     SIDES,
@@ -180,6 +188,9 @@ FINALIZATION_ROLES = (
 class ImportBench:
     """Runs one side's import runs at one scale and turns them into result runs."""
 
+    #: The server counters whose movement over a run is recorded.
+    counters: tuple[str, ...] = IMPORT_COUNTERS
+
     def __init__(
         self,
         *,
@@ -229,6 +240,22 @@ class ImportBench:
         """
         label = self.label
         return f'bench_{label.scale}_{label.side}_{label.session}_{index}{suffix}'
+
+    def drop(self, schema: str) -> None:
+        """Drop a schema if it exists."""
+        drop_schema(self.server, schema)
+
+    def credentials(self) -> DatabaseCredentials:
+        """Return how `build_run.perform_run` reaches the server."""
+        return DatabaseCredentials(host=DB_HOST, user=DB_USER, password=DB_PASSWORD)
+
+    def database_section(self) -> DatabaseSection:
+        """Return the ``[database]`` table every run's configuration is given."""
+        return MYSQL_SECTION
+
+    def clone(self, source: str, target: str) -> float:
+        """Copy a schema into a new one, and return the seconds the copy took."""
+        return clone_schema(self.server, source, target, version=self.schema_version)
 
     def fresh_server(self, run: dict[str, Any], before: str) -> None:
         """Restart the owned server cleanly before a timed import, and record it.
@@ -366,6 +393,7 @@ class ImportBench:
             run_dir=run_dir,
             cache_location=self.cache_location,
             extra_import=self.extra_import,
+            server=self.database_section(),
         )
         errors_log = run_dir / 'logs' / build_run.ERRORS_LOG
         require_empty_errors_log(errors_log)
@@ -404,7 +432,7 @@ class ImportBench:
         if run_dir.exists():
             shutil.rmtree(run_dir)
         schema = self.schema_name(index)
-        drop_schema(self.server, schema)
+        self.drop(schema)
         paths = build_run.RunPaths.under(run_dir)
         require_empty_errors_log(paths.errors_log)
         timing_file = run_dir / 'timing.json'
@@ -412,7 +440,7 @@ class ImportBench:
         monitor = self._monitor(schema, timing_file, paths.config_file)
         bundles = build_run.fixture_bundles()
         monitor.expect_groups(bundles)
-        credentials = DatabaseCredentials(host=DB_HOST, user=DB_USER, password=DB_PASSWORD)
+        credentials = self.credentials()
         run = new_run('import' if finalize else 'import_unfinalized')
         self.fresh_server(run, 'run')
         before = self._status()
@@ -456,7 +484,7 @@ class ImportBench:
         """
         scenario = self.scenario
         schema = self.schema_name(index)
-        drop_schema(self.server, schema)
+        self.drop(schema)
         run_dir = self.label.scratch_dir / f'import_{index}'
         config_file, errors_log, monitor, timing = self._prepare(run_dir, schema)
         monitor.expect_groups([group.bundles for group in scenario.groups])
@@ -512,7 +540,7 @@ class ImportBench:
             run, schema = self.run_fixture('warmup', finalize=False)
         else:
             run, schema = self.run_holdings('warmup', profile=False, finalize=False)
-        drop_schema(self.server, schema)
+        self.drop(schema)
         run['kind'] = 'import_warmup'
         return run
 
@@ -556,7 +584,7 @@ class ImportBench:
         bundle = self.scenario.largest
         assert bundle is not None
         schema = self.schema_name(index, '_largest')
-        drop_schema(self.server, schema)
+        self.drop(schema)
         run_dir = self.label.scratch_dir / f'import_{index}_largest'
         config_file, errors_log, monitor, timing = self._prepare(run_dir, schema)
         monitor.expect_groups([bundle])
@@ -569,7 +597,7 @@ class ImportBench:
         run['metrics']['import.largest_alone.wall_s'] = record.wall_s
         run['metrics']['import.largest_alone.peak_tree_pss_kb'] = record.peak_tree_pss_kb
         run['details']['largest_alone'] = monitor.summary()
-        drop_schema(self.server, schema)
+        self.drop(schema)
 
     def run_sweep(self, workers: int) -> dict[str, Any]:
         """Import the largest bundle alone with a given number of workers, and record it.
@@ -585,7 +613,7 @@ class ImportBench:
         assert bundle is not None
         run = new_run('import_sweep')
         schema = self.schema_name(f'sweep_{workers}')
-        drop_schema(self.server, schema)
+        self.drop(schema)
         run_dir = self.label.scratch_dir / f'import_sweep_{workers}'
         saved = self.extra_import
         self.extra_import = {**saved, 'workers': workers}
@@ -605,7 +633,7 @@ class ImportBench:
         run['metrics']['import.sweep.rows_per_s'] = rows / record.wall_s
         run['metrics']['import.sweep.peak_tree_pss_kb'] = record.peak_tree_pss_kb
         run['details'] = {'workers': workers, 'bundle': bundle, 'obs_general_rows': rows}
-        drop_schema(self.server, schema)
+        self.drop(schema)
         return run
 
     def _group_descriptors(self) -> list[str]:
@@ -643,7 +671,7 @@ class ImportBench:
         register = self.spelling.register_bundles
         assert register is not None
         schema = self.schema_name('register')
-        drop_schema(self.server, schema)
+        self.drop(schema)
         run_dir = self.label.scratch_dir / 'register'
         config_file, errors_log, monitor, timing = self._prepare(run_dir, schema)
         run = new_run('register')
@@ -652,7 +680,7 @@ class ImportBench:
         record = monitor.records[-1]
         run['metrics']['import.registration.wall_s'] = record.wall_s
         run['details'] = {**monitor.summary(), 'bundles': len(self._registry(schema))}
-        drop_schema(self.server, schema)
+        self.drop(schema)
         return run
 
     def run_importers(
@@ -687,7 +715,7 @@ class ImportBench:
         shares = divide_workers(self.extra_import.get('workers', 1), importers)
         descriptors = self._group_descriptors()
         schema = self.schema_name(index)
-        drop_schema(self.server, schema)
+        self.drop(schema)
         run_dir = self.label.scratch_dir / f'import_{index}'
         config_file, errors_log, monitor, timing = self._prepare(run_dir, schema)
         pds3, pds4 = holdings_for(self.label)
@@ -811,7 +839,7 @@ class ImportBench:
         workers = self.extra_import.get('workers', 1)
         assert isinstance(workers, int)
         schema = self.schema_name(index)
-        drop_schema(self.server, schema)
+        self.drop(schema)
         run_dir = self.label.scratch_dir / f'import_{index}'
         config_file, errors_log, monitor, timing = self._prepare(run_dir, schema)
         sets = ','.join(self._group_descriptors())
@@ -1014,7 +1042,7 @@ class ImportBench:
         bundle = self.scenario.largest
         assert bundle is not None
         schema = self.schema_name(index, '_incremental')
-        clone_s = clone_schema(self.server, source, schema, version=self.schema_version)
+        clone_s = self.clone(source, schema)
         run_dir = self.label.scratch_dir / f'import_{index}_incremental'
         config_file, errors_log, monitor, timing = self._prepare(run_dir, schema)
         monitor.expect_groups([bundle])
@@ -1034,7 +1062,7 @@ class ImportBench:
         run['metrics']['import.incremental.clone_s'] = clone_s
         run['metrics']['import.incremental.wall_s'] = sum(r.wall_s for r in monitor.records)
         run['details']['incremental'] = monitor.summary()
-        drop_schema(self.server, schema)
+        self.drop(schema)
 
     def _wait_past_registered_start(self, schema: str, bundle: str) -> None:
         """Wait until the server's UTC clock is later than a bundle's registered start.
@@ -1221,20 +1249,13 @@ class ImportBench:
         ]
         if len(ages) > 0:
             metrics['import.server.peak_checkpoint_age_bytes'] = max(ages)
-        with contextlib.closing(self.server.connect()) as connection:
-            after = global_status(connection)
-            observations = (
-                f'{quote_identifier(schema)}.'
-                f'{quote_identifier(obs_general_table(connection, schema))}'
-            )
-            by_bundle = {
-                str(bundle): int(count)
-                for bundle, count in query(
-                    connection,
-                    f'SELECT bundle_id, COUNT(*) FROM {observations} GROUP BY bundle_id',  # nosec B608 - quoted identifiers
-                )
-            }
-        for name, delta in counter_deltas(before, after, IMPORT_COUNTERS).items():
+        after, by_bundle = self.landed(schema)
+        if full:
+            metrics['import.server.schema_bytes'] = self.schema_bytes(schema)
+            peak = self.scope_peak()
+            if peak is not None:
+                metrics['import.server.scope_peak_bytes'] = peak
+        for name, delta in counter_deltas(before, after, self.counters).items():
             metrics[f'import.server.{name}'] = delta
         rows = sum(by_bundle.values())
         if bundle_wall > 0:
@@ -1248,6 +1269,44 @@ class ImportBench:
         details['bundle_count'] = len(by_bundle)
         if bundle_wall > 0 and len(by_bundle) > 0:
             self._record_largest(run, by_bundle)
+
+    def landed(self, schema: str) -> tuple[dict[str, int], dict[str, int]]:
+        """Return the server's counters now, and a schema's ``obs_general`` rows per bundle.
+
+        The rows are counted in the base table that holds the observations
+        (`benchmarks.bench_server.obs_general_table`).
+        """
+        with contextlib.closing(self.server.connect()) as connection:
+            after = global_status(connection)
+            observations = (
+                f'{quote_identifier(schema)}.'
+                f'{quote_identifier(obs_general_table(connection, schema))}'
+            )
+            by_bundle = {
+                str(bundle): int(count)
+                for bundle, count in query(
+                    connection,
+                    f'SELECT bundle_id, COUNT(*) FROM {observations} GROUP BY bundle_id',  # nosec B608 - quoted identifiers
+                )
+            }
+        return after, by_bundle
+
+    def schema_bytes(self, schema: str) -> int:
+        """Return the bytes of a schema's files: every file of its directory in the datadir.
+
+        A schema's directory is named as MySQL encodes it, which for the harness's schema
+        names, of letters, digits and underscores, is the name itself.
+        """
+        directory = self.server.config.datadir / schema
+        return sum(path.stat().st_size for path in directory.iterdir() if path.is_file())
+
+    def scope_peak(self) -> int | None:
+        """Return the server scope's ``memory.peak`` since the server last started.
+
+        Returns:
+            The peak, or None for a server not held to a scope.
+        """
+        return self.server.held_to_budget().peak if self.server.memory_scope else None
 
     def _record_largest(self, run: dict[str, Any], by_bundle: dict[str, int]) -> None:
         """Record the largest bundle's rows and its ``--import`` time in the run.
@@ -1378,7 +1437,7 @@ def _parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(
         prog='python -m benchmarks.bench_import',
-        description='Time import runs of one side into the harness-owned MySQL server.',
+        description='Time import runs of one side into a harness-owned server.',
     )
     parser.add_argument('--scale', choices=SCALES, required=True)
     parser.add_argument('--side', choices=SIDES, required=True)
@@ -1463,7 +1522,32 @@ def _parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         'schema and time it; recorded as kind register, for a side that has '
         '--register-bundles',
     )
+    parser.add_argument(
+        '--brand',
+        choices=BRANDS,
+        default=BRANDS[0],
+        help="the server the runs import into: the harness's MySQL server, or its PostgreSQL "
+        'server, into a schema of the database --database names; names the result file',
+    )
+    parser.add_argument(
+        '--database', default=None, help='PostgreSQL: the database the schemas are made in'
+    )
+    parser.add_argument(
+        '--memory-scope',
+        action='store_true',
+        help="MySQL: run the server held to the memory budget in its scope, as PostgreSQL's "
+        "always is, with no PostgreSQL server running, and record the scope's peak; the "
+        'form of a MySQL run compared with PostgreSQL',
+    )
+    parser.add_argument(
+        '--server-file',
+        type=Path,
+        default=SERVER_TOML,
+        help='a file in the form of server.toml to read the PostgreSQL server from, in place '
+        'of scenarios/server.toml',
+    )
     args = parser.parse_args(argv)
+    args.server_file = args.server_file.expanduser()
     try:
         args.import_keys = parse_import_keys(args.import_key)
     except ValueError as e:
@@ -1538,31 +1622,54 @@ def main(argv: Sequence[str] | None = None) -> None:
         argv: The arguments, or None for the command line's.
     """
     args = _parse_arguments(argv)
+    # Imported here: the PostgreSQL brand's bench is built on this module's.
+    from benchmarks import import_postgresql
+
+    refusals = import_postgresql.brand_refusals(args)
+    if len(refusals) > 0:
+        sys.exit('\n'.join(refusals))
     require_no_pythonpath()
     config, _ = load_server_config()
     reexec_with_socket(config, 'benchmarks.bench_import', sys.argv[1:] if argv is None else argv)
-    server = MysqlServer(config)
+    server = MysqlServer(config, memory_scope=args.memory_scope)
     side = measured_side(args.python, args.repo_root)
     spelling = Spelling.from_help(side.import_help())
     label = make_label(
-        pr=args.pr, side=args.side, scale=args.scale, session=args.session, date=args.date
+        pr=args.pr,
+        side=args.side,
+        scale=args.scale,
+        session=args.session,
+        date=args.date,
+        brand=args.brand,
     )
     scenario = load_scenario(args.scale)
-    bench = ImportBench(
-        server=server,
-        side=side,
-        spelling=spelling,
-        label=label,
-        scenario=scenario,
-        cache_location=web_scenarios.load_web_config().server.memcached_location,
-        extra_import=args.import_keys,
-    )
+    options: dict[str, Any] = {
+        'server': server,
+        'side': side,
+        'spelling': spelling,
+        'label': label,
+        'scenario': scenario,
+        'cache_location': web_scenarios.load_web_config().server.memcached_location,
+        'extra_import': args.import_keys,
+    }
+    target = None
+    bench = ImportBench(**options)
+    if args.brand == import_postgresql.BRAND:
+        try:
+            target = import_postgresql.postgres_target(args.server_file, args.database)
+        except ServerError as e:
+            sys.exit(str(e))
+        import_postgresql.set_client_environment()
+        bench = import_postgresql.PostgresImportBench(target=target, **options)
     environment: dict[str, Any] = {
         'import_keys': args.import_keys,
         **host_environment(),
         **side.environment(),
         'skipped_steps': list(spelling.skipped_steps),
         'import_scenario_hash': scenario_hash([scenario.path]),
+        'import_holdings': None
+        if args.scale == 'fixture'
+        else [str(scenario.pds3_holdings), str(scenario.pds4_holdings)],
         'import_start_method': DEFAULT_START_METHOD,
         'bulk_load_path': DEFAULT_BULK_LOAD_PATH,
         'importers': args.importers,
@@ -1579,8 +1686,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     if args.register_only and spelling.register_bundles is None:
         sys.exit('this side has no --register-bundles to time')
-    with server.running():
-        environment.update(server_environment(server))
+    try:
+        held = import_postgresql.hold_import_server(server, target)
+    except ServerError as e:
+        sys.exit(str(e))
+    with held:
+        environment.update(import_postgresql.import_server_facts(server, target))
         if args.register_only:
             run = bench.run_registration()
             path = append_runs(label, environment, [run])
@@ -1635,11 +1746,12 @@ def main(argv: Sequence[str] | None = None) -> None:
                 run, schema = bench.run_fixture(index, finalize=finalize)
             else:
                 run, schema = bench.run_holdings(index, profile=args.profile, finalize=finalize)
+            run['details']['load_average_1m_at_end'] = os.getloadavg()[0]
             environment['schema'] = schema
             environment['bulk_load_path'] = file_bulk_load_path(label, [run])
             path = append_runs(label, environment, [run])
             if index > 1:
-                drop_schema(server, bench.schema_name(index - 1))
+                bench.drop(bench.schema_name(index - 1))
             wall = run['metrics'].get(
                 'import.wall_s', run['metrics']['import.bundle_imports.wall_s']
             )

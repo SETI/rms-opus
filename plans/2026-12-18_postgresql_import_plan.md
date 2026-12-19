@@ -728,3 +728,74 @@ wrote it.
 - **PostgreSQL's account** needs to set `session_replication_role` (superuser, or `SET`
   granted on it): the tests that plant a row its foreign keys would refuse set it to
   `replica`.
+
+### I10
+
+- **The comparer** is `benchmarks/pg_compare` (`python -m benchmarks.pg_compare DB:SCHEMA
+  DB:SCHEMA`, one server, each side read in one repeatable-read, read-only
+  transaction). Structure from the catalog: tables and their persistence, columns
+  (order, type, collation, nullability, default, identity and its sequence), indexes by
+  definition, constraints by definition, validity and deferrability, the view's columns,
+  definition and options, enum labels in order, collations, sequences. Data: per table a
+  row count and two 64-bit sums of each row's md5 over a typed text rendering
+  (real/double by their IEEE bits, numeric scale-trimmed, timestamps in UTC to the
+  microsecond, JSON canonical with keys sorted), and per column its NULL count and sums.
+  Exit 0 equal, 1 different, 2 refused. Five expected classes, each in the report with
+  its reason: `django_tables` (left out), `identity_restart` (next value only past the
+  largest id), `not_null_names` (PostgreSQL 18+ names), `run_facts` (`import_bundle`'s
+  and `import_process`'s run columns left out), `unordered_lists`
+  (`obs_preview.preview_images`' `viewables` digested with its entries sorted; no other
+  list, no other column). Proved by 37 stand-in tests, 27 rendering tests, and 14 live
+  tests (16.16 and 19.0) that plant a wrong type, a missing index, another collation, a
+  missing row, a changed value, a foreign key's action, an enum order, and in the
+  previews an entry changed, missing or repeated, a list inside an entry reordered and
+  the same list reordered in a column the class does not name.
+- **The preview order.** `obs_preview.preview_images`' `viewables` comes from
+  `PdsViewSet.to_dict` (`pdsfile/pdsviewable.py`, rms-pdsfile 1.0.0), which lists a
+  Python set and says its order is not stable across processes. Without the class two
+  direct imports (`i10p1`, `i10p2`) differed in that column alone, 28495 of 29752 rows,
+  none once the lists are sorted; with it they compare equal (exit 0). The import is
+  not changed.
+- **`bench_import --brand postgresql`** (`benchmarks/import_postgresql.py`) times the
+  import into a database of the 16.16 or 19.0 server a `--server-file` names: cold
+  restarts per run, rows landed per bundle and the WAL advanced
+  (`import.server.wal_bytes`), the schema's bytes, the scope's peak. It refuses to run
+  while the harness's MySQL server or another postmaster runs, in `bench_web --brand
+  postgresql`'s words. Refused options: `--importers`, `--coordinator`,
+  `--register-only`, `--workers-sweep`, `--reuse-schema`, `--memory-scope` (the server
+  always runs in its scope), a missing `--database`; a MySQL run refuses `--database`,
+  and with `--memory-scope` a MySQL server running outside its scope. MySQL runs gained,
+  with nothing the import sends to MySQL changed: `import.server.schema_bytes` (from the
+  files), `import.server.scope_peak_bytes` with `--memory-scope`,
+  `load_average_1m_at_end`, the environment's `import_holdings`. `compare --brands`
+  takes import sessions (`benchmarks/import_brands.py`) and refuses differing commits,
+  dirtiness, scenarios, holdings, import keys, skipped steps, budgets or scales, and a
+  MySQL session without `--memory-scope`.
+- **Test-scale acceptance** (commit `e5a74f87` with this step uncommitted): MySQL
+  `i10m1` dumped, reloaded, copied in the application layout into
+  `opus_import_i10_copy` and verified clean; `i10p1` imported directly into
+  `opus_import_i10_direct`. The comparer exits 0: no difference outside the five
+  classes (before the fifth, exit 1 on the preview order alone). The golden suite passes
+  on clones of both, 1646 passed each, outcome for outcome.
+- **Times by brand**, three sessions each alternating, PostgreSQL 16.16 at MySQL's
+  24 GiB budget, every load gate open at once (1.28 to 1.92; 1.14 to 2.69 when the timed
+  run began after its warm-up, 1.38 to 2.00 at the end). The PostgreSQL sessions ran with
+  the harness's MySQL server idle beside them, which `bench_import` now refuses; with
+  test scale and one worker, that makes the table indicative twice over. Ratios
+  PostgreSQL / MySQL, every headline metric apart by `compare --brands`: import 0.939
+  (380.7 s, 405.6 s), bundle imports 0.951, finalization 0.812, incremental 0.807, the
+  largest bundle alone 0.954; the server scope's peak 0.408, the import tree's PSS 1.27,
+  the schema's bytes 1.001.
+- **ID9.** The WAL a test-scale import writes: 823 to 833 MB across the three
+  PostgreSQL sessions, against MySQL's redo log 560 to 562 MB.
+- **PostgreSQL 19.0**: the four layer tests and the whole suite pass (294 passed, 5
+  skipped) once the DDL layer's catalog comparison leaves `NOT NULL` constraint names
+  out; a test now swaps one table twice. 19.0 names them from the `__new` table and
+  the second swap's take a `1` suffix; nothing fails. A `real` written through
+  `numeric` gives MySQL's text on 19.0 as on 16.16.
+- **Seen once, not investigated**: six `tests/opus_import/test_import_pool.py` tests
+  failed with `BrokenProcessPool` in one gates run (`logs/gates_committed.log` of the
+  evidence) while the 19.0 suite ran beside it; they passed in every other gates run.
+- **Owed**: complete scale, which needs rfrench's word (one command in the benchmarks
+  guide), and a timed comparison under the restored refusals; a split of
+  `benchmarks/bench_import.py`, over 1000 lines before this step and longer after it.

@@ -123,7 +123,9 @@ _SYNTHETIC: dict[str, list[dict[str, Any]]] = {
 _HELD_S = table_swap.SWAP_LOCK_WAIT_TIMEOUT_S + 1.5
 
 #: The catalog queries a schema is compared by, each with the schema's name as its
-#: parameters; every row is text with the schema's name written as ``S``.
+#: parameters; every row is text with the schema's name written as ``S``. A ``NOT NULL``
+#: constraint, which PostgreSQL 18 and later record, is compared without its name: the
+#: server names it from the table's name at creation and a rename leaves it.
 _CATALOG_QUERIES = {
     'relations': (
         'SELECT c.relname, c.relkind, coalesce(c.reloptions, ARRAY[]::text[])::text '
@@ -147,7 +149,8 @@ _CATALOG_QUERIES = {
         'JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = %s'
     ),
     'constraints': (
-        'SELECT t.relname, c.conname, c.contype, pg_get_constraintdef(c.oid), c.convalidated '
+        "SELECT t.relname, CASE c.contype WHEN 'n' THEN '' ELSE c.conname END, c.contype, "
+        'pg_get_constraintdef(c.oid), c.convalidated '
         'FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid '
         'JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = %s'
     ),
@@ -479,6 +482,59 @@ def test_a_long_named_table_with_an_enum_swaps_every_name(
     finally:
         del _SYNTHETIC[f'{_LONG}__old']
     assert _catalog(credentials, schemas[0]) == _catalog(credentials, schemas[1])
+
+
+def _not_null_constraints(credentials: DatabaseCredentials, schema: str) -> list[Any]:
+    """Return each ``NOT NULL`` constraint's table, column and name, and whether it holds."""
+    return _admin(
+        credentials,
+        'SELECT t.relname, a.attname, c.conname, c.convalidated FROM pg_constraint c '
+        'JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace '
+        'JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = c.conkey[1] '
+        "WHERE n.nspname = %s AND c.contype = 'n' ORDER BY 1, 2",
+        [schema],
+    )
+
+
+def test_a_table_swapped_twice_keeps_one_not_null_constraint_per_column(
+    credentials: DatabaseCredentials, db: ImportDBSuper, schemas: tuple[str, str]
+) -> None:
+    """The second swap of a table finds no name the first left taken.
+
+    From PostgreSQL 18 each ``NOT NULL`` column's constraint is named from the
+    ``__new`` table it was created on, and the swap keeps that name; a second ``__new``
+    table of the same name is created and swapped in beside it all the same, and every
+    ``NOT NULL`` column still has the one constraint, holding. PostgreSQL 16 and 17
+    record none.
+    """
+    s = schemas[0]
+    db.create_table('contexts', _schema('contexts'), ignore_if_exists=False)
+    for _ in range(2):
+        db.create_table('contexts__new', _schema('contexts'), ignore_if_exists=False)
+        db.rename_tables_atomically(
+            [('contexts', 'contexts__old'), ('contexts__new', 'contexts')],
+            schemas={'contexts': _schema('contexts'), 'contexts__new': _schema('contexts')},
+            lock_wait_timeout_s=1,
+            attempts=1,
+        )
+        db.drop_table('contexts__old')
+    db.run_ddl("INSERT INTO contexts (name, description, parent) VALUES ('a', 'b', 'c')")
+    version = int(_admin(credentials, 'SHOW server_version_num')[0][0])
+    found = _not_null_constraints(credentials, s)
+    columns = _admin(
+        credentials,
+        'SELECT attname FROM pg_attribute WHERE attrelid = %s::regclass AND attnum > 0 '
+        'AND attnotnull ORDER BY 1',
+        [f'"{s}"."contexts"'],
+    )
+    if version < 180000:
+        assert found == []
+    else:
+        assert [(row[0], row[1], row[3]) for row in found] == [
+            ('contexts', column, True) for (column,) in columns
+        ]
+    _lay_out(credentials, schemas[1], ['contexts'])
+    assert _catalog(credentials, s) == _catalog(credentials, schemas[1])
 
 
 def test_the_view_is_replaced_under_a_reader_and_dropped(

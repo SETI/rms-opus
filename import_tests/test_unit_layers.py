@@ -240,28 +240,17 @@ def test_upsert_updates_the_row_it_finds(
     assert [row[0] for row in rows] == [second[column]]
 
 
-#: An earlier version's import, as each brand's DDL writes it: obs_general a base table
-#: with a child referencing it, and a version row without the generation columns.
-_EARLIER_VERSION_SCHEMA = {
-    'MySQL': (
-        'CREATE TABLE obs_general (id INT UNSIGNED PRIMARY KEY, bundle_id VARCHAR(20))',
-        'CREATE TABLE obs_pds (obs_general_id INT UNSIGNED PRIMARY KEY, '
-        'FOREIGN KEY (obs_general_id) REFERENCES obs_general (id))',
-        'CREATE TABLE schema_version (version INT, state VARCHAR(20))',
-        'INSERT INTO obs_general VALUES (1, "B_1")',
-        'INSERT INTO obs_pds VALUES (1)',
-        f'INSERT INTO schema_version VALUES ({SCHEMA_VERSION - 1}, "ready")',
-    ),
-    'PostgreSQL': (
-        'CREATE TABLE obs_general (id INT PRIMARY KEY, bundle_id VARCHAR(20))',
-        'CREATE TABLE obs_pds (obs_general_id INT PRIMARY KEY, '
-        'FOREIGN KEY (obs_general_id) REFERENCES obs_general (id))',
-        'CREATE TABLE schema_version (version INT, state VARCHAR(20))',
-        "INSERT INTO obs_general VALUES (1, 'B_1')",
-        'INSERT INTO obs_pds VALUES (1)',
-        f"INSERT INTO schema_version VALUES ({SCHEMA_VERSION - 1}, 'ready')",
-    ),
-}
+#: An earlier version's import, as MySQL's DDL wrote it: obs_general a base table with a
+#: child referencing it, and a version row without the generation columns.
+_EARLIER_VERSION_SCHEMA = (
+    'CREATE TABLE obs_general (id INT UNSIGNED PRIMARY KEY, bundle_id VARCHAR(20))',
+    'CREATE TABLE obs_pds (obs_general_id INT UNSIGNED PRIMARY KEY, '
+    'FOREIGN KEY (obs_general_id) REFERENCES obs_general (id))',
+    'CREATE TABLE schema_version (version INT, state VARCHAR(20))',
+    'INSERT INTO obs_general VALUES (1, "B_1")',
+    'INSERT INTO obs_pds VALUES (1)',
+    f'INSERT INTO schema_version VALUES ({SCHEMA_VERSION - 1}, "ready")',
+)
 
 #: An observation only a pending generation holds, with a child row, as each brand's DDL
 #: writes it.
@@ -289,7 +278,7 @@ _PENDING_ONLY_OBSERVATION = {
 
 def _earlier_version_schema(credentials: DatabaseCredentials, schema: str) -> None:
     """Create what an earlier version's import left (`_EARLIER_VERSION_SCHEMA`)."""
-    for statement in _EARLIER_VERSION_SCHEMA[credentials.brand]:
+    for statement in _EARLIER_VERSION_SCHEMA:
         golden_io.execute(credentials, schema, statement)
 
 
@@ -299,6 +288,11 @@ def test_an_earlier_versions_schema_holds_no_generation_and_is_erased_whole(
     """Its version row is read as no generation rather than failing the read, the erase
     drops its obs_general base table, and a fresh import then creates the view in its
     place."""
+    if brand_sql.is_postgresql(db_credentials):
+        pytest.skip(
+            'MySQL alone: the schema it sets up, obs_general a base table under a version '
+            'row without generation columns, is one only an earlier MySQL import wrote'
+        )
     schema = import_db.db_schema
     _earlier_version_schema(db_credentials, schema)
     ctx = _import_context()

@@ -230,6 +230,11 @@ def test_every_table_the_import_creates_samples_its_statistics_widely(
     """Each base table the import created carries `mysql.STATS_SAMPLE_PAGES`, so its
     persistent statistics come from that many leaf pages rather than the server's default.
     Django's applications create their own tables, which are left out."""
+    if brand_sql.is_postgresql(db_credentials):
+        pytest.skip(
+            "MySQL alone: it checks InnoDB's per-table statistics sample "
+            '(STATS_SAMPLE_PAGES), which PostgreSQL has no setting for'
+        )
     options = {
         str(table): str(create_options)
         for table, create_options in golden_io.query(

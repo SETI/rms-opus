@@ -1193,7 +1193,9 @@ identity, as on MySQL. Every object the layout names must exist, so an observati
 mult table is renamed only once finalization has built its keys. From PostgreSQL 18 a
 ``NOT NULL`` column carries a constraint named ``<table>_<column>_not_null`` from the
 name the table had when it was created; a rename leaves it, since no statement names it
-and its name is the table's own, where PostgreSQL 16 and 17 record none.
+and its name is the table's own, where PostgreSQL 16 and 17 record none. A table created
+under the same temporary name while those names are held gets each with a number
+appended, and swaps in as the first did.
 
 **Waits for a table's lock.** A statement that changes a table's definition, analyzes it
 or builds its keys, and the unbounded view, lifts ``lock_timeout`` for its own

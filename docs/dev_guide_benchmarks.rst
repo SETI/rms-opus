@@ -706,6 +706,74 @@ holds its observations in the base table ``obs_general_rows``. The view shows no
 until the import writes the version row, so every check the harness makes on what an
 import wrote, and every count of a run's rows, reads the base table.
 
+**What every full run also records.** ``import.server.schema_bytes`` is the size on disk
+of the schema the run built, read once the run's last invocation has exited: on MySQL
+the sizes of the files in the schema's directory under the data directory, on PostgreSQL
+the sum of ``pg_total_relation_size`` over the schema's tables, which counts their
+indexes and TOAST relations. A run whose server is held to its memory scope also records
+``import.server.scope_peak_bytes``, the scope's ``memory.peak``: a fresh start makes a
+new scope, so it is the most the server held from the run's fresh start to its end, page
+cache included. Each timed run's details record the one-minute load average at its end
+(``load_average_1m_at_end``) beside the one at its start, and the environment records
+the holdings roots of a holdings scale (``import_holdings``; none at fixture scale,
+whose tree is built from the checked-in fixture).
+
+.. _dev_guide_benchmarks_import_postgresql:
+
+**On PostgreSQL.** ``--brand postgresql --database <database>`` times the same scenario,
+groups, holdings, workers, warm-up, extra groups and metrics against the harness's
+PostgreSQL server (``--server-file`` names another, as for ``bench_web``), each run
+importing into a schema of that database named as a MySQL run's schema is. The database
+must exist; the command neither creates nor drops it, and refuses, naming it, a database
+the server does not have. The result file is the label's with the brand ``postgresql``.
+Each run's configuration names the
+PostgreSQL brand, the server's socket directory as its host, the database and the account
+running the harness, which the server admits by ``peer``; every ``PG`` variable is
+removed from the environment the import runs in and ``PGPORT`` set to the owned server's,
+so no connection can reach another server. The environment records the server's version
+and settings as ``bench_web`` records them, the ``database``, and as ``not_recorded``
+what a MySQL run records that a PostgreSQL run does not, with the reason.
+
+Each step is MySQL's except these:
+
+- **A fresh server** is the server's cold restart (:ref:`dev_guide_benchmarks_pg_scope`):
+  stopped, its data directory evicted from the page cache, started again, before every
+  timed import where MySQL's server is restarted cleanly. A start that leaves more of the
+  data directory cached than ``scenarios/brand_probe.toml``'s
+  ``[cold_start.postgresql]`` limit allows fails the run. Each run's details record each
+  start's figures as ``cold_starts`` beside ``server_restarts``.
+- **The server counters** and the checkpoint age are MySQL's and are not recorded. In
+  their place the run records ``import.server.wal_bytes``, how far the server's
+  write-ahead log advanced over the run: every byte of log written meanwhile, the
+  counterpart of MySQL's ``Innodb_os_log_written``.
+- **The incremental group's copy** is ``import_tests.tools.schema_copy.clone_schema``'s,
+  which rebuilds a PostgreSQL schema from the catalog, and the append's checks read the
+  bundle registry as on MySQL.
+
+The command refuses ``--importers``, ``--coordinator`` and ``--register-only``, whose
+registry reads are MySQL statements, ``--reuse-schema``, whose copies are MySQL's, and
+``--workers-sweep``, each naming its reason. It refuses to run while the harness's MySQL
+server runs or while any other PostgreSQL server of the account runs, as ``bench_web
+--brand postgresql`` does, holds the PostgreSQL server's lock for as long as it runs, and
+starts the server if it is down, stopping it again when it finishes. The PostgreSQL
+server always runs in its memory scope; ``--memory-scope`` makes a MySQL command's terms
+the same, as it does ``bench_web``'s: the MySQL server is started in its own scope, a
+server already running outside it is refused with how to start it in it, the command
+refuses to run while a PostgreSQL server runs, and the environment records the scope's
+``memory.max`` as ``server_scope_memory_max_bytes``, which a comparison of the brands
+requires. Each command starts its server if it is down and stops it when it finishes, so
+with both servers stopped the brands can be timed one session after the other, the
+PostgreSQL server file's budget equal to MySQL's::
+
+    python -m benchmarks.bench_import --scale test --side after --pr <tag> \
+        --session m1 --python venv/bin/python --repo-root . --memory-scope --runs 1
+    python -m benchmarks.bench_import --scale test --side after --pr <tag> \
+        --session p1 --python venv/bin/python --repo-root . \
+        --brand postgresql --database <database> --server-file <server file> --runs 1
+
+``compare --brands`` (:ref:`below <dev_guide_benchmarks_brands>`) sets the sessions side
+by side.
+
 .. _dev_guide_benchmarks_generation:
 
 What an incremental update run is
@@ -1437,16 +1505,22 @@ count alone, and every other environment entry is the same in all of them; each 
 load average is recorded with the run, so it may differ. It names any other entry that
 differs and refuses.
 
-**Two brands** (:ref:`timed by bench_web <dev_guide_benchmarks_web_postgresql>`) are not a
-before and an after, so they too have a command of their own, which takes one or more
-web sessions of each brand::
+.. _dev_guide_benchmarks_brands:
+
+**Two brands** (timed by :ref:`bench_web <dev_guide_benchmarks_web_postgresql>` or
+:ref:`bench_import <dev_guide_benchmarks_import_postgresql>`) are not a before and an
+after, so they too have a command of their own, which takes one or more sessions of each
+brand::
 
     python -m benchmarks.compare --brands "$m1" "$p1" "$m2" "$p2"
 
-prints a table of the sessions -- each file's runs, the range of their load averages,
-the scope's ``memory.max``, the largest ``memory.peak`` and the most pages a cold start
-left cached -- then a row for every web metric both brands recorded: each brand's median
-of its sessions' medians, its number of sessions and its spread (the range of its
+compares the files' web runs when every file holds web runs, their import runs when every
+file holds import runs, and both when every file holds both; files of which neither is
+true are refused. For web sessions it prints a table of the sessions -- each file's
+runs, the range of their load averages, the scope's ``memory.max``, the largest
+``memory.peak`` and the most pages a cold start left cached -- then a row for every web
+metric both brands recorded: each brand's median of its sessions' medians, its number of
+sessions and its spread (the range of its
 sessions' medians over that figure, or one session's own spread over its runs), the
 ratio of PostgreSQL's figure to MySQL's, and whether the two are **apart**: ``yes`` when
 neither brand's range of session medians overlaps the other's, ``no`` when they overlap,
@@ -1460,6 +1534,23 @@ a session of each brand, each records ``server_scope_memory_max_bytes`` and
 they share the commit, the scenarios, the cold and warm states, the server model, the
 cache and its size, the memory budget and limit and the schema served, and the
 PostgreSQL sessions served one copy; it names what differs and refuses.
+
+For import sessions it prints a table of the sessions -- each file's import runs (the
+warm-up is not one), the range of their load averages at their start and at their end,
+the scope's ``memory.max`` and the most pages a PostgreSQL cold start left cached -- then
+a headline table of the run's wall time, its bundle imports and finalization, the rows
+per second, the largest bundle alone, the incremental group and its copy, the import's
+peak memory, the server scope's peak and the schema's bytes on disk after the import,
+then a table of every phase, step and invocation both brands timed, each line as a web
+metric's is, and under them the import metrics only one brand recorded, counted by kind.
+It judges nothing. It accepts the files only when each is given once, they are of one
+change, side and scale, there is a session of each of two servers, each holds import runs
+and records ``server_scope_memory_max_bytes`` (a MySQL session timed without
+``bench_import --memory-scope`` records none), and they share the commit, the import
+scenario and holdings, the ``[import]`` keys, the skipped steps, the importer and
+coordinator counts, and the memory budget and limit; it names what differs and refuses.
+A test-scale import is a few minutes of mostly fixed costs, so its figures show where the
+brands differ rather than what a complete import would take.
 
 A spread leaves out an **outlying run**: one more than three robust standard deviations
 (1.4826 times the median absolute deviation) from its session's median. The median every
@@ -2187,6 +2278,122 @@ which must not exist yet or be empty, and needs room for the schema's rows::
        python -m benchmarks.pg_server stop
        python -m benchmarks.bench_server stop
        python -m benchmarks.bench_server start
+
+.. _dev_guide_benchmarks_pg_compare:
+
+Comparing two PostgreSQL schemas
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``python -m benchmarks.pg_compare DATABASE:SCHEMA DATABASE:SCHEMA`` compares two schemas
+of the harness's PostgreSQL server (``--server-file`` names another) and prints every
+difference between them, exiting 1 when there is one, 0 when there is none and 2 when
+the comparison could not be made. The two may be in one database or in two databases of
+the server: each is read on a connection of its own and reduced on the server to the
+figures compared, so nothing is read across them, and two servers are not compared,
+since one would have to read the other's rows. The command needs the server running,
+holds its lock while it reads, so no harness load or import changes either schema
+meanwhile, and changes nothing. ``--structure-only`` leaves the rows out, and
+``--report FILE`` writes both schemas' snapshots, the differences and the classes below
+as JSON.
+
+It compares, by name:
+
+- the tables and views;
+- each relation's columns in order, each with its type, collation, nullability, default,
+  identity and the name of the identity's sequence;
+- each table's indexes -- the primary key's, the unique ones, the ``upper()`` twins --
+  by definition, uniqueness and validity, and its constraints, a foreign key's actions
+  and validation among them, and whether the table is logged;
+- each view's definition and options, such as ``security_invoker``;
+- the enum types with their labels in order, the collations the schema defines and its
+  sequences.
+
+Each definition is the server's own text read with the schema alone on the search path
+and the schema's own qualification taken out, so two schemas of different names that hold
+the same objects read the same. The rows are compared per table by their count, a digest
+of the rows and, per column, the count of NULLs and a digest of the values. Each value is
+rendered as text by its type, by the rules ``brand_copy verify`` digests a copy by: an
+integer as its digits; a ``real`` widened to ``double precision`` and, like a ``double
+precision``, as the hexadecimal of its eight bytes, so every bit counts; a ``numeric``
+without trailing zeros; text and an enum's label as themselves; ``bytea`` as hexadecimal;
+a time with a zone as its UTC time to the microsecond, one without as stored, a date as
+``YYYY-MM-DD``; ``jsonb`` written again with each object's keys sorted and each number by
+its value; a ``boolean`` as ``true`` or ``false``. A column of any other type stops the
+comparison. A row's rendering marks each NULL apart from any text. Each digest is a sum of
+MD5 digests, so the order rows are read in does not count, and everything is read in one
+repeatable-read transaction per schema.
+
+What a copy of a MySQL import and a direct PostgreSQL import are expected to differ in is
+left out or compared by a rule of its own, and the report lists what each class did:
+
+``django_tables``
+    The tables Django's migrations create (``auth_*``, ``django_*``) are left out: a copy
+    carries MySQL's as the copy's type map gives them, a direct import has them as
+    Django's PostgreSQL backend creates them, and the golden suite on the direct import is
+    their test.
+``identity_restart``
+    An identity's next value is compared as at least one past the largest id its column
+    holds, on each side, rather than by equality: a copy restarts it past MySQL's
+    ``AUTO_INCREMENT`` counter, which rows carrying their own ids advanced, and the import
+    restarts it past the largest id it wrote.
+``not_null_names``
+    The NOT NULL constraints PostgreSQL 18 and later record are compared through each
+    column's nullability, not by name: the server names each after the table it was
+    created under, which for a table the import swapped in is its temporary name.
+``run_facts``
+    The columns that record the run rather than the holdings -- when a bundle or a
+    process started, finished or last reported, a process's operating-system id and its
+    log's path -- are left out of the rows.
+``unordered_lists``
+    The ``viewables`` list of ``obs_preview.preview_images`` is digested with its entries
+    sorted, so that an entry changed, missing or repeated is a difference and their order
+    is not: the import takes the list from ``PdsViewSet.to_dict`` of the ``pdsfile``
+    package, which lists a set, in an order that differs from one process to another on
+    either brand. No other JSON list is so compared.
+
+Any other difference is a difference, and the command fails on it.
+
+.. _dev_guide_benchmarks_import_acceptance:
+
+An import on both brands
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+A direct PostgreSQL import is accepted against the copy of a MySQL import of the same
+holdings, on the same commit, when the comparer finds no difference outside the classes
+above and the golden suite (``pytest integration_tests``) passes alike on both. At test
+scale, with both servers stopped and a database for each created on the PostgreSQL
+server:
+
+1. Import on MySQL, then dump the schema, load the dump into the first database in the
+   application layout and verify it
+   (:ref:`the application layout <dev_guide_benchmarks_application_layout>`)::
+
+       python -m benchmarks.bench_import --scale test --side after --pr <tag> \
+           --session m1 --python venv/bin/python --repo-root . --runs 1
+
+2. Import directly into the second database, with MySQL stopped::
+
+       python -m benchmarks.bench_import --scale test --side after --pr <tag> \
+           --session p1 --python venv/bin/python --repo-root . --runs 1 \
+           --brand postgresql --database <second database> --server-file <server file>
+
+3. Compare the two::
+
+       python -m benchmarks.pg_compare --server-file <server file> \
+           <first database>:bench_test_after_m1_1 <second database>:bench_test_after_p1_1
+
+4. Run the golden suite against each, its configuration naming the database and schema.
+
+At complete scale the same is one command, given the complete MySQL import's copy in the
+first database and a server file whose budget is MySQL's::
+
+    python -m benchmarks.bench_import --scale complete --side after --pr <tag> \
+        --session p1 --python venv/bin/python --repo-root . --runs 1 \
+        --brand postgresql --database <second database> --server-file <server file> \
+        --import-key workers=<workers> \
+    && python -m benchmarks.pg_compare --server-file <server file> \
+        --report <report file> \
+        <first database>:<copied schema> <second database>:bench_complete_after_p1_1
 
 The idle rule
 -------------

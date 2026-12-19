@@ -100,11 +100,22 @@ def server_name(path: Path, content: Mapping[str, Any]) -> str:
     return f'{brand} {str(version).split()[0]}'
 
 
-def check_brands(results: Sequence[tuple[Path, Mapping[str, Any]]]) -> list[str]:
+def check_brands(
+    results: Sequence[tuple[Path, Mapping[str, Any]]],
+    *,
+    kind: str = WEB_KIND,
+    required: Sequence[str] = REQUIRED_KEYS,
+    shared: Sequence[str] = SHARED_KEYS,
+    scoped_by: str = 'bench_web --memory-scope',
+) -> list[str]:
     """Refuse a set of result files that are not sessions of one comparison of two servers.
 
     Parameters:
         results: Each result file's path and content.
+        kind: The run kind compared, which every file must hold.
+        required: The environment entries every file must record.
+        shared: The environment entries every file must share.
+        scoped_by: The command line that records the entries of `required` on MySQL.
 
     Returns:
         Each file's server (`server_name`), in the order given.
@@ -112,8 +123,8 @@ def check_brands(results: Sequence[tuple[Path, Mapping[str, Any]]]) -> list[str]
     Raises:
         ResultError: If a file is given twice, which would count its sessions twice; the
             labels differ in change, side or scale; the files are
-            sessions of one server or of more than two; a file holds no web run or lacks
-            an entry of `REQUIRED_KEYS`; the files differ in an entry of `SHARED_KEYS`;
+            sessions of one server or of more than two; a file holds no run of `kind` or
+            lacks an entry of `required`; the files differ in an entry of `shared`;
             the sessions of one PostgreSQL server name more than one copy; or two
             PostgreSQL servers' copies differ in an entry of `COPY_KEYS`. Each message
             names what differs.
@@ -141,18 +152,17 @@ def check_brands(results: Sequence[tuple[Path, Mapping[str, Any]]]) -> list[str]
             + ', '.join(distinct)
         )
     for path, content in results:
-        if not any(run['kind'] == WEB_KIND for run in content['runs']):
-            raise ResultError(f'{path.name} holds no web run')
-        for key in REQUIRED_KEYS:
+        if not any(run['kind'] == kind for run in content['runs']):
+            raise ResultError(f'{path.name} holds no {kind} run')
+        for key in required:
             if key not in content['environment']:
                 raise ResultError(
-                    f'{path.name} records no {key}: time MySQL for a comparison with '
-                    'bench_web --memory-scope'
+                    f'{path.name} records no {key}: time MySQL for a comparison with {scoped_by}'
                 )
     environments = [content['environment'] for _, content in results]
     differing = [
         key
-        for key in SHARED_KEYS
+        for key in shared
         if any(
             environment.get(key, _MISSING) != environments[0].get(key, _MISSING)
             for environment in environments[1:]
@@ -198,7 +208,7 @@ def ordered_servers(servers: Sequence[str]) -> tuple[str, str]:
     return base, other
 
 
-def _format(value: float | None) -> str:
+def format_figure(value: float | None) -> str:
     """Format a figure to four significant digits, or a dash for none."""
     if value is None:
         return '-'
@@ -307,7 +317,7 @@ def _session_rows(
         lines.append(
             f'| {path.name} | {server} | {len(runs)} | {min(loads):.2f} to {max(loads):.2f} | '
             f'{content["environment"]["server_scope_memory_max_bytes"]} | '
-            f'{_format(_largest(content, ["memory_scope", "peak_bytes"]))} | {_format(cold)} |'
+            f'{format_figure(_largest(content, ["memory_scope", "peak_bytes"]))} | {format_figure(cold)} |'
         )
     return lines
 
@@ -355,11 +365,11 @@ def render_brands(
             sessions = [summary[name] for summary in by_server[server] if name in summary]
             figure, spread, centers = brand_figure(sessions)
             figures[server] = (figure, centers)
-            cells.append(f'{_format(figure)} | {len(sessions)} | {100 * spread:.1f}%')
+            cells.append(f'{format_figure(figure)} | {len(sessions)} | {100 * spread:.1f}%')
         baseline = figures[base][0]
         ratio = figures[other][0] / baseline if baseline != 0 else None
         verdict = apart(figures[base][1], figures[other][1])
-        lines.append(f'| `{name}` | {" | ".join(cells)} | {_format(ratio)} | {verdict} |')
+        lines.append(f'| `{name}` | {" | ".join(cells)} | {format_figure(ratio)} | {verdict} |')
     lines.append('')
     lines.append(
         "Each server's figure is the median of its sessions' medians over their runs; its "

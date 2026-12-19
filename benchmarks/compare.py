@@ -42,9 +42,9 @@ prints the results of a thread sweep side by side, one column per thread count
 worker.
 
 ``python -m benchmarks.compare --brands RESULT.json RESULT.json [RESULT.json ...]``
-prints web sessions of two servers side by side -- MySQL and one PostgreSQL version, or
-two PostgreSQL versions -- each server's figure for every web metric both hold beside the
-other's (`benchmarks.web_brands`), refusing sessions that differ in anything but the
+prints web or import sessions of two servers side by side -- MySQL and one PostgreSQL
+version, or two -- each server's figure for every metric both hold beside the other's
+(`benchmarks.import_brands`), refusing sessions that differ in anything but the
 server.
 
 ``python -m benchmarks.compare --floors SESSION.json SESSION.json [SESSION.json]``
@@ -98,6 +98,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from benchmarks.import_brands import render_brands
 from benchmarks.query_capture import normalize_numbers
 from benchmarks.results import (
     GENERATION_SWITCH_KIND,
@@ -114,7 +115,6 @@ from benchmarks.results import (
     without_outliers,
 )
 from benchmarks.sweep import render_sweep
-from benchmarks.web_brands import render_brands
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -928,8 +928,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         '--brands',
         action='store_true',
-        help='print web sessions of two servers side by side: MySQL and one PostgreSQL '
-        'version, or two PostgreSQL versions',
+        help='print web or import sessions of two servers side by side: MySQL and one '
+        'PostgreSQL version, or two PostgreSQL versions',
     )
     parser.add_argument('--floors-file', type=Path, default=None, help='judge against these floors')
     parser.add_argument(
