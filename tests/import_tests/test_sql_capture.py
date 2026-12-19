@@ -205,6 +205,23 @@ def test_a_one_character_change_names_the_test_and_the_statement(tmp_path: Path)
     assert 't::a (call)' in compare.report(one, two, [difference])
 
 
+def test_a_connection_id_given_to_kill_is_not_a_difference(tmp_path: Path) -> None:
+    """The server's id for a connection, in the statement or as its parameter, is replaced;
+    another parameter of the same shape is not."""
+    first = _write_capture(
+        tmp_path / 'a',
+        [_statement('KILL 41'), _statement('KILL %s', '[33184]'), _statement('SELECT %s', '[7]')],
+    )
+    second = _write_capture(
+        tmp_path / 'b',
+        [_statement('KILL 97'), _statement('KILL %s', '[37565]'), _statement('SELECT %s', '[8]')],
+    )
+
+    (difference,) = compare.compare(compare.load_capture(first), compare.load_capture(second))
+
+    assert difference.only_a == ('execute\tSELECT %s\t[7]',)
+
+
 def test_a_changed_parameter_is_a_difference(tmp_path: Path) -> None:
     """The parameters are compared as the text is."""
     first = _write_capture(tmp_path / 'a', [_statement('SELECT %s', '(1,)')])

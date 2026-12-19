@@ -219,6 +219,28 @@ class CopyRows(Sequence[tuple[Any, ...]]):
         return f'<{len(self)} rows of {", ".join(self._column_names)}>'
 
 
+def register_mysql_forms(connection: Any) -> None:
+    """Have one psycopg connection read and send values as MySQL's driver does.
+
+    A ``real`` is read to 6 significant digits (`opus_support.mysql_float`), a ``json`` or
+    ``jsonb`` value as its text, and a ``timestamp with time zone`` as a naive
+    `datetime.datetime` in UTC, as MySQL's driver gives a ``FLOAT``, a ``JSON`` and a
+    ``DATETIME``; each loader reads the text format, which the brand's cursors read in. A
+    `bool` is sent as the ``smallint`` 1 or 0, as a statement's parameter and in a copy's
+    text: the layout has no ``boolean`` column, and PostgreSQL would refuse a ``boolean``
+    for an integer one. Every other type is read and sent as psycopg does.
+
+    Parameters:
+        connection: The open `psycopg.Connection`; only its own adapters change.
+    """
+    adapters = connection.adapters
+    adapters.register_loader('float4', _MySQLFloatLoader)
+    adapters.register_loader('json', _JSONTextLoader)
+    adapters.register_loader('jsonb', _JSONTextLoader)
+    adapters.register_loader('timestamptz', _NaiveUTCLoader)
+    adapters.register_dumper(bool, _BoolAsSmallintDumper)
+
+
 class PostgreSQLConnection(ImportDBSuper):
     """The PostgreSQL brand's connection, session, quoting and failures.
 
@@ -241,7 +263,7 @@ class PostgreSQLConnection(ImportDBSuper):
         A read-only connection never creates the schema: an absent one is an error. The
         database itself is never created. The session is set up as the connection opens
         (`_session_options`), and the connection reads a ``real``, a JSON value and a
-        ``timestamp with time zone`` as MySQL's driver would (`_register_loaders`). The
+        ``timestamp with time zone`` as MySQL's driver would (`register_mysql_forms`). The
         cache of the schema's table names is filled before the constructor returns.
 
         Parameters:
@@ -332,8 +354,7 @@ class PostgreSQLConnection(ImportDBSuper):
                 client_encoding=CLIENT_ENCODING,
                 application_name=APPLICATION_NAME,
             )
-        self._register_loaders()
-        self._register_dumpers()
+        register_mysql_forms(self.conn)
         self.server_version = str(self.conn.info.parameter_status('server_version'))
         self.logger.log(
             'info', f'Connected to PostgreSQL server "{host}" as "{self.settings.user}"'
@@ -345,31 +366,6 @@ class PostgreSQLConnection(ImportDBSuper):
             )
             self._log_failure(message)
             raise ImportDBError(message)
-
-    def _register_loaders(self) -> None:
-        """Have this connection alone read values as MySQL's driver gives them.
-
-        A ``real`` is read to 6 significant digits (`opus_support.mysql_float`), a
-        ``json`` or ``jsonb`` value as its text, and a ``timestamp with time zone`` as a
-        naive `datetime.datetime` in UTC, as MySQL's driver gives a ``FLOAT``, a ``JSON``
-        and a ``DATETIME``. Each loader reads the text format, which the brand's cursors
-        read in.
-        """
-        adapters = self.conn.adapters
-        adapters.register_loader('float4', _MySQLFloatLoader)
-        adapters.register_loader('json', _JSONTextLoader)
-        adapters.register_loader('jsonb', _JSONTextLoader)
-        adapters.register_loader('timestamptz', _NaiveUTCLoader)
-
-    def _register_dumpers(self) -> None:
-        """Have this connection alone send values as MySQL's driver sends them.
-
-        A `bool` is sent as the ``smallint`` 1 or 0, as MySQL's driver sends it, both as a
-        statement's parameter and in a copy's text: the layout has no ``boolean`` column,
-        and PostgreSQL would refuse a ``boolean`` for an integer one. Every other type is
-        sent as psycopg sends it, a column's type taking the value as it stores it.
-        """
-        self.conn.adapters.register_dumper(bool, _BoolAsSmallintDumper)
 
     def _use_schema(self) -> None:
         """Create the schema if the database lacks it; the ``search_path`` already names it.

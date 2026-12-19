@@ -683,3 +683,48 @@ wrote it.
 - The base capture shows 13 errors in `test_unit_layers.py` ("PdsLogger
   pds.opus_import.import_tests already exists") when the whole suite runs in one
   process; the same in the after capture. For I9.
+
+### I9
+
+- **The 13 errors** were a logger collision, not an ordering: `pdslogger` registers
+  every ancestor name of a logger it creates, and `test_session_layer.py`'s
+  `opus_import.import_tests.session_layer` (added with the brand's first layer,
+  `a7370d1a`; `test_ddl_layer.py` and `test_rows_layer.py` followed the pattern) made
+  `test_unit_layers.py`'s `opus_import.import_tests` an existing name. Its logger is now
+  the leaf `opus_import.import_tests.unit_layers`.
+- **One helper each.** `import_tests/tools/brand_sql.py` gives each brand's form of what
+  the suite asks (connect, quote, schemas, catalog reads, named locks and their holder,
+  `KILL`, time zone, isolation, foreign-key checks, JSON arrays, checksums, key drops);
+  `by_brand` carries a form one test alone writes. `golden_io` connects through it and,
+  on PostgreSQL, turns MySQL's backtick quotes into double quotes (`requoted`).
+  `db_credentials.open_import_db` opens the pipeline's database object on the brand;
+  `build_run` writes the brand and database into every run's configuration;
+  `schema_copy.clone_schema` copies a schema (MySQL's code unchanged; PostgreSQL's from
+  the catalog: collation, enums, tables with identity, rows, keys, sequences, views,
+  foreign keys last). `communicate_all` and `run_concurrently` moved to
+  `concurrent_steps.py`, bringing `build_run.py` under 1000 lines.
+- **MySQL unchanged.** Every MySQL statement text and parameter is the one it was: the
+  capture of the I9 tree against `6acf19b1` (with the logger rename alone) differs in
+  one stream, `test_mult`'s new connection reading `pinned_absent_id(db)`. The comparer
+  normalizes the connection id `KILL %s` takes as a parameter, and
+  `test_a_deadlock_is_retryable` and `test_a_lost_queue_importer_in_a_pending_generation_keeps_the_served_rows`
+  joined the timing-dependent set (the deadlock's victim; the polls before the holding
+  import commits, which the latter's siblings already were). A capture of one tree
+  taken twice compares equal.
+- **Per-brand expectations, PostgreSQL's:** bulk load by `COPY FROM STDIN`, its
+  refusals' texts, and rows its signed integers and ASCII text hold; the upsert test on
+  `mult_group` (PostgreSQL upserts only a table whose one unique key is its primary key);
+  the first committed chunk is `obs_general`'s (parent-first load), not `obs_files`';
+  a string column is collated as the layout's class says, and a `GROUP` field's column
+  is a mult id, not text; the index-space budget is None; a dropped key takes its
+  `upper()` twin; a table dropped by hand takes its enum types; the carry-over's
+  "other character set" is the other collation; whitelist entry `Created new
+  (database|schema)`.
+- **Not run on PostgreSQL:** `test_every_table_the_import_creates_samples_its_statistics_widely`
+  (MySQL's `STATS_SAMPLE_PAGES`; PostgreSQL has no per-table sample) and
+  `test_an_earlier_versions_schema_holds_no_generation_and_is_erased_whole` (a schema an
+  earlier MySQL import wrote, with `obs_general` a base table; no PostgreSQL schema was
+  ever so). Both fail there; skips proposed, not added.
+- **PostgreSQL's account** needs to set `session_replication_role` (superuser, or `SET`
+  granted on it): the tests that plant a row its foreign keys would refuse set it to
+  `replica`.

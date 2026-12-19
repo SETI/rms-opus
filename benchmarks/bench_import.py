@@ -115,7 +115,7 @@ from benchmarks.results import (
 )
 from benchmarks.schema_copy import clone_schema
 from benchmarks.sides import Side, Spelling, measured_side, require_no_pythonpath
-from import_tests.tools import build_run, run_logs
+from import_tests.tools import build_run, concurrent_steps, run_logs
 from import_tests.tools.golden_io import DatabaseCredentials
 from opus_config.config import DEFAULT_CPU_FRACTION, detected_cores
 
@@ -728,7 +728,7 @@ class ImportBench:
             )
             for directory, config in zip(importer_dirs, importer_configs, strict=True)
         ]
-        outputs = build_run.communicate_all(processes)
+        outputs = concurrent_steps.communicate_all(processes)
         failed = [process.returncode for process in processes if process.returncode != 0]
         monitor.step_finished(
             build_run.StepResult(

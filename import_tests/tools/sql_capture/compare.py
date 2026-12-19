@@ -186,8 +186,10 @@ NORMALIZERS = (
         only_in=r'INSERT INTO `import_process`',
     ),
     _replacing('importer process id in a log file name', r'(?<=_)\d+(?=\.log\b)', '<OS PID>'),
-    # A server's id for a connection, which a test passes to KILL.
+    # A server's id for a connection, which a test passes to KILL, in the statement or as
+    # its parameter.
     _replacing('connection id in KILL', r'\bKILL \d+', 'KILL <CONNECTION>'),
+    _replacing('connection id given to KILL', r'(?<=\bKILL %s\t\[)\d+(?=\])', '<CONNECTION>'),
     # Django's session key and data, which the test client makes at random.
     _replacing(
         'session key',
@@ -266,7 +268,10 @@ class Stream:
 #: one tree show: several importer processes race for the bundles of one schema, so which
 #: process imports which bundle, which ids it hands out, and how many times a waiting
 #: process or the test itself polls the database before what it waits for has happened,
-#: differ from run to run. They are compared by which distinct statement texts were sent,
+#: differ from run to run; or two threads of one test each take a row lock the other then
+#: asks for, and which thread's second statement reaches the server first, and so which
+#: one the server picks as the deadlock's victim, is the scheduler's. They are compared by
+#: which distinct statement texts were sent,
 #: not by connection, order, parameters or number of times, and a capture that stopped
 #: short of the other's last statements is not a difference. Each is named as the test's id
 #: without its phase and parameters. Every other test is compared statement by statement.
@@ -281,7 +286,9 @@ TIMING_DEPENDENT_TESTS = frozenset(
         'import_tests/test_coordinator.py::test_no_reader_sees_an_importer_before_it_holds_its_lock',
         'import_tests/test_generations.py::test_the_closing_invocations_write_the_pending_generation_alone',
         'import_tests/test_generations.py::test_a_writer_of_the_served_rows_holds_a_begin_off',
+        'import_tests/test_generations.py::test_a_lost_queue_importer_in_a_pending_generation_keeps_the_served_rows',
         'import_tests/test_concurrent_import.py::test_an_importer_that_finds_nothing_waits_for_a_registration_in_progress',
+        'import_tests/test_session_layer.py::test_a_deadlock_is_retryable',
     }
 )
 

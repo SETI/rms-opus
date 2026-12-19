@@ -18,16 +18,22 @@ names is not: a run imports into schemas of its own, named by
 `import_tests.tools.fixture_layout`, and drops every one of them when the session ends,
 so an installation's own data is never what a run writes to or drops.
 
-The brand is what `import_tests.test_session_layer` runs on. Every other module of the
-suite connects to MySQL whatever the brand says.
+The brand is what every module of the suite runs on: the import runs it starts, the
+database objects it opens (`open_import_db`), and its own statements
+(`import_tests.tools.brand_sql`).
 """
 
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING, Any
 
 from import_tests.tools.golden_io import DatabaseCredentials
 from opus_config import OPUS_CONFIG_ENV_VAR, load_config
+from opus_import import importdb
+
+if TYPE_CHECKING:
+    from opus_import.importdb.super import ImportDBSuper
 
 #: Where the suite reads a server of its own from.
 HOST_ENV_VAR = 'OPUS_TEST_DB_HOST'
@@ -87,3 +93,25 @@ def resolve_credentials() -> DatabaseCredentials:
             database=database.database,
         )
     return DatabaseCredentials(host=DEFAULT_HOST, user=DEFAULT_USER, password='')
+
+
+def open_import_db(credentials: DatabaseCredentials, schema: str, **options: Any) -> ImportDBSuper:
+    """Open the pipeline's own database object on a schema, on the credentials' brand.
+
+    Parameters:
+        credentials: How to reach the server.
+        schema: The schema, which the object creates if it is absent.
+        **options: The further keyword arguments of `opus_import.importdb.get_db`.
+
+    Returns:
+        The database object. The caller closes it.
+    """
+    return importdb.get_db(
+        credentials.brand,
+        credentials.host,
+        credentials.database,
+        schema,
+        credentials.user,
+        credentials.password,
+        **options,
+    )

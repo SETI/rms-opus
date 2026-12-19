@@ -12,22 +12,24 @@ import wrote is read from the base table, ``obs_general_rows``.
 
 from __future__ import annotations
 
+import json
 import subprocess  # nosec B404
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from import_tests.tools import build_run, fixture_layout, golden_io
+from import_tests.tools import brand_sql, build_run, fixture_layout, golden_io
+from import_tests.tools.db_credentials import open_import_db
 from opus_import import generations
 from opus_import.import_fault import IMPORT_FAULT_ENV_VAR
 from opus_import.import_processes import HOLD_AFTER_CHUNK_FAULT_SITE
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 from opus_import.steps import do_generation, do_generation_purge
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from import_tests.tools.golden_io import DatabaseCredentials
 
 #: The cart session the cases plant a row for.
@@ -147,9 +149,19 @@ def _plant_value(credentials: DatabaseCredentials, schema: str, bundle: str) -> 
     golden_io.execute(
         credentials,
         schema,
-        'UPDATE obs_general_rows SET target_name = JSON_ARRAY_APPEND(target_name, %s, %s) '
-        'WHERE id = %s',
-        ['$', planted, obs_id],
+        *brand_sql.by_brand(
+            credentials,
+            mysql=(
+                'UPDATE obs_general_rows SET target_name = JSON_ARRAY_APPEND(target_name, %s, %s) '
+                'WHERE id = %s',
+                ['$', planted, obs_id],
+            ),
+            postgresql=(
+                'UPDATE obs_general_rows SET target_name = target_name || jsonb_build_array(%s) '
+                'WHERE id = %s',
+                [planted, obs_id],
+            ),
+        ),
     )
     golden_io.execute(
         credentials,
@@ -372,9 +384,21 @@ def _orphan_last_added_observation(credentials: DatabaseCredentials, schema: str
     connection = golden_io.connect(credentials, schema)
     try:
         cursor = connection.cursor()
-        cursor.execute('SET FOREIGN_KEY_CHECKS = 0')
         cursor.execute(
-            'DELETE FROM obs_general_rows WHERE added_generation = 2 ORDER BY id DESC LIMIT 1'
+            brand_sql.by_brand(
+                credentials,
+                mysql='SET FOREIGN_KEY_CHECKS = 0',
+                postgresql=brand_sql.foreign_key_checks(credentials, enabled=False),
+            )
+        )
+        cursor.execute(
+            brand_sql.by_brand(
+                credentials,
+                mysql='DELETE FROM obs_general_rows WHERE added_generation = 2 '
+                'ORDER BY id DESC LIMIT 1',
+                postgresql='DELETE FROM obs_general_rows WHERE id = (SELECT MAX(id) '
+                'FROM obs_general_rows WHERE added_generation = 2)',
+            )
         )
         assert cursor.rowcount == 1
         connection.commit()
@@ -634,11 +658,30 @@ def test_an_interrupted_purge_refuses_a_revert_and_finishes_when_run_again(
 
 
 def _swap_back_by_hand(credentials: DatabaseCredentials, schema: str) -> None:
-    """Swap the __prev auxiliary tables back in, as a revert's first step does."""
-    renames = ', '.join(
-        f'{table} TO {table}__new, {table}__prev TO {table}' for table in do_generation.AUX_TABLES
-    )
-    golden_io.execute(credentials, schema, f'RENAME TABLE {renames}')
+    """Swap the __prev auxiliary tables back in, as a revert's first step does.
+
+    On PostgreSQL a table's indexes, constraints and sequences are named after it, so the
+    rename goes through the import's own, which renames them with the table, each table's
+    packaged schema naming them.
+    """
+    if not brand_sql.is_postgresql(credentials):
+        renames = ', '.join(
+            f'{table} TO {table}__new, {table}__prev TO {table}'
+            for table in do_generation.AUX_TABLES
+        )
+        golden_io.execute(credentials, schema, f'RENAME TABLE {renames}')
+        return
+    pairs: list[tuple[str, str]] = []
+    schemas: dict[str, list[dict[str, Any]]] = {}
+    for table in do_generation.AUX_TABLES:
+        pairs += [(table, f'{table}__new'), (f'{table}__prev', table)]
+        packaged = json.loads((Path(str(TABLE_SCHEMA_DIR)) / f'{table}.json').read_text('utf-8'))
+        schemas |= {table: packaged, f'{table}__prev': packaged}
+    db = open_import_db(credentials, schema, bulk_load=False)
+    try:
+        db.rename_tables_atomically(pairs, schemas=schemas, lock_wait_timeout_s=60, attempts=1)
+    finally:
+        db.close()
 
 
 def test_an_unfinished_switch_or_revert_refuses_what_would_lose_the_way_back(
@@ -776,10 +819,15 @@ def _observation(
         credentials,
         schema,
         'SELECT id, opus_id FROM obs_general_rows WHERE time2 IS NOT NULL AND '  # nosec B608
-        f'JSON_LENGTH(target_name) > 0 AND {condition} ORDER BY id LIMIT 1',
+        f'{_json_length(credentials)}(target_name) > 0 AND {condition} ORDER BY id LIMIT 1',
         values,
     )[0]
     return int(obs_id), str(opus_id)
+
+
+def _json_length(credentials: DatabaseCredentials) -> str:
+    """Return the function that counts a JSON array's elements on the credentials' brand."""
+    return brand_sql.by_brand(credentials, mysql='JSON_LENGTH', postgresql='jsonb_array_length')
 
 
 def _plant_row_defects(credentials: DatabaseCredentials, schema: str, obs_id: int) -> None:
@@ -808,10 +856,19 @@ def _plant_orphan(
     connection = golden_io.connect(credentials, schema)
     try:
         cursor = connection.cursor()
-        cursor.execute('SET foreign_key_checks = 0')
         cursor.execute(
-            f'INSERT INTO obs_wavelength ({listed}) SELECT {selected} '  # nosec B608
-            'FROM obs_wavelength WHERE obs_general_id = %s',
+            brand_sql.by_brand(
+                credentials,
+                mysql='SET foreign_key_checks = 0',
+                postgresql=brand_sql.foreign_key_checks(credentials, enabled=False),
+            )
+        )
+        cursor.execute(
+            brand_sql.requoted(
+                credentials,
+                f'INSERT INTO obs_wavelength ({listed}) SELECT {selected} '  # nosec B608
+                'FROM obs_wavelength WHERE obs_general_id = %s',
+            ),
             [orphan_id, source_id],
         )
         connection.commit()

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from import_tests.tools import build_run, fixture_layout, golden_io, negative_cases
+from import_tests.tools import brand_sql, build_run, fixture_layout, golden_io, negative_cases
 from opus_import import import_fault
 from opus_import.schema_version import (
     SCHEMA_STATE_APPENDING,
@@ -192,14 +192,18 @@ def _plant_orphans(
     connection = golden_io.connect(credentials, schema)
     try:
         cursor = connection.cursor()
-        cursor.execute('SET SESSION foreign_key_checks = 0')
+
+        def run(statement: str, parameters: list[int] | None = None) -> None:
+            cursor.execute(brand_sql.requoted(credentials, statement), parameters)
+
+        run(brand_sql.foreign_key_checks(credentials, enabled=False))
         for table in tables:
-            cursor.execute(f'CREATE TEMPORARY TABLE `plant` AS SELECT * FROM `{table}` LIMIT 1')  # nosec B608 - a fixed table name
-            cursor.execute('UPDATE `plant` SET `obs_general_id` = %s', [orphan_id])
+            run(f'CREATE TEMPORARY TABLE `plant` AS SELECT * FROM `{table}` LIMIT 1')  # nosec B608 - a fixed table name
+            run('UPDATE `plant` SET `obs_general_id` = %s', [orphan_id])
             if table == 'obs_files':
-                cursor.execute('UPDATE `plant` SET `file_number` = 1')
-            cursor.execute(f'INSERT INTO `{table}` SELECT * FROM `plant`')  # nosec B608
-            cursor.execute('DROP TEMPORARY TABLE `plant`')
+                run('UPDATE `plant` SET `file_number` = 1')
+            run(f'INSERT INTO `{table}` SELECT * FROM `plant`')  # nosec B608
+            run(brand_sql.drop_temporary_table(credentials, 'plant'))
         connection.commit()
     finally:
         connection.close()

@@ -17,21 +17,18 @@ from typing import TYPE_CHECKING, Any
 import pdslogger
 import pytest
 
-from import_tests.tools import build_run, golden_io
-from opus_import import generations, importdb, mult_fields
+from import_tests.tools import brand_sql, build_run, golden_io
+from import_tests.tools.db_credentials import open_import_db
+from opus_import import generations, mult_fields
 from opus_import.cli import _create_argument_parser
 from opus_import.config_data import GROUP_FORM_TYPES
 from opus_import.context import ImportContext
-from opus_import.steps import do_finalize_mult, do_update_mult_info
+from opus_import.steps import do_finalize_mult, do_import_mult, do_update_mult_info
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from import_tests.tools.golden_io import DatabaseCredentials
-
-#: The id a pinned field's absent value takes on the suite's MySQL server, the largest
-#: ``mult.id`` holds (`opus_import.steps.do_import_mult.pinned_absent_id`).
-_PINNED_ABSENT_ID = 65_535
 
 #: The unpinned field the planted value is added to.
 _PLANTED_FIELD = 'obs_general.target_name'
@@ -86,10 +83,8 @@ def _unreferenced(credentials: DatabaseCredentials, schema: str) -> dict[str, li
         if table not in tables:
             holds = 'FALSE'
         elif column.entry['field_type'] == 'mult_list':
-            holds = (
-                f'EXISTS (SELECT 1 FROM `{stored}` AS `t`, JSON_TABLE(`t`.`{field}`, '
-                "'$[*]' COLUMNS (`v` INT PATH '$')) AS `j` WHERE `j`.`v` = `m`.`id`)"
-            )
+            listed = brand_sql.json_integers(credentials, f'`t`.`{field}`')
+            holds = f'EXISTS (SELECT 1 FROM `{stored}` AS `t`, {listed} WHERE `j`.`v` = `m`.`id`)'
         else:
             holds = f'EXISTS (SELECT 1 FROM `{stored}` AS `t` WHERE `t`.`{field}` = `m`.`id`)'
         rows = golden_io.query(
@@ -101,6 +96,19 @@ def _unreferenced(credentials: DatabaseCredentials, schema: str) -> dict[str, li
         if rows:
             found[name] = sorted(int(row[0]) for row in rows)
     return found
+
+
+def _pinned_absent_id(credentials: DatabaseCredentials, schema: str) -> int:
+    """Return the id a pinned field's absent value takes in a schema on the brand's server.
+
+    Returns:
+        The largest id ``mult.id`` holds (`opus_import.steps.do_import_mult.pinned_absent_id`).
+    """
+    db = open_import_db(credentials, schema, logger=_logger())
+    try:
+        return do_import_mult.pinned_absent_id(db)
+    finally:
+        db.close()
 
 
 def _plant(credentials: DatabaseCredentials, schema: str, bundle: str) -> int:
@@ -124,8 +132,12 @@ def _plant(credentials: DatabaseCredentials, schema: str, bundle: str) -> int:
     golden_io.execute(
         credentials,
         schema,
-        'UPDATE `obs_general` SET `target_name` = JSON_ARRAY(%s) WHERE `bundle_id` = %s '
-        'ORDER BY `id` LIMIT 1',
+        brand_sql.update_lowest_id(
+            credentials,
+            'obs_general',
+            f'`target_name` = {brand_sql.json_list(credentials, "%s")}',
+            '`bundle_id` = %s',
+        ),
         [planted, bundle],
     )
     return planted
@@ -241,13 +253,9 @@ def _run_in_process(
         What the step returned.
     """
     ctx = ImportContext(args=_create_argument_parser().parse_args([]), logger=_logger())
-    ctx.db = importdb.get_db(
-        'MySQL',
-        credentials.host,
-        '',
+    ctx.db = open_import_db(
+        credentials,
         schema,
-        credentials.user,
-        credentials.password,
         mult_form_types=GROUP_FORM_TYPES,
         logger=_logger(),
     )
@@ -300,7 +308,7 @@ def test_finalize_drops_what_an_override_empties_and_an_unused_pinned_absent_row
         copy.schema,
         'INSERT INTO `mult` (`field_id`, `id`, `value`, `label`, `display`) '
         "VALUES (%s, %s, '', 'N/A', 'Y')",
-        [pinned_id, _PINNED_ABSENT_ID],
+        [pinned_id, _pinned_absent_id(db_credentials, copy.schema)],
     )
     pinned_before = _values(db_credentials, copy.schema, _PINNED_FIELD)
     overrides = [{'value': value, 'grouping': 'Moved by the mult test'} for value in moved]

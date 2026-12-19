@@ -14,8 +14,8 @@ itself:
 
 ``import_tests/``
     The import pipeline, end to end, against a few megabytes of real archive metadata
-    checked into the repository. It needs a MySQL server, but no PDS holdings and no
-    database anyone prepared. :ref:`dev_guide_import_fixture` describes the fixture it
+    checked into the repository. It needs a MySQL or PostgreSQL server, but no PDS
+    holdings and no database anyone prepared. :ref:`dev_guide_import_fixture` describes the fixture it
     runs against.
 
 ``integration_tests/``
@@ -78,8 +78,8 @@ says which run measures what, and why ``pytest --cov`` on its own needs
 Running the import suite
 ------------------------
 
-``pytest import_tests`` needs a MySQL server and nothing else -- no holdings, no import,
-no prepared database.
+``pytest import_tests`` needs a MySQL or PostgreSQL server and nothing else -- no
+holdings, no import, no prepared database.
 
 It looks for that server in two places. ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``,
 ``OPUS_TEST_DB_PASSWORD``, ``OPUS_TEST_DB_BRAND`` and ``OPUS_TEST_DB_DATABASE`` name one
@@ -104,18 +104,23 @@ when you have not exported one -- the suite tries to connect as that dummy confi
 read at all stops the session outright. Export a real configuration, or the three
 variables, to run against something else.
 
-**The brand** is what ``import_tests/test_session_layer.py`` runs on: the database
-layer's session, catalog reads, failures, named locks and idle timeout against a real
-server, each test in a schema of its own that it creates and drops. A test of something
-one brand alone has skips on the other. Every other module of the suite connects to
-MySQL whatever the brand says, so a run on PostgreSQL names that file alone, with the
-variables naming the server and the database to create the schema in, which must exist::
+**The brand** is what the whole suite runs on: the import runs it starts, the schemas it
+creates, copies and drops, and every statement a test sends to read or plant rows. The
+goldens are the same on both. Where the two servers ask a question differently -- a
+catalog read, a named lock, a JSON array, a statement that drops a key -- the test asks
+it through ``import_tests/tools/brand_sql.py``, which gives each brand's form, and
+``import_tests/tools/schema_copy.py`` copies a schema either way. A test of something
+one brand alone has skips on the other. On PostgreSQL the variables also name the
+database to create the schemas in, which must exist::
 
     OPUS_TEST_DB_BRAND=PostgreSQL OPUS_TEST_DB_HOST=<host or socket directory> \
     OPUS_TEST_DB_USER=<user> OPUS_TEST_DB_DATABASE=<database> \
-    pytest import_tests/test_session_layer.py
+    pytest import_tests
 
-On PostgreSQL the account needs to create schemas in that database.
+On PostgreSQL the account needs to create schemas in that database, and to set
+``session_replication_role``, which the tests that plant a row its foreign keys would
+refuse set to ``replica``: a superuser may, as may an account granted ``SET`` on that
+parameter.
 
 It runs serially: the run is one long import followed by fast assertions, so ``-n`` buys
 nothing, and a session-scoped fixture under xdist would run the import once per worker

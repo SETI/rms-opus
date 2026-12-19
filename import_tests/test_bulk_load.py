@@ -23,17 +23,19 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from import_tests.tools import fixture_layout, golden_io, negative_cases, run_logs
-from opus_import import importdb
+from import_tests.tools import brand_sql, fixture_layout, golden_io, negative_cases, run_logs
+from import_tests.tools.db_credentials import open_import_db
 from opus_import.importdb.bulk_load import BULK_LOAD_PATH_INSERT, BULK_LOAD_PATH_PREFIX
 from opus_import.importdb.errors import ImportDBError
-from opus_import.importdb.mysql import BULK_LOAD_PATH_FILE, ImportDBMySQL
+from opus_import.importdb.mysql import BULK_LOAD_PATH_FILE
+from opus_import.importdb.postgresql.copy_load import BULK_LOAD_PATH_COPY
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from import_tests.tools.build_run import ImportRun
     from import_tests.tools.golden_io import DatabaseCredentials
+    from opus_import.importdb.super import ImportDBSuper
 
 #: One column per field type the packaged schemas use (the set
 #: ``tests/opus_import/test_importdb_mysql.py`` checks against the schemas), under the
@@ -123,10 +125,52 @@ _ROWS: list[dict[str, Any]] = [
 ]
 
 
+#: What PostgreSQL's layout cannot hold of `_ROWS`, and what takes its place there, by
+#: row id and column: the largest ``uint2`` and ``uint4`` its signed ``smallint`` and
+#: ``integer`` hold, and text without the NUL a PostgreSQL text value cannot hold or the
+#: character outside ASCII its text columns refuse. Every escape the copy writes stays.
+_POSTGRESQL_VALUES: dict[tuple[int, str], Any] = {
+    (1, 'f_uint2'): 32767,
+    (1, 'f_uint4'): 2147483647,
+    (2, 'f_text'): 'line\nbreak, return\r, and degrees',
+}
+
+#: What each brand's refusals say, by the test that provokes one, as a pattern.
+_REFUSALS = {
+    'duplicate': (r"1 skipped.*Duplicate entry '1'", r'duplicate key value violates unique'),
+    'truncated': ("Data truncated for column 'short'", r'value too long for type character'),
+    'non-ascii': (
+        r"Incorrect string value.*'f_ascii' at row 2",
+        r'Row 2 of 2 written to "non_ascii_\w+": its c_upper column "f_ascii" holds a '
+        r'character outside ASCII',
+    ),
+}
+
+
+def _refusal(credentials: DatabaseCredentials, case: str) -> str:
+    """Return the pattern of what the brand's refusal of one case says."""
+    return _REFUSALS[case][1 if brand_sql.is_postgresql(credentials) else 0]
+
+
+def _bulk_load_path(credentials: DatabaseCredentials) -> str:
+    """Return the path a bulk load takes on the brand when the server allows it."""
+    return BULK_LOAD_PATH_COPY if brand_sql.is_postgresql(credentials) else BULK_LOAD_PATH_FILE
+
+
+def _rows(credentials: DatabaseCredentials) -> list[dict[str, Any]]:
+    """Return `_ROWS` as the brand's layout holds them (`_POSTGRESQL_VALUES`)."""
+    if not brand_sql.is_postgresql(credentials):
+        return _ROWS
+    return [
+        {name: _POSTGRESQL_VALUES.get((row['id'], name), value) for name, value in row.items()}
+        for row in _ROWS
+    ]
+
+
 @pytest.fixture(scope='module')
 def bulk_db(
     db_credentials: DatabaseCredentials, created_schemas: list[str]
-) -> Iterator[ImportDBMySQL]:
+) -> Iterator[ImportDBSuper]:
     """Open a backend on a schema of its own, loading two rows to a transaction.
 
     Yields:
@@ -134,65 +178,66 @@ def bulk_db(
     """
     schema = fixture_layout.schema_name(os.getpid(), 'bulk_load')
     created_schemas.append(schema)
-    db = importdb.get_db(
-        'MySQL',
-        db_credentials.host,
-        '',
-        schema,
-        db_credentials.user,
-        db_credentials.password,
-        transaction_rows=2,
-    )
-    assert isinstance(db, ImportDBMySQL)
+    db = open_import_db(db_credentials, schema, transaction_rows=2)
     yield db
-    db.conn.close()
+    db.close()
 
 
-def _read_back(db: ImportDBMySQL, table: str) -> list[tuple[Any, ...]]:
-    return list(db.general_select(f'* FROM {db.quote_identifier(table)} ORDER BY `id`'))
+def _read_back(db: ImportDBSuper, table: str) -> list[tuple[Any, ...]]:
+    q = db.quote_identifier
+    return list(db.general_select(f'* FROM {q(table)} ORDER BY {q("id")}'))
 
 
-def test_the_backend_chose_the_bulk_load_path(bulk_db: ImportDBMySQL) -> None:
-    """Every test below exercises the file path only if the server accepted it."""
-    assert bulk_db.bulk_load_path == BULK_LOAD_PATH_FILE
+def test_the_backend_chose_the_bulk_load_path(
+    bulk_db: ImportDBSuper, db_credentials: DatabaseCredentials
+) -> None:
+    """Every test below exercises the fast path only if the server accepted it."""
+    assert bulk_db.bulk_load_path == _bulk_load_path(db_credentials)
 
 
-def test_bulk_load_stores_what_insert_statements_store(bulk_db: ImportDBMySQL) -> None:
+def test_bulk_load_stores_what_insert_statements_store(
+    bulk_db: ImportDBSuper, db_credentials: DatabaseCredentials
+) -> None:
     """One row set, written both ways, reads back the same from both tables."""
     bulk_db.create_table('round_trip_bulk', _COLUMNS)
     bulk_db.create_table('round_trip_insert', _COLUMNS)
+    rows = _rows(db_credentials)
 
-    bulk_db.bulk_load_rows('round_trip_bulk', _ROWS)
-    bulk_db.insert_rows('round_trip_insert', _ROWS)
+    bulk_db.bulk_load_rows('round_trip_bulk', rows)
+    bulk_db.insert_rows('round_trip_insert', rows)
 
     loaded = _read_back(bulk_db, 'round_trip_bulk')
     inserted = _read_back(bulk_db, 'round_trip_insert')
-    assert len(loaded) == len(_ROWS)
+    assert len(loaded) == len(rows)
     assert loaded == inserted
     # And each string came back as written, escapes undone.
     text_columns = [column['field_name'] for column in _COLUMNS][1:4]
-    for row, stored in zip(_ROWS, loaded, strict=True):
+    for row, stored in zip(rows, loaded, strict=True):
         assert [stored[1 + n] for n in range(3)] == [row[name] for name in text_columns]
 
 
-def test_a_duplicate_key_raises_and_loads_nothing(bulk_db: ImportDBMySQL) -> None:
+def test_a_duplicate_key_raises_and_loads_nothing(
+    bulk_db: ImportDBSuper, db_credentials: DatabaseCredentials
+) -> None:
     """The load would skip the second row with a warning; the check raises instead."""
     bulk_db.create_table('duplicate_key', _COLUMNS[:2])
     rows = [{'id': 1, 'f_ascii': 'first'}, {'id': 1, 'f_ascii': 'second'}]
 
-    with pytest.raises(ImportDBError, match=r"1 skipped.*Duplicate entry '1'"):
+    with pytest.raises(ImportDBError, match=_refusal(db_credentials, 'duplicate')):
         bulk_db.bulk_load_rows('duplicate_key', rows)
 
     assert _read_back(bulk_db, 'duplicate_key') == []
 
 
-def test_a_truncated_value_raises_and_loads_nothing(bulk_db: ImportDBMySQL) -> None:
+def test_a_truncated_value_raises_and_loads_nothing(
+    bulk_db: ImportDBSuper, db_credentials: DatabaseCredentials
+) -> None:
     """The load would cut the value short with a warning; the check raises instead."""
     columns = [_COLUMNS[0], {'field_name': 'short', 'field_type': 'varchar3'}]
     bulk_db.create_table('truncated_value', columns)
     rows = [{'id': 1, 'short': 'abc'}, {'id': 2, 'short': 'abcdef'}]
 
-    with pytest.raises(ImportDBError, match="Data truncated for column 'short'"):
+    with pytest.raises(ImportDBError, match=_refusal(db_credentials, 'truncated')):
         bulk_db.bulk_load_rows('truncated_value', rows)
 
     assert _read_back(bulk_db, 'truncated_value') == []
@@ -200,18 +245,22 @@ def test_a_truncated_value_raises_and_loads_nothing(bulk_db: ImportDBMySQL) -> N
 
 @pytest.mark.parametrize('path', [BULK_LOAD_PATH_FILE, BULK_LOAD_PATH_INSERT])
 def test_a_value_outside_an_ascii_column_raises_and_loads_nothing(
-    bulk_db: ImportDBMySQL, path: str
+    bulk_db: ImportDBSuper, db_credentials: DatabaseCredentials, path: str
 ) -> None:
-    """Either path names the column and the row of a character ASCII does not hold."""
+    """Either path names the column and the row of a character ASCII does not hold.
+
+    The fast path is the brand's (`_bulk_load_path`); it is named by MySQL's.
+    """
     table = f'non_ascii_{path.split()[0].lower()}'
     bulk_db.create_table(table, _COLUMNS[:2])
     rows = [{'id': 1, 'f_ascii': 'co-iss-n1460960653'}, {'id': 2, 'f_ascii': 'co-iss-ñ1460960653'}]
-    bulk_db.bulk_load_path = path
+    fast = _bulk_load_path(db_credentials)
+    bulk_db.bulk_load_path = fast if path == BULK_LOAD_PATH_FILE else path
     try:
-        with pytest.raises(ImportDBError, match=r"Incorrect string value.*'f_ascii' at row 2"):
+        with pytest.raises(ImportDBError, match=_refusal(db_credentials, 'non-ascii')):
             bulk_db.bulk_load_rows(table, rows)
     finally:
-        bulk_db.bulk_load_path = BULK_LOAD_PATH_FILE
+        bulk_db.bulk_load_path = fast
 
     assert _read_back(bulk_db, table) == []
 
@@ -226,11 +275,13 @@ def _bulk_load_paths(run: ImportRun) -> list[str]:
     ]
 
 
-def test_the_main_run_bulk_loaded_every_bundle(main_run: ImportRun) -> None:
+def test_the_main_run_bulk_loaded_every_bundle(
+    main_run: ImportRun, db_credentials: DatabaseCredentials
+) -> None:
     """The goldens speak for the bulk load only if every invocation took its path."""
     paths = _bulk_load_paths(main_run)
     assert len(paths) > 0
-    assert set(paths) == {BULK_LOAD_PATH_FILE}
+    assert set(paths) == {_bulk_load_path(db_credentials)}
 
 
 def test_the_insert_path_run_says_which_path_it_took(insert_path_run: ImportRun) -> None:

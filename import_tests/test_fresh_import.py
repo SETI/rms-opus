@@ -15,6 +15,7 @@ finalization leaves them, and ``--finalize`` again. Each test reads what one sta
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 from dataclasses import dataclass, field
@@ -23,10 +24,12 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from import_tests.tools import build_run, fixture_layout, golden_io, run_logs
+from import_tests.tools import brand_sql, build_run, fixture_layout, golden_io, run_logs
 from opus_import import generations
 from opus_import.importdb import mysql
-from opus_import.importdb.definition import TABLE_SCHEMA_DIR
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR, packaged_table_definition
+from opus_import.importdb.pg_layout.column_types import C_COLLATION
+from opus_import.importdb.pg_layout.schema_files import described_table_layout
 from opus_import.steps import do_import
 from opus_import.table_keys import (
     TableKey,
@@ -75,7 +78,8 @@ def _schema_for(table: str) -> list[dict[str, Any]]:
 
 
 def _server_keys(credentials: DatabaseCredentials, schema: str) -> dict[str, set[TableKey]]:
-    """Return every observation and mult table's keys, as ``information_schema`` lists them.
+    """Return every observation and mult table's keys, as the server's catalog lists them
+    (`import_tests.tools.brand_sql.index_columns_query`).
 
     Parameters:
         credentials: How to reach the server.
@@ -88,11 +92,7 @@ def _server_keys(credentials: DatabaseCredentials, schema: str) -> dict[str, set
     logical = generations.logical_table_name
     indexes: dict[tuple[str, str], tuple[str, list[str]]] = {}
     for table, index, non_unique, column in golden_io.query(
-        credentials,
-        None,
-        'SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME FROM information_schema.STATISTICS '
-        'WHERE TABLE_SCHEMA = %s ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX',
-        [schema],
+        credentials, None, brand_sql.index_columns_query(credentials), [schema]
     ):
         kind = 'primary' if index == 'PRIMARY' else 'key' if int(non_unique) else 'unique'
         indexes.setdefault((logical(table), index), (kind, []))[1].append(column)
@@ -101,13 +101,7 @@ def _server_keys(credentials: DatabaseCredentials, schema: str) -> dict[str, set
         keys.setdefault(table, set()).add(TableKey(kind, tuple(columns)))  # type: ignore[arg-type]
     foreign: dict[tuple[str, str], tuple[str, list[str], list[str]]] = {}
     for table, constraint, column, ref_table, ref_column in golden_io.query(
-        credentials,
-        None,
-        'SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, '
-        'REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE '
-        'WHERE TABLE_SCHEMA = %s AND REFERENCED_TABLE_NAME IS NOT NULL '
-        'ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION',
-        [schema],
+        credentials, None, brand_sql.foreign_key_columns_query(credentials), [schema]
     ):
         entry = foreign.setdefault((logical(table), constraint), (logical(ref_table), [], []))
         entry[1].append(column)
@@ -159,31 +153,75 @@ def test_every_string_column_has_the_character_set_its_schema_names(
     the type that file declares, and is ASCII exactly where it names ``field_charset``.
 
     ``mult``, ``obs_surface_geometry_target`` and every observation table are among them.
+    PostgreSQL has no character set a column, so there a column is collated as the
+    layout's class of it says (`_string_column_class`), and ``C``, whose text the import
+    holds to ASCII, wherever the file names ``field_charset``; a column the layout makes
+    a mult id, as it does a ``GROUP`` field's, is not a string column there.
     """
     found: dict[tuple[str, str], tuple[str, str]] = {
         (str(table), str(column)): (str(data_type), str(charset))
         for table, column, data_type, charset in golden_io.query(
             db_credentials,
             None,
-            'SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, CHARACTER_SET_NAME '
-            'FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = %s '
-            'AND CHARACTER_SET_NAME IS NOT NULL',
+            brand_sql.string_columns_query(db_credentials),
             [main_run.schema],
         )
     }
+    postgresql = brand_sql.is_postgresql(db_credentials)
     expected: dict[tuple[str, str], tuple[str, str]] = {}
+    ascii_columns: set[tuple[str, str]] = set()
     for table in golden_io.list_tables(db_credentials, main_run.schema):
         if table in _CREATED_BY_DJANGO or not (_SCHEMA_DIR / f'{table}.json').is_file():
             continue
         for entry in _schema_for(table):
             field_type = entry.get('field_type', '')
             if field_type.startswith('varchar') or field_type in ('text', 'enum'):
-                expected[(table, entry['field_name'])] = (
-                    'varchar' if field_type.startswith('varchar') else field_type,
-                    entry.get('field_charset', 'utf8mb4'),
-                )
+                kind = 'varchar' if field_type.startswith('varchar') else field_type
+                charset = entry.get('field_charset', 'utf8mb4')
+                column = (table, entry['field_name'])
+                if not postgresql:
+                    expected[column] = (kind, charset)
+                    continue
+                string_class = _string_column_class(table, entry['field_name'], kind)
+                if string_class is not None:
+                    expected[column] = string_class
+                    if charset == 'ascii':
+                        ascii_columns.add(column)
     assert {('obs_general', 'opus_id'), ('cart', 'session_id')} <= expected.keys()
     assert {key: found.get(key) for key in expected} == expected
+    if postgresql:
+        assert {found[key][1] for key in ascii_columns} == {C_COLLATION.name}
+
+
+#: The data type PostgreSQL's ``information_schema`` gives a schema file's string kind.
+_POSTGRESQL_STRING_TYPES = {
+    'varchar': 'character varying',
+    'text': 'text',
+    'enum': 'USER-DEFINED',
+}
+
+
+def _string_column_class(table: str, column: str, kind: str) -> tuple[str, str] | None:
+    """Return a PostgreSQL string column's data type and the collation its layout gives.
+
+    Parameters:
+        table: The table, which has a packaged schema.
+        column: The column.
+        kind: The schema file's string kind: ``varchar``, ``text`` or ``enum``.
+
+    Returns:
+        The type and the collation, empty for an enum, which has none; None when the
+        layout makes the column something other than text.
+    """
+    definition = packaged_table_definition(table)
+    assert definition is not None
+    (layout,) = [
+        found for found in described_table_layout(definition).columns if found.name == column
+    ]
+    if layout.collation is None and kind != 'enum':
+        return None
+    collation = '' if layout.collation is None else layout.collation.name
+    return _POSTGRESQL_STRING_TYPES[kind], collation
 
 
 def test_every_table_the_import_creates_samples_its_statistics_widely(
@@ -334,17 +372,25 @@ def _plant_copy(
                     params.append(bundle)
                 assign = ', '.join(parts)
             stored = generations.physical_table_name(table)
-            cursor.execute(
+            run = functools.partial(_run_requoted, credentials, cursor)
+            run(
                 f'CREATE TEMPORARY TABLE `plant` AS SELECT * FROM `{stored}` WHERE {where}',
                 [original_id],
             )
-            cursor.execute(f'UPDATE `plant` SET {assign}', params)
-            cursor.execute(f'INSERT INTO `{stored}` SELECT * FROM `plant`')
-            cursor.execute('DROP TEMPORARY TABLE `plant`')
+            run(f'UPDATE `plant` SET {assign}', params)
+            run(f'INSERT INTO `{stored}` SELECT * FROM `plant`')
+            run(brand_sql.drop_temporary_table(credentials, 'plant'))
         connection.commit()
     finally:
         connection.close()
     return planted
+
+
+def _run_requoted(
+    credentials: DatabaseCredentials, cursor: Any, statement: str, parameters: Any = None
+) -> None:
+    """Run a statement written with MySQL's quotes on a cursor of the credentials' brand."""
+    cursor.execute(brand_sql.requoted(credentials, statement), parameters)
 
 
 def _snapshot(credentials: DatabaseCredentials, schema: str) -> dict[str, tuple[int, int]]:
@@ -353,7 +399,9 @@ def _snapshot(credentials: DatabaseCredentials, schema: str) -> dict[str, tuple[
     for table in golden_io.list_tables(credentials, schema):
         stored = generations.physical_table_name(table)
         (count,) = golden_io.query(credentials, schema, f'SELECT COUNT(*) FROM `{stored}`')[0]
-        (_name, checksum) = golden_io.query(credentials, schema, f'CHECKSUM TABLE `{stored}`')[0]
+        (_name, checksum) = golden_io.query(
+            credentials, schema, brand_sql.checksum_query(credentials, stored)
+        )[0]
         snapshot[table] = (int(count), int(checksum or 0))
     return snapshot
 
@@ -365,21 +413,26 @@ def _drop_two_keys(credentials: DatabaseCredentials, schema: str) -> list[str]:
         What was dropped.
     """
     (constraint,) = golden_io.query(
-        credentials,
-        None,
-        'SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS '
-        "WHERE CONSTRAINT_SCHEMA = %s AND TABLE_NAME = 'obs_pds'",
-        [schema],
+        credentials, None, brand_sql.foreign_key_named_query(credentials, 'obs_pds'), [schema]
     )[0]
-    (index,) = golden_io.query(
-        credentials,
-        None,
-        'SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = %s '
-        "AND TABLE_NAME = 'obs_general_rows' AND COLUMN_NAME = 'opus_id'",
-        [schema],
-    )[0]
-    golden_io.execute(credentials, schema, f'ALTER TABLE `obs_pds` DROP FOREIGN KEY `{constraint}`')
-    golden_io.execute(credentials, schema, f'ALTER TABLE `obs_general_rows` DROP KEY `{index}`')
+    indexes = [
+        str(row[0])
+        for row in golden_io.query(
+            credentials,
+            None,
+            brand_sql.index_on_column_query(credentials, 'obs_general_rows', 'opus_id'),
+            [schema],
+        )
+    ]
+    index = indexes[0]
+    golden_io.execute(
+        credentials, schema, brand_sql.drop_foreign_key(credentials, 'obs_pds', constraint)
+    )
+    # On PostgreSQL the key's upper() twin, built in the key's own statement, goes with it.
+    for dropped in brand_sql.by_brand(credentials, mysql=[index], postgresql=indexes):
+        golden_io.execute(
+            credentials, schema, brand_sql.drop_index(credentials, 'obs_general_rows', dropped)
+        )
     return [f'obs_pds: {constraint}', f'obs_general: {index}']
 
 

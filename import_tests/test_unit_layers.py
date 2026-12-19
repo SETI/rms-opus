@@ -12,13 +12,14 @@ import functools
 import json
 import logging
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pdslogger
 import pytest
 
-from import_tests.tools import fixture_layout, golden_io
-from opus_import import bundle_registry, config_targets, import_util, importdb
+from import_tests.tools import brand_sql, fixture_layout, golden_io
+from import_tests.tools.db_credentials import open_import_db
+from opus_import import bundle_registry, config_targets, import_util
 from opus_import.cli import _create_argument_parser
 from opus_import.config_data import GROUP_FORM_TYPES
 from opus_import.context import ImportContext
@@ -38,10 +39,34 @@ if TYPE_CHECKING:
 #: cannot collide with another worktree's.
 _SQL_CASE = 'sql'
 
+#: A small packaged table the rename test creates and renames.
+_RENAMED_TABLE = 'contexts'
+
 #: A small packaged table whose natural key the schema declares unique, which is what an
-#: upsert needs: MySQL updates rather than inserts only when a unique key collides.
-_UPSERT_TABLE = 'contexts'
-_UPSERT_KEY = 'name'
+#: upsert needs: MySQL updates rather than inserts only when a unique key collides. Each
+#: brand's case is the table, its key, the column read back, and the two rows written.
+#: PostgreSQL upserts only a table whose one unique key is its primary key, as the import's
+#: own upserts are, so its case is one of those tables.
+_UPSERT_CASES: dict[str, tuple[str, str, str, list[dict[str, Any]]]] = {
+    'MySQL': (
+        'contexts',
+        'name',
+        'description',
+        [
+            {'name': 'OPUS_GENERAL', 'description': 'first', 'parent': 'OPUS'},
+            {'name': 'OPUS_GENERAL', 'description': 'second', 'parent': 'OPUS'},
+        ],
+    ),
+    'PostgreSQL': (
+        'mult_group',
+        'grouping',
+        'group_pin',
+        [
+            {'field_id': 1, 'grouping': 'OPUS_GENERAL', 'group_pin': 1},
+            {'field_id': 1, 'grouping': 'OPUS_GENERAL', 'group_pin': 2},
+        ],
+    ),
+}
 
 
 @pytest.mark.parametrize(
@@ -136,9 +161,12 @@ def _import_context() -> ImportContext:
     """Return a context carrying the pipeline's own default arguments and a quiet logger.
 
     Cached because a `pdslogger.PdsLogger` name can be created only once per process, and
-    every test that reads a packaged schema needs a context to log through.
+    every test that reads a packaged schema needs a context to log through. The name is a
+    leaf beside the other layer tests' (``opus_import.import_tests.<layer>``): creating a
+    logger registers each of its ancestors' names too, so no test's logger may be named
+    after another's ancestor.
     """
-    logger = pdslogger.PdsLogger('opus_import.import_tests')
+    logger = pdslogger.PdsLogger('opus_import.import_tests.unit_layers')
     logger.set_level(logging.CRITICAL)
     return ImportContext(args=_create_argument_parser().parse_args([]), logger=logger)
 
@@ -159,14 +187,10 @@ def import_db(
     schema = fixture_layout.schema_name(os.getpid(), _SQL_CASE)
     if schema not in created_schemas:
         created_schemas.append(schema)
-    golden_io.execute(db_credentials, None, f'DROP DATABASE IF EXISTS `{schema}`')
-    db = importdb.get_db(
-        'MySQL',
-        db_credentials.host,
-        '',
+    golden_io.execute(db_credentials, None, brand_sql.drop_schema(db_credentials, schema))
+    db = open_import_db(
+        db_credentials,
         schema,
-        db_credentials.user,
-        db_credentials.password,
         mult_form_types=GROUP_FORM_TYPES,
         # A logger is not optional in practice: the backend records a table it created in
         # its own name cache inside its logging branch, so an unlogged connection answers
@@ -174,7 +198,8 @@ def import_db(
         logger=_import_context().logger,
     )
     yield db
-    golden_io.execute(db_credentials, None, f'DROP DATABASE IF EXISTS `{schema}`')
+    db.close()
+    golden_io.execute(db_credentials, None, brand_sql.drop_schema(db_credentials, schema))
 
 
 def test_the_widest_packaged_schema_creates_a_real_table(import_db: ImportDBSuper) -> None:
@@ -190,34 +215,35 @@ def test_the_widest_packaged_schema_creates_a_real_table(import_db: ImportDBSupe
     assert import_db.table_exists('obs_general')
 
 
-def test_upsert_updates_the_row_it_finds(import_db: ImportDBSuper) -> None:
+def test_upsert_updates_the_row_it_finds(
+    import_db: ImportDBSuper, db_credentials: DatabaseCredentials
+) -> None:
     """Writing the same key twice updates the row rather than adding a second one.
 
     This is the update half of the upsert the documented re-import mode runs on, and the
     half a database that starts empty never reaches.
     """
+    table, key, column, (first, second) = _UPSERT_CASES[db_credentials.brand]
     ctx = _import_context()
-    schema = import_util.read_schema_for_table(ctx, _UPSERT_TABLE)
+    schema = import_util.read_schema_for_table(ctx, table)
     assert schema is not None
-    import_db.create_table(_UPSERT_TABLE, schema)
+    import_db.create_table(table, schema)
 
-    first = {_UPSERT_KEY: 'OPUS_GENERAL', 'description': 'first', 'parent': 'OPUS'}
-    second = {_UPSERT_KEY: 'OPUS_GENERAL', 'description': 'second', 'parent': 'OPUS'}
-    import_db.upsert_rows(_UPSERT_TABLE, _UPSERT_KEY, [first])
-    import_db.upsert_rows(_UPSERT_TABLE, _UPSERT_KEY, [second])
+    import_db.upsert_rows(table, key, [first])
+    import_db.upsert_rows(table, key, [second])
 
     quoted = import_db.quote_identifier
     rows = import_db.general_select(
-        f'{quoted("description")} FROM {quoted(_UPSERT_TABLE)} WHERE {quoted(_UPSERT_KEY)} = %s',
+        f'{quoted(column)} FROM {quoted(table)} WHERE {quoted(key)} = %s',
         ['OPUS_GENERAL'],
     )
-    assert [row[0] for row in rows] == ['second']
+    assert [row[0] for row in rows] == [second[column]]
 
 
-def _earlier_version_schema(credentials: DatabaseCredentials, schema: str) -> None:
-    """Create what an earlier version's import left: obs_general a base table with a
-    child referencing it, and a version row without the generation columns."""
-    for statement in (
+#: An earlier version's import, as each brand's DDL writes it: obs_general a base table
+#: with a child referencing it, and a version row without the generation columns.
+_EARLIER_VERSION_SCHEMA = {
+    'MySQL': (
         'CREATE TABLE obs_general (id INT UNSIGNED PRIMARY KEY, bundle_id VARCHAR(20))',
         'CREATE TABLE obs_pds (obs_general_id INT UNSIGNED PRIMARY KEY, '
         'FOREIGN KEY (obs_general_id) REFERENCES obs_general (id))',
@@ -225,7 +251,45 @@ def _earlier_version_schema(credentials: DatabaseCredentials, schema: str) -> No
         'INSERT INTO obs_general VALUES (1, "B_1")',
         'INSERT INTO obs_pds VALUES (1)',
         f'INSERT INTO schema_version VALUES ({SCHEMA_VERSION - 1}, "ready")',
-    ):
+    ),
+    'PostgreSQL': (
+        'CREATE TABLE obs_general (id INT PRIMARY KEY, bundle_id VARCHAR(20))',
+        'CREATE TABLE obs_pds (obs_general_id INT PRIMARY KEY, '
+        'FOREIGN KEY (obs_general_id) REFERENCES obs_general (id))',
+        'CREATE TABLE schema_version (version INT, state VARCHAR(20))',
+        "INSERT INTO obs_general VALUES (1, 'B_1')",
+        'INSERT INTO obs_pds VALUES (1)',
+        f"INSERT INTO schema_version VALUES ({SCHEMA_VERSION - 1}, 'ready')",
+    ),
+}
+
+#: An observation only a pending generation holds, with a child row, as each brand's DDL
+#: writes it.
+_PENDING_ONLY_OBSERVATION = {
+    'MySQL': (
+        'CREATE TABLE obs_general_rows (id INT UNSIGNED PRIMARY KEY, bundle_id VARCHAR(20), '
+        'added_generation INT UNSIGNED)',
+        'CREATE VIEW obs_general AS SELECT id, bundle_id FROM obs_general_rows '
+        'WHERE added_generation <= 1',
+        'CREATE TABLE obs_pds (obs_general_id INT UNSIGNED PRIMARY KEY)',
+        'INSERT INTO obs_general_rows VALUES (7, "B_1", 2)',
+        'INSERT INTO obs_pds VALUES (7)',
+    ),
+    'PostgreSQL': (
+        'CREATE TABLE obs_general_rows (id INT PRIMARY KEY, bundle_id VARCHAR(20), '
+        'added_generation INT)',
+        'CREATE VIEW obs_general AS SELECT id, bundle_id FROM obs_general_rows '
+        'WHERE added_generation <= 1',
+        'CREATE TABLE obs_pds (obs_general_id INT PRIMARY KEY)',
+        "INSERT INTO obs_general_rows VALUES (7, 'B_1', 2)",
+        'INSERT INTO obs_pds VALUES (7)',
+    ),
+}
+
+
+def _earlier_version_schema(credentials: DatabaseCredentials, schema: str) -> None:
+    """Create what an earlier version's import left (`_EARLIER_VERSION_SCHEMA`)."""
+    for statement in _EARLIER_VERSION_SCHEMA[credentials.brand]:
         golden_io.execute(credentials, schema, statement)
 
 
@@ -242,11 +306,12 @@ def test_an_earlier_versions_schema_holds_no_generation_and_is_erased_whole(
     import_db.forget_table_names()
     assert do_generation.read_generation_state(import_db) is None
     do_import_tables.delete_all_opus_tables(ctx)
-    assert golden_io.query(db_credentials, schema, 'SHOW FULL TABLES') == []
+    full_tables = brand_sql.full_tables_query(db_credentials)
+    assert golden_io.query(db_credentials, schema, full_tables) == []
     table_schema = import_util.read_schema_for_table(ctx, 'obs_general')
     assert table_schema is not None
     import_db.create_table('obs_general', table_schema)
-    assert sorted(golden_io.query(db_credentials, schema, 'SHOW FULL TABLES')) == [
+    assert sorted(golden_io.query(db_credentials, schema, full_tables)) == [
         ('obs_general', 'VIEW'),
         ('obs_general_rows', 'BASE TABLE'),
     ]
@@ -258,15 +323,7 @@ def test_a_child_row_of_a_pending_only_observation_is_found_by_its_bundle(
     """The view hides a generation it does not serve, and the helper asks the base table,
     so a child row of an observation only a pending generation holds is reported."""
     schema = import_db.db_schema
-    for statement in (
-        'CREATE TABLE obs_general_rows (id INT UNSIGNED PRIMARY KEY, bundle_id VARCHAR(20), '
-        'added_generation INT UNSIGNED)',
-        'CREATE VIEW obs_general AS SELECT id, bundle_id FROM obs_general_rows '
-        'WHERE added_generation <= 1',
-        'CREATE TABLE obs_pds (obs_general_id INT UNSIGNED PRIMARY KEY)',
-        'INSERT INTO obs_general_rows VALUES (7, "B_1", 2)',
-        'INSERT INTO obs_pds VALUES (7)',
-    ):
+    for statement in _PENDING_ONLY_OBSERVATION[db_credentials.brand]:
         golden_io.execute(db_credentials, schema, statement)
     holding = golden_io.tables_holding_bundle(
         db_credentials, schema, ['obs_general', 'obs_pds'], 'B_1'
@@ -323,12 +380,15 @@ def test_the_next_id_of_a_table_that_holds_rows_is_set(import_db: ImportDBSuper)
 
 
 def test_the_index_space_budget_reads_the_servers_directories(
-    import_db: ImportDBSuper, tmp_path: Path
+    import_db: ImportDBSuper, db_credentials: DatabaseCredentials, tmp_path: Path
 ) -> None:
-    """On a server sharing this computer the budget is a free space the query and the
-    directories give; on another, there is none."""
+    """On a MySQL server sharing this computer the budget is a free space the query and
+    the directories give; on another, there is none. PostgreSQL sorts in no directory the
+    configuration names, so it has none."""
     budget = import_db.index_space_budget(str(tmp_path))
-    if import_db.db_hostname in mysql.LOCAL_HOSTS:
+    if brand_sql.is_postgresql(db_credentials):
+        assert budget is None
+    elif import_db.db_hostname in mysql.LOCAL_HOSTS:
         assert budget is not None
         assert budget > 0
     else:
@@ -374,20 +434,23 @@ def test_the_deploy_chains_checks_read_a_real_schema(
         assert problem in found
 
 
-def test_a_bounded_wait_rename_restores_the_sessions_lock_wait(import_db: ImportDBSuper) -> None:
-    """The rename runs under the lowered ``lock_wait_timeout``, and the session's own value
-    is put back after it."""
+def test_a_bounded_wait_rename_restores_the_sessions_lock_wait(
+    import_db: ImportDBSuper, db_credentials: DatabaseCredentials
+) -> None:
+    """The rename runs under the lowered lock wait (MySQL's ``lock_wait_timeout``,
+    PostgreSQL's ``lock_timeout``), and the session's own value is put back after it."""
     ctx = _context(import_db)
-    schema = import_util.read_schema_for_table(ctx, _UPSERT_TABLE)
+    schema = import_util.read_schema_for_table(ctx, _RENAMED_TABLE)
     assert schema is not None
-    import_db.create_table(_UPSERT_TABLE, schema)
-    before = import_db.general_select('@@SESSION.lock_wait_timeout')
-    renamed = f'{_UPSERT_TABLE}_renamed'
+    import_db.create_table(_RENAMED_TABLE, schema)
+    lock_wait = brand_sql.session_lock_wait(db_credentials)
+    before = import_db.general_select(lock_wait)
+    renamed = f'{_RENAMED_TABLE}_renamed'
     import_db.rename_tables_atomically(
-        [(_UPSERT_TABLE, renamed)],
-        schemas={_UPSERT_TABLE: schema},
+        [(_RENAMED_TABLE, renamed)],
+        schemas={_RENAMED_TABLE: schema},
         lock_wait_timeout_s=5,
         attempts=1,
     )
     assert import_db.table_exists(renamed)
-    assert import_db.general_select('@@SESSION.lock_wait_timeout') == before
+    assert import_db.general_select(lock_wait) == before
