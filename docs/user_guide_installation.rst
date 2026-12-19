@@ -684,11 +684,10 @@ over from the installation it replaces; and it installs ``rms-opus`` without the
   :ref:`user_guide_deployment_after_import` describes, in this order. Stop every worker
   process before the copy is replaced, and keep them stopped until the cache is empty: a
   request still running could otherwise store an answer from the old copy after the
-  cache was emptied. Empty the shared cache by restarting memcached, or with
-  ``python -m opus_app.clear_django_cache`` under the installation's ``OPUS_CONFIG``.
-  That command empties memcached only if memcached answers when the command starts; when
-  it does not, the command empties a cache of its own and still succeeds, so restarting
-  memcached is the way that does not depend on it. Then start the workers, and warm the
+  cache was emptied. Empty the shared cache by restarting memcached, as a deploy does.
+  ``python -m opus_app.clear_django_cache`` does not stand in for the restart here: it
+  ends the same way whether or not it emptied memcached, so it cannot show that the old
+  copy's answers are gone. Then start the workers, and warm the
   common searches (:ref:`user_guide_deployment_warm_search`) if the installation does
   that after a deploy.
 - **Keeping its users' carts and sessions when its data is replaced.** A deploy carries
@@ -705,7 +704,9 @@ Two things about the server are the installation's to arrange as well:
   ``search_results``. PostgreSQL 16 lets only the table's owner, the database's owner or
   a superuser do that; for any other account the server answers with a warning and skips
   the refresh, and the requests that follow a large new search are planned badly and
-  answered slowly.
+  answered slowly. A copy that replaces another belongs to the account that loaded it,
+  and whatever ownership or grants the old copy's tables were given went with them, so
+  give them again on the replacement before the workers start.
 - **Give the account a statement timeout**, with ``ALTER ROLE <user> SET
   statement_timeout = '<duration>'``. PostgreSQL matches a regular expression for as long
   as the pattern takes, so without a limit a search on a pathological pattern occupies a
