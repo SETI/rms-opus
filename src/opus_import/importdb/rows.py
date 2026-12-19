@@ -201,9 +201,7 @@ class ImportDBRows(ImportDBCatalog):
         Raises:
             ImportDBError: If the server rejects the statement.
         """
-        names = sorted(row.keys())
-        cmd = self._update_statement(table_name, names, where)
-        params = [row[name] for name in names] + list(where_params)
+        cmd, params = self._changed_rows_update(table_name, row, where, where_params)
         if self._simulates_writes():
             self._execute(cmd, params, mutates=True)
             return -1
@@ -211,6 +209,29 @@ class ImportDBRows(ImportDBCatalog):
             return self._update_changed_rows(
                 cmd, params, f'Failed to update rows in "{table_name}"'
             )
+
+    def _changed_rows_update(
+        self, table_name: str, row: DBRow, where: str, where_params: Sequence[Any]
+    ) -> tuple[str, list[Any]]:
+        """Return the ``UPDATE`` `conditional_update` sends, and its parameters.
+
+        It is `_update_statement` of the row's columns, sorted, under the caller's
+        condition, whose row count `_update_changed_rows` reads as the rows changed. A
+        brand whose server counts every row an ``UPDATE`` matches narrows the condition
+        to the rows a new value changes.
+
+        Parameters:
+            table_name: The table.
+            row: The values to assign, keyed by column name.
+            where: The WHERE clause.
+            where_params: The parameters its placeholders consume.
+
+        Returns:
+            The statement, and the assigned values followed by the caller's parameters.
+        """
+        names = sorted(row.keys())
+        cmd = self._update_statement(table_name, names, where)
+        return cmd, [row[name] for name in names] + list(where_params)
 
     def increment_counter(self, table_name: str, column: str, key_column: str, key: Any) -> int:
         """Add one to a counter column of one row, and return the new value.
@@ -345,7 +366,7 @@ class ImportDBRows(ImportDBCatalog):
         """Send an ``UPDATE`` and return how many rows it changed.
 
         Parameters:
-            cmd: The statement (`_update_statement`).
+            cmd: The statement (`_changed_rows_update`).
             params: Its parameters.
             failure: The message a failure is logged with.
 

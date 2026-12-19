@@ -90,7 +90,8 @@ from benchmarks.results import (
 )
 from benchmarks.schema_copy import clone_schema
 from benchmarks.sides import measured_side, require_no_pythonpath
-from opus_import import generations, import_util, mult_fields, table_keys
+from opus_import import generations, mult_fields, table_keys
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 from opus_import.importdb.mysql import MYSQL_FIELD_TYPE_SQL, STATS_SAMPLE_PAGES, ImportDBMySQL
 from opus_import.importdb.settings import ConnectionSettings
 
@@ -163,7 +164,7 @@ def _table_schema(table: str) -> list[dict[str, Any]]:
     Returns:
         The schema's entries.
     """
-    path = import_util.TABLE_SCHEMA_DIR / f'{table}.json'
+    path = TABLE_SCHEMA_DIR / f'{table}.json'
     entries: list[dict[str, Any]] = json.loads(path.read_text(encoding='utf-8'))
     return entries
 

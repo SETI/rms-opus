@@ -24,6 +24,7 @@ import pytest
 
 from opus_import import config_targets, import_util, surface_geometry
 from opus_import.context import ImportContext
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 from opus_import.obs.obs_surface_geometry_target import ObsSurfaceGeometryTarget
 from opus_import.steps import (
     do_import_index,
@@ -38,7 +39,7 @@ from .conftest import default_arguments, make_context
 
 #: The surface geometry template, as it is packaged.
 _TEMPLATE: list[dict[str, Any]] = json.loads(
-    (import_util.TABLE_SCHEMA_DIR / 'obs_surface_geometry_target.json').read_text(encoding='utf-8')
+    (TABLE_SCHEMA_DIR / 'obs_surface_geometry_target.json').read_text(encoding='utf-8')
 )
 
 # ------------------------------------------------------------------------------------

@@ -35,6 +35,7 @@ from import_tests.tools import fixture_layout
 from opus_import import import_util, surface_geometry, table_swap
 from opus_import.cli import _create_argument_parser
 from opus_import.context import ImportContext
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 from opus_import.importdb.pg_layout.column_types import APPLICATION_TEXT_COLLATION
 from opus_import.importdb.pg_layout.layout import table_layout, view_layout
 from opus_import.importdb.pg_layout.schema_files import (
@@ -271,7 +272,7 @@ def _reading_context() -> ImportContext:
 
 def _packaged_names() -> list[str]:
     """Return every packaged import table and a body's, parents before their children."""
-    directory = Path(str(import_util.TABLE_SCHEMA_DIR))
+    directory = Path(str(TABLE_SCHEMA_DIR))
     names = [path.stem for path in sorted(directory.glob('*.json'))]
     names = [name for name in names if name not in _NOT_IMPORT_TABLES] + [_TARGET_TABLE]
     return _parents_first(names)

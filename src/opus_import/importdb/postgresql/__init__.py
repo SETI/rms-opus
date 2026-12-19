@@ -8,8 +8,6 @@ its ``schema`` alone on the ``search_path``.
 The brand is a chain of layers, each a module of its own and each the base class of the
 next, as the brand-independent layers are:
 
-- `opus_import.importdb.postgresql.unwritten`: the members of the interface the brand
-  does not implement, each raising `NotImplementedError` naming it.
 - `opus_import.importdb.postgresql.connection`: connecting with psycopg, the session,
   quoting, the statement runner's driver hooks, the SQLSTATEs, and the idle timeout.
 - `opus_import.importdb.postgresql.catalog`: the table names and a table's columns, read
@@ -19,19 +17,28 @@ next, as the brand-independent layers are:
   table, and the ``obs_general`` view, as the PostgreSQL layout gives them.
 - `opus_import.importdb.postgresql.keys`: reading and building a table's keys and foreign
   keys, and setting an identity's next id.
+- `opus_import.importdb.postgresql.writes`: inserting, upserting, updating, counting and
+  deleting rows, and pointing the cart at a generation, each with MySQL's row counts and
+  its effect on a key a stored row holds.
+- `opus_import.importdb.postgresql.reads`: a caller's queries, whole or streamed, a
+  column's largest value, the comparison of a ``mult_list`` column with its junction
+  table, and row locks.
+- `opus_import.importdb.postgresql.copy_load`: the bulk load by ``COPY ... FROM STDIN``,
+  and the foreign key checks PostgreSQL keeps.
+- `opus_import.importdb.postgresql.sessions`: the web application's sessions and carts
+  carried over from another schema.
 """
 
 from __future__ import annotations
 
-from opus_import.importdb.postgresql.keys import PostgreSQLKeys
+from opus_import.importdb.postgresql.sessions import PostgreSQLSessions
 
 __all__ = ['ImportDBPostgreSQL']
 
 
-class ImportDBPostgreSQL(PostgreSQLKeys):
+class ImportDBPostgreSQL(PostgreSQLSessions):
     """The import pipeline's database interface, rendered as PostgreSQL.
 
     Its constructor is `opus_import.importdb.postgresql.connection.PostgreSQLConnection`'s,
-    which connects. A member the brand does not implement raises `NotImplementedError`
-    (`opus_import.importdb.postgresql.unwritten`).
+    which connects.
     """

@@ -24,8 +24,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from import_tests.tools import build_run, fixture_layout, golden_io, run_logs
-from opus_import import generations, import_util
+from opus_import import generations
 from opus_import.importdb import mysql
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 from opus_import.steps import do_import
 from opus_import.table_keys import (
     TableKey,
@@ -48,7 +49,7 @@ _SECOND_BUNDLE = 'COISS_2055'
 _CHILD_ID_OFFSET = 1_000_000
 
 #: Where the packaged table schemas are.
-_SCHEMA_DIR = Path(str(import_util.TABLE_SCHEMA_DIR))
+_SCHEMA_DIR = Path(str(TABLE_SCHEMA_DIR))
 
 #: The tables a schema file describes that Django's own migrations create, not the import.
 _CREATED_BY_DJANGO = {'django_session'}

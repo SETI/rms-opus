@@ -344,12 +344,19 @@ class ImportDBConnection(StatementRunner):
                 self._old_warning_handler = None
                 self._warning_handler_installed = False
 
+    #: Whether the server goes on checking each statement's rows against the foreign keys
+    #: inside `foreign_keys_unchecked`, which cannot turn its checks off. A load of
+    #: related tables then writes a parent's rows before any of a table that references
+    #: it.
+    keeps_foreign_keys_checked: bool = False
+
     @contextlib.contextmanager
     def foreign_keys_unchecked(self) -> Iterator[None]:
-        """Turn this connection's foreign key checks off while the body runs.
+        """Turn this connection's foreign key checks off while the body runs, where it can.
 
         The checks are turned back on however the body ends. With them off a write is not
-        checked against the foreign keys, and a delete cascades nothing.
+        checked against the foreign keys, and a delete cascades nothing. A server that
+        cannot turn them off says so (`keeps_foreign_keys_checked`), and its checks go on.
 
         Yields:
             Nothing; the body runs with the checks off.

@@ -573,3 +573,64 @@ wrote it.
   load) and `general_select`, so none runs on PostgreSQL yet; `import_tests/test_ddl_layer.py`
   is I6's live acceptance and, like `test_session_layer.py`, is run alone on
   PostgreSQL.
+
+### I7
+
+- Four layers above `keys.py`: `writes.py` (`PostgreSQLWrites`: inserts, upserts,
+  keeping inserts, updates, counter, cart, deletes, `last_insert_id`), `reads.py`
+  (`PostgreSQLReads`: `general_select`, `stream_select`, `find_column_max`,
+  `list_junction_mismatches`, `lock_first_row`, `lock_row`), `copy_load.py`
+  (`PostgreSQLCopyLoad`: `_load_chunk`, `_set_foreign_key_checks`, the bulk-load path)
+  and `sessions.py` (`PostgreSQLSessions`: `carry_over_sessions`). `unwritten.py` is
+  deleted; `PostgreSQLConnection` derives from `ImportDBSuper`, `ImportDBPostgreSQL` from
+  `PostgreSQLSessions`, and a unit test requires no abstract member and no stub.
+- **Values.** The connection registers one dumper: a `bool` goes as `smallint` 1/0 (in
+  parameters and in COPY text), as MySQL's driver sends it. Everything else is
+  psycopg's default; the capture's parameter types (str, None, int, naive datetime,
+  numpy float64, bool, float, numpy str_, bytes) each round-trip in the live test.
+- **Upserts.** `conflict_target(table)` lays out the packaged
+  schema and returns its primary key, refusing a table with another unique key or no
+  schema. The import upserts into `mult_group` alone (a unit test reads the calls):
+  target `("field_id","grouping")`. Keeping inserts are a targetless `ON CONFLICT DO
+  NOTHING`.
+- **ID14.** `conditional_update` takes its statement from a new concrete base hook,
+  `ImportDBRows._changed_rows_update` (MySQL keeps the default; capture equal). The
+  PostgreSQL override appends `AND (<col> [COLLATE "C"] IS DISTINCT FROM <new>[cast])`
+  for every assigned column: text by bytes, `real4` cast to `real`, `datetime` to
+  `timestamp(0) with time zone`.
+- **ID5.** `text_problem` (ASCII only for `c_upper` and `icu_level1`, no trailing space
+  for `c_upper`) runs on every insert, upsert, keeping insert and COPY chunk before
+  anything is sent; the classes come from the columns' collations. `COPY "t" (...) FROM
+  STDIN` goes through `_run_statement`, which writes `CopyRows` with `copy.write_row`.
+  `BulkLoadRefusedError` is unreachable on PostgreSQL; MySQL's warnings check becomes
+  the server's own error plus a stored-row count check.
+- **ID6.** `ImportDBConnection.keeps_foreign_keys_checked` (False; True on the brand)
+  is read by `TableRowSink._load`, which first loads the waiting rows of the table's
+  parents (`do_import_index._parents`, from each schema's foreign keys, junction
+  schemas included). No restructuring was needed: an observation's rows are emitted
+  parent first. MySQL's load order is unchanged (unit test, and capture equal).
+- **Carry-over:** the source is a schema of the same database; one in another database
+  is unreachable and fails the first read.
+- **Catch-and-carry-on:** only `do_import_mult._add_value` expects a failure inside a
+  transaction, and `retrying` rolls back before raising it; it works on PostgreSQL
+  (live test). Every other catch is outside a transaction.
+- `TABLE_SCHEMA_DIR` is no longer re-exported by `import_util`; every caller imports
+  it from `opus_import.importdb.definition`.
+- **Plan error:** the I7 acceptance names the bulk-load, carry-over and mult tests of
+  the import suite on PostgreSQL 16. None can run there before I8/I9: their fixtures
+  open `'MySQL'` by name (`test_bulk_load.bulk_db`, `test_mult`, `test_carry_over`),
+  read through `golden_io` (MySQLdb only), and depend on `main_run`, a full import
+  whose run file `build_run` writes with `brand = "MySQL"`. The live acceptance is
+  `import_tests/test_rows_layer.py`, run alone on PostgreSQL as the other layer tests
+  are, and on MySQL with the same expectations.
+- For I8: statements sent from outside `importdb` (`general_select`/`stream_select`
+  callers in `surface_geometry`, `validation_queries`, `do_duplicate_ids`,
+  `do_finalize_mult`, `do_import_tables`, `do_generation_purge`, `do_validate`; the
+  WHERE clauses given to `read_rows`, `update_row`, `conditional_update`,
+  `delete_rows`, `lock_row` across the steps). MySQL-only text found: `SUM(<col> IS
+  NULL)` and `IFNULL` in `validation_queries`. To check on PostgreSQL 16: `LIKE` against
+  an `icu_level1` column (nondeterministic collation) in `do_validate`;
+  `SUM`/`COUNT` result types (int, not Decimal); comparisons of text with the ICU
+  collation where MySQL's was `ascii_bin` or `utf8mb4_bin`.
+- For I9: the per-brand forms needed by the bulk-load, carry-over and mult tests are
+  the three blockers above.

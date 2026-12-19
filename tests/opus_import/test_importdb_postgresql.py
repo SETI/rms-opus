@@ -6,9 +6,10 @@ given by the statement's prefix, and raises psycopg's own errors for a statement
 told to refuse. Each test pins the statements of one operation -- connecting and the
 schema, the idle timeouts, the catalog reads and the named locks -- with their
 parameters, their order and their commits, or a decision: which SQLSTATE means what, the
-key a lock name gives, which brand `get_db` opens, and what every member the brand does
-not implement raises. The statements that create, rename and key tables are pinned in
-``test_importdb_postgresql_ddl.py``.
+key a lock name gives, which brand `get_db` opens, and that the brand implements every
+member of the interface. The statements that create, rename and key tables are pinned in
+``test_importdb_postgresql_ddl.py``, and those that write and read rows in
+``test_importdb_postgresql_rows.py``.
 """
 
 from __future__ import annotations
@@ -18,14 +19,13 @@ import inspect
 import re
 import subprocess
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
 from opus_import import importdb
 from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.postgresql import ImportDBPostgreSQL, catalog, connection, locks
-from opus_import.importdb.postgresql.unwritten import PostgreSQLUnwritten
 from opus_import.importdb.settings import ConnectionSettings
 from opus_import.importdb.super import ImportDBSuper
 
@@ -38,9 +38,6 @@ from ._pg_standin import (
     query_events,
     statement_events,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 psycopg = pytest.importorskip('psycopg')
 
@@ -106,6 +103,7 @@ def test_a_connection_reads_the_schema_and_its_table_names(monkeypatch: pytest.M
         ('info', 'Connected to PostgreSQL server "host" as "user"'),
         ('info', '  PostgreSQL version: 16.16'),
         ('info', '  Using database "opus_db", schema "opus_test"'),
+        ('info', '  Bulk load path: COPY FROM STDIN'),
     ]
 
 
@@ -689,47 +687,14 @@ def test_get_db_refuses_another_brand() -> None:
         importdb.get_db('Oracle', 'host', 'db', 'opus_test', 'user', 'secret')
 
 
-# What the brand does not implement
+# The whole interface
 
 
-def _unwritten_members() -> list[str]:
-    """Return the members `PostgreSQLUnwritten` gives a body that raises."""
-    return sorted(
-        name
-        for name, member in vars(PostgreSQLUnwritten).items()
-        if inspect.isfunction(member) and name in ImportDBSuper.__abstractmethods__
-    )
-
-
-@pytest.mark.parametrize('name', _unwritten_members())
-def test_a_member_the_brand_lacks_raises_naming_itself(
-    monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
-    """At the call, with the member's name, and before anything is sent."""
-    db, conn = open_brand(monkeypatch)
-    member: Callable[..., Any] = getattr(db, name)
-    parameters = inspect.signature(member).parameters.values()
-    args = [None for p in parameters if p.kind is p.POSITIONAL_OR_KEYWORD and p.default is p.empty]
-    kwargs = {p.name: None for p in parameters if p.kind is p.KEYWORD_ONLY and p.default is p.empty}
-    with pytest.raises(NotImplementedError, match=f'does not implement {name}$'):
-        member(*args, **kwargs)
-    assert conn.events == []
-
-
-def test_no_member_the_brand_implements_is_also_left_unwritten() -> None:
-    """A layer above that implements a member takes its body out of the unwritten layer."""
-    implemented = {
-        name
-        for layer in ImportDBPostgreSQL.__mro__[
-            : ImportDBPostgreSQL.__mro__.index(PostgreSQLUnwritten)
-        ]
-        for name in vars(layer)
-    }
-    assert implemented & set(_unwritten_members()) == set()
-
-
-def test_every_abstract_member_is_implemented_or_left_unwritten() -> None:
-    """The brand can be constructed, and the unwritten layer only holds abstract members."""
+def test_the_brand_implements_every_member_of_the_interface() -> None:
+    """No abstract member is left, and no member of the brand's own layers is a stub."""
     assert ImportDBPostgreSQL.__abstractmethods__ == frozenset()
-    own = {name for name, member in vars(PostgreSQLUnwritten).items() if inspect.isfunction(member)}
-    assert own == set(_unwritten_members())
+    layers = ImportDBPostgreSQL.__mro__[: ImportDBPostgreSQL.__mro__.index(ImportDBSuper)]
+    for layer in layers:
+        for name, member in vars(layer).items():
+            if inspect.isfunction(member):
+                assert 'raise NotImplementedError' not in inspect.getsource(member), name

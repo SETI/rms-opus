@@ -1,21 +1,28 @@
 """A stand-in psycopg connection the PostgreSQL brand's unit tests construct the brand over.
 
-The stand-in records every cursor, statement, fetch, commit and rollback in one list, in
-the order they happen, answers a query from rows given by the statement's prefix, and
-raises psycopg's own errors for a statement it is told to refuse: always, or as many
-times as it is given errors for, one per statement, after which the statement runs.
+The stand-in records every cursor, statement, fetch, copy, commit and rollback in one
+list, in the order they happen, answers a query from rows given by the statement's
+prefix, gives a statement's row count by its prefix too, and raises psycopg's own errors
+for a statement it is told to refuse: always, or as many times as it is given errors for,
+one per statement, after which the statement runs. A copy records the bytes psycopg's own
+text format writes for each row, with the connection's adapters.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import contextlib
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from opus_import.importdb.postgresql import ImportDBPostgreSQL
 from opus_import.importdb.settings import ConnectionSettings
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 psycopg = pytest.importorskip('psycopg')
+copy_base = pytest.importorskip('psycopg._copy_base')
 
 #: The query a connection sends for whether its schema exists.
 SCHEMA_QUERY = 'SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = %s)'
@@ -35,22 +42,37 @@ class Info:
         return self._text if name == 'server_version' else None
 
 
-class Cursor:
-    """A cursor recording into its connection's event list."""
+class Copy:
+    """A copy in progress, recording each row as psycopg's text format writes it."""
 
     def __init__(self, conn: Connection) -> None:
         self._conn = conn
+        self.rows = 0
+
+    def write_row(self, row: Any) -> None:
+        formatter = copy_base.TextFormatter(psycopg.adapt.Transformer(self._conn))
+        formatter.write_row(row)
+        self._conn.events.append(f'write_row {bytes(formatter.end())!r}')
+        self.rows += 1
+
+
+class Cursor:
+    """A cursor recording into its connection's event list."""
+
+    def __init__(self, conn: Connection, name: str | None = None) -> None:
+        self._conn = conn
+        self._name = name
         self._rows: list[tuple[Any, ...]] = []
+        self.rowcount = -1
 
     def __enter__(self) -> Cursor:
-        self._conn.events.append('open')
+        self._conn.events.append('open' if self._name is None else f'open {self._name}')
         return self
 
     def __exit__(self, *exc: object) -> None:
         self._conn.events.append('close')
 
-    def execute(self, cmd: str, param_list: Any = None) -> None:
-        self._conn.events.append(f'execute {cmd} {param_list}')
+    def _refuse(self, cmd: str) -> None:
         for prefix, refusal in self._conn.refusals.items():
             if not cmd.startswith(prefix):
                 continue
@@ -58,13 +80,42 @@ class Cursor:
                 raise refusal
             if refusal:
                 raise refusal.pop(0)
-        self._rows = next(
-            (rows for prefix, rows in self._conn.answers.items() if cmd.startswith(prefix)), []
+
+    def _count(self, cmd: str, default: int) -> int:
+        return next(
+            (count for prefix, count in self._conn.rowcounts.items() if cmd.startswith(prefix)),
+            default,
         )
+
+    def execute(self, cmd: str, param_list: Any = None) -> None:
+        self._conn.events.append(f'execute {cmd} {param_list}')
+        self._refuse(cmd)
+        self._rows = list(
+            next(
+                (rows for prefix, rows in self._conn.answers.items() if cmd.startswith(prefix)),
+                [],
+            )
+        )
+        self.rowcount = self._count(cmd, -1)
 
     def fetchall(self) -> list[tuple[Any, ...]]:
         self._conn.events.append('fetchall')
-        return self._rows
+        rows, self._rows = self._rows, []
+        return rows
+
+    def fetchmany(self, size: int) -> list[tuple[Any, ...]]:
+        self._conn.events.append(f'fetchmany {size}')
+        rows, self._rows = self._rows[:size], self._rows[size:]
+        return rows
+
+    @contextlib.contextmanager
+    def copy(self, cmd: str) -> Iterator[Copy]:
+        self._conn.events.append(f'copy {cmd}')
+        self._refuse(cmd)
+        copy = Copy(self._conn)
+        yield copy
+        self._conn.events.append('end copy')
+        self.rowcount = self._count(cmd, copy.rows)
 
 
 class Connection:
@@ -79,16 +130,20 @@ class Connection:
         answers: dict[str, list[tuple[Any, ...]]] | None = None,
         refusals: dict[str, Exception | list[Exception]] | None = None,
         version: int = 160016,
+        rowcounts: dict[str, int] | None = None,
     ) -> None:
         self.answers = {SCHEMA_QUERY: [(True,)], **(answers or {})}
         self.refusals = refusals or {}
+        self.rowcounts = rowcounts or {}
+        # What psycopg's adapters read as their context's connection; a stand-in has none.
+        self.connection = None
         self.events: list[str] = []
         self.info = Info(version, f'{version // 10000}.{version % 100}')
         self.adapters = psycopg.adapt.AdaptersMap(psycopg.adapters)
         self.closed = False
 
-    def cursor(self) -> Cursor:
-        return Cursor(self)
+    def cursor(self, name: str | None = None) -> Cursor:
+        return Cursor(self, name)
 
     def commit(self) -> None:
         self.events.append('commit')
@@ -140,6 +195,7 @@ def open_brand(
     conn: Connection | None = None,
     *,
     read_only: bool = False,
+    bulk_load: bool = True,
     logger: Logger | None = None,
 ) -> tuple[ImportDBPostgreSQL, Connection]:
     """Construct the brand over a stand-in connection, its events cleared."""
@@ -149,6 +205,7 @@ def open_brand(
         ConnectionSettings('host', 'opus_db', SCHEMA, 'user', 'secret'),
         logger=logger,
         read_only=read_only,
+        bulk_load=bulk_load,
     )
     conn.events.clear()
     return db, conn

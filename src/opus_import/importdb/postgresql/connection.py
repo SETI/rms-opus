@@ -10,7 +10,8 @@ rollback undoes it: the schema alone on the ``search_path``, the time zone UTC, 
 ``READ COMMITTED`` isolation level, and a ``lock_timeout`` of InnoDB's default lock
 wait (`LOCK_TIMEOUT_MS`). Loaders registered on the connection alone give a ``real``, a
 JSON value and a ``timestamp with time zone`` the forms MySQL's driver gives a
-``FLOAT``, a ``JSON`` and a ``DATETIME``.
+``FLOAT``, a ``JSON`` and a ``DATETIME``, and a dumper sends a `bool` as MySQL's
+driver does, as the integer 1 or 0.
 
 A failed statement outside a transaction is rolled back at once, because PostgreSQL
 refuses every later statement of a transaction one has failed in, where MySQL goes on;
@@ -27,11 +28,13 @@ from __future__ import annotations
 import contextlib
 import datetime
 import re
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 try:
     import psycopg
     import psycopg.adapt
+    from psycopg.postgres import types as postgres_types
     from psycopg.types.datetime import TimestamptzLoader
 
     PSYCOPG_AVAILABLE = True
@@ -43,11 +46,11 @@ from opus_import import generations
 from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.pg_layout.names import PG_NAME_BYTES
 from opus_import.importdb.pg_layout.names import quote_identifier as quoted_name
-from opus_import.importdb.postgresql.unwritten import PostgreSQLUnwritten
+from opus_import.importdb.super import ImportDBSuper
 from opus_support import libpq_options, mysql_float
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Mapping
 
     import pdslogger
     from psycopg.abc import Buffer
@@ -160,8 +163,63 @@ if PSYCOPG_AVAILABLE:
             """
             return super().load(data).astimezone(datetime.UTC).replace(tzinfo=None)
 
+    class _BoolAsSmallintDumper(psycopg.adapt.Dumper):
+        """Dumps a `bool` as the ``smallint`` 1 or 0, as MySQL's driver sends one."""
 
-class PostgreSQLConnection(PostgreSQLUnwritten):
+        oid = postgres_types['int2'].oid
+
+        def dump(self, obj: bool) -> bytes:
+            """Return the integer's text.
+
+            Parameters:
+                obj: The value.
+
+            Returns:
+                ``1`` for True, ``0`` for False.
+            """
+            return b'1' if obj else b'0'
+
+
+class CopyRows(Sequence[tuple[Any, ...]]):
+    """The rows a ``COPY ... FROM STDIN`` writes, given to the statement runner as its data.
+
+    `PostgreSQLConnection._run_statement` writes them through psycopg's copy API when a
+    statement is given these in place of its parameters. Each is a tuple of a row's values
+    in the statement's column order, read from the rows as it is written.
+    """
+
+    def __init__(self, rows: Sequence[Mapping[str, Any]], column_names: Sequence[str]) -> None:
+        """Take the rows and the columns the statement names.
+
+        Parameters:
+            rows: The rows, each keyed by column name.
+            column_names: The columns, in the order the statement names them.
+        """
+        self._rows = rows
+        self._column_names = tuple(column_names)
+
+    def __len__(self) -> int:
+        """Return how many rows there are."""
+        return len(self._rows)
+
+    def __getitem__(self, index: Any) -> Any:
+        """Return one row's values in the statement's column order, or a slice of rows' values."""
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        row = self._rows[index]
+        return tuple(row[name] for name in self._column_names)
+
+    def __iter__(self) -> Iterator[tuple[Any, ...]]:
+        """Yield each row's values in the statement's column order."""
+        for row in self._rows:
+            yield tuple(row[name] for name in self._column_names)
+
+    def __repr__(self) -> str:
+        """Return how many rows of which columns, which is what a logged statement shows."""
+        return f'<{len(self)} rows of {", ".join(self._column_names)}>'
+
+
+class PostgreSQLConnection(ImportDBSuper):
     """The PostgreSQL brand's connection, session, quoting and failures.
 
     Attributes:
@@ -254,7 +312,7 @@ class PostgreSQLConnection(PostgreSQLUnwritten):
         )
 
     def _connect(self, options: str) -> None:
-        """Open the connection, register its loaders, and refuse a server older than 16.
+        """Open the connection, register its adapters, and refuse a server older than 16.
 
         Parameters:
             options: The session's settings (`_session_options`).
@@ -275,6 +333,7 @@ class PostgreSQLConnection(PostgreSQLUnwritten):
                 application_name=APPLICATION_NAME,
             )
         self._register_loaders()
+        self._register_dumpers()
         self.server_version = str(self.conn.info.parameter_status('server_version'))
         self.logger.log(
             'info', f'Connected to PostgreSQL server "{host}" as "{self.settings.user}"'
@@ -301,6 +360,16 @@ class PostgreSQLConnection(PostgreSQLUnwritten):
         adapters.register_loader('json', _JSONTextLoader)
         adapters.register_loader('jsonb', _JSONTextLoader)
         adapters.register_loader('timestamptz', _NaiveUTCLoader)
+
+    def _register_dumpers(self) -> None:
+        """Have this connection alone send values as MySQL's driver sends them.
+
+        A `bool` is sent as the ``smallint`` 1 or 0, as MySQL's driver sends it, both as a
+        statement's parameter and in a copy's text: the layout has no ``boolean`` column,
+        and PostgreSQL would refuse a ``boolean`` for an integer one. Every other type is
+        sent as psycopg sends it, a column's type taking the value as it stores it.
+        """
+        self.conn.adapters.register_dumper(bool, _BoolAsSmallintDumper)
 
     def _use_schema(self) -> None:
         """Create the schema if the database lacks it; the ``search_path`` already names it.
@@ -337,16 +406,26 @@ class PostgreSQLConnection(PostgreSQLUnwritten):
         opened for it at once: the connection goes on as a MySQL one does after a failed
         statement. Inside `transaction` the transaction's own rollback ends it.
 
+        A ``COPY ... FROM STDIN`` given `CopyRows` in place of its parameters writes
+        them through psycopg's copy API, each value dumped by the connection's adapters
+        in the copy's text format.
+
         Parameters:
             cur: An open cursor.
             cmd: The statement, its values `%s` placeholders.
-            param_list: The parameters its placeholders consume, or None.
+            param_list: The parameters its placeholders consume, or None; or, for a
+                ``COPY ... FROM STDIN``, the rows it writes.
 
         Raises:
             psycopg.Error: If the server rejects it.
         """
         try:
-            cur.execute(cmd, param_list)
+            if isinstance(param_list, CopyRows):
+                with cur.copy(cmd) as copy:
+                    for row in param_list:
+                        copy.write_row(row)
+            else:
+                cur.execute(cmd, param_list)
         except psycopg.Error:
             if not self._in_transaction:
                 # The statement's failure is the one to report; a connection too broken

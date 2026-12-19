@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from opus_import import import_util
-from opus_import.importdb.definition import table_definition
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR, table_definition
 from opus_import.importdb.pg_layout.column_types import (
     APPLICATION_TEXT_COLLATION,
     C_COLLATION,
@@ -449,7 +449,7 @@ def _schema(name: str) -> list[dict[str, Any]]:
 
 def test_every_import_table_schema_is_laid_out_together() -> None:
     """Every table the schema files describe, with the ``obs_general`` view."""
-    directory = Path(str(import_util.TABLE_SCHEMA_DIR))
+    directory = Path(str(TABLE_SCHEMA_DIR))
     names = sorted(path.stem for path in directory.glob('*.json'))
     schemas = {name: _schema(name) for name in names if name not in _NOT_IMPORT_TABLES}
     layout = described_schema_layout(schemas)

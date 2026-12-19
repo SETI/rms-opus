@@ -31,6 +31,7 @@ import pytest
 
 import opus_support
 from opus_import import import_util, list_junctions, mult_fields
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 from opus_import.importdb.mysql import (
     MYSQL_CHARSET_SQL,
     MYSQL_ENUM_FIELD_TYPE,
@@ -42,7 +43,7 @@ from opus_import.steps.do_import_mult import PINNED_ABSENT_ID
 from opus_import.table_keys import ON_DELETE_VALUES, TABLE_LEVEL_KEY_KINDS
 
 #: The packaged schema directory, as a path.
-_SCHEMA_DIR = Path(str(import_util.TABLE_SCHEMA_DIR))
+_SCHEMA_DIR = Path(str(TABLE_SCHEMA_DIR))
 
 #: The JSON files there that are not lists of entries.
 _NOT_ENTRY_LISTS = {'param_info_ranges.json'}

@@ -38,7 +38,7 @@ import pdsparser
 import pdstable
 
 from opus_import import config_data, config_targets, instruments
-from opus_import.importdb.definition import TABLE_SCHEMA_DIR as TABLE_SCHEMA_DIR
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -121,7 +121,8 @@ def _is_int(value: object) -> bool:
 # Data that ships inside the package, located through importlib.resources rather than
 # from __file__ or the working directory so that it is found in an installed wheel too:
 # the dictionary context tree the dictionary import step reads. The JSON schemas that
-# define every OPUS table are `TABLE_SCHEMA_DIR`, which the database layer reads too.
+# define every OPUS table are the database layer's
+# `opus_import.importdb.definition.TABLE_SCHEMA_DIR`, which this module reads too.
 DICTIONARY_DATA_DIR = files('opus_import') / 'dictionary_data'
 
 ################################################################################

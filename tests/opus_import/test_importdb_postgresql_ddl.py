@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from opus_import import import_util, surface_geometry, table_swap
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.index_build import IndexStatement
 from opus_import.importdb.pg_layout.layout import (
@@ -114,7 +115,7 @@ def _schema(name: str) -> list[dict[str, Any]]:
 
 def _packaged_schemas() -> dict[str, list[dict[str, Any]]]:
     """Return every packaged import table's schema, and a surface geometry body's."""
-    directory = Path(str(import_util.TABLE_SCHEMA_DIR))
+    directory = Path(str(TABLE_SCHEMA_DIR))
     names = sorted(path.stem for path in directory.glob('*.json'))
     schemas = {name: _schema(name) for name in names if name not in _NOT_IMPORT_TABLES}
     schemas[_TARGET_TABLE] = _schema(_TARGET_TABLE)
