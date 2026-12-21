@@ -684,7 +684,10 @@ over from the installation it replaces; and it installs ``rms-opus`` without the
   :ref:`user_guide_deployment_after_import` describes, in this order. Stop every worker
   process before the copy is replaced, and keep them stopped until the cache is empty: a
   request still running could otherwise store an answer from the old copy after the
-  cache was emptied. Empty the shared cache by restarting memcached, as a deploy does.
+  cache was emptied. Empty the shared cache by restarting the memcached that
+  ``cache_location`` names, on the machine it runs on. A deploy restarts the unit
+  ``OPUS_CACHE_SERVICE`` names on its own machine and no other, so a memcached on
+  another machine is restarted there.
   ``python -m opus_app.clear_django_cache`` does not stand in for the restart here: it
   ends the same way whether or not it emptied memcached, so it cannot show that the old
   copy's answers are gone. Then start the workers, and warm the
@@ -705,8 +708,11 @@ Two things about the server are the installation's to arrange as well:
   a superuser do that; for any other account the server answers with a warning and skips
   the refresh, and the requests that follow a large new search are planned badly and
   answered slowly. A copy that replaces another belongs to the account that loaded it,
-  and whatever ownership or grants the old copy's tables were given went with them, so
-  give them again on the replacement before the workers start.
+  and whatever ownership or grants the old copy had went with it: its tables', and the
+  schema's own. Before the workers start, give them again on the replacement. An
+  application account other than the schema's owner needs ``USAGE`` on the schema
+  (``GRANT USAGE ON SCHEMA <schema> TO <user>``) to reach any table in it, whatever it
+  is given on the tables.
 - **Give the account a statement timeout**, with ``ALTER ROLE <user> SET
   statement_timeout = '<duration>'``. PostgreSQL matches a regular expression for as long
   as the pattern takes, so without a limit a search on a pathological pattern occupies a
