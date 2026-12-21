@@ -121,7 +121,8 @@ _SECOND_ROWS = (
 #: One object of each kind the comparer reads beyond the import's own, and a comment,
 #: privilege or setting of each kind it compares; two schemas that both hold them all
 #: read equal. Objects of the database (a publication, a foreign data wrapper and its
-#: server) are made once, by the first schema's build, and removed after the test.
+#: server, `_EVERY_KIND_DATABASE_OBJECTS`) are made once, by the first schema's build,
+#: and removed after the test (`database_objects`).
 _EVERY_KIND = (
     'ALTER TABLE item SET (autovacuum_enabled = false, fillfactor = 50, '
     'toast.autovacuum_enabled = false)',
@@ -176,13 +177,33 @@ _EVERY_KIND = (
     _in_schema('ALTER PUBLICATION pg_compare_publication ADD TABLES IN SCHEMA {}'),
 )
 
-#: What removes the database's own objects `_EVERY_KIND` and the planted cases make.
-_DATABASE_OBJECTS_REMOVED = (
-    'DROP PUBLICATION IF EXISTS pg_compare_publication',
-    'DROP SERVER IF EXISTS pg_compare_server CASCADE',
-    'DROP FOREIGN DATA WRAPPER IF EXISTS pg_compare_fdw CASCADE',
-    'DROP EXTENSION IF EXISTS citext CASCADE',
-)
+#: The database's own objects the tests make, outside their scratch schemas: for each,
+#: the query that finds it and the statement that removes it, in the order they are
+#: removed, each before what it depends on. A server goes with what uses it, the foreign
+#: tables a test made in its scratch schemas; nothing else is removed with what depends
+#: on it.
+_DATABASE_OBJECTS = {
+    'publication pg_compare_publication': (
+        "SELECT 1 FROM pg_publication WHERE pubname = 'pg_compare_publication'",
+        'DROP PUBLICATION pg_compare_publication',
+    ),
+    'server pg_compare_server': (
+        "SELECT 1 FROM pg_foreign_server WHERE srvname = 'pg_compare_server'",
+        'DROP SERVER pg_compare_server CASCADE',
+    ),
+    'foreign-data wrapper pg_compare_fdw': (
+        "SELECT 1 FROM pg_foreign_data_wrapper WHERE fdwname = 'pg_compare_fdw'",
+        'DROP FOREIGN DATA WRAPPER pg_compare_fdw',
+    ),
+    'extension citext': (
+        "SELECT 1 FROM pg_extension WHERE extname = 'citext'",
+        'DROP EXTENSION citext',
+    ),
+}
+_PUBLICATION, _SERVER, _WRAPPER, _EXTENSION = _DATABASE_OBJECTS
+
+#: The database's own objects `_EVERY_KIND` makes.
+_EVERY_KIND_DATABASE_OBJECTS = (_WRAPPER, _SERVER, _PUBLICATION)
 
 #: Each kind of difference: what is planted in the second schema, and the difference
 #: the comparer is to name.
@@ -438,6 +459,13 @@ _PLANTED = {
     ),
 }
 
+#: The database's own objects each planted kind that makes any makes.
+_PLANTED_DATABASE_OBJECTS = {
+    'extension': (_EXTENSION,),
+    'foreign table': (_WRAPPER, _SERVER),
+    'publication of a table': (_PUBLICATION,),
+}
+
 #: The planted kinds PostgreSQL 18 and later alone can make: a NOT NULL constraint
 #: differing but in its name, and a generated column computed when read.
 _PLANTED_SINCE_18 = {
@@ -481,11 +509,10 @@ def _server_version(credentials: DatabaseCredentials) -> int:
 @pytest.fixture
 def compare_schemas(
     db_credentials: DatabaseCredentials, created_schemas: list[str]
-) -> Iterator[Callable[[str, str], Any]]:
-    """Return a function that compares two schemas of the suite's database, and remove the
-    database's own objects a test made once it ends.
+) -> Callable[[str, str], Any]:
+    """Return a function that compares two schemas of the suite's database.
 
-    Yields:
+    Returns:
         The function, from the two schemas' names to the comparison.
     """
     if not brand_sql.is_postgresql(db_credentials):
@@ -519,9 +546,66 @@ def compare_schemas(
         schema = fixture_layout.schema_name(os.getpid(), case)
         if schema not in created_schemas:
             created_schemas.append(schema)
-    yield compare
-    for statement in _DATABASE_OBJECTS_REMOVED:
-        golden_io.execute(db_credentials, None, statement)
+    return compare
+
+
+@pytest.fixture
+def database_objects(
+    db_credentials: DatabaseCredentials, compare_schemas: Callable[[str, str], Any]
+) -> Iterator[Callable[..., None]]:
+    """Return a function a test names the database's own objects it makes with, and remove
+    those it made once it ends.
+
+    An object of `_DATABASE_OBJECTS` the database held before the test is never touched:
+    a test that would make one the database already has skips, and whatever the test
+    made is removed, and nothing else.
+
+    Yields:
+        The function, given the names of the objects the test makes.
+    """
+
+    def present() -> set[str]:
+        return {
+            name
+            for name, (found, _removal) in _DATABASE_OBJECTS.items()
+            if golden_io.query(db_credentials, None, found)
+        }
+
+    before = present()
+
+    def makes(*names: str) -> None:
+        held = sorted(set(names) & before)
+        if held:
+            pytest.skip(
+                f'The database already has {", ".join(held)}, which the test would make '
+                'and remove; it is left as it is'
+            )
+
+    yield makes
+    made = present() - before
+    for name, (_found, removal) in _DATABASE_OBJECTS.items():
+        if name in made:
+            golden_io.execute(db_credentials, None, removal)
+
+
+def _execute_or_skip(credentials: DatabaseCredentials, schema: str, statement: str) -> None:
+    """Run one statement in a scratch schema, or skip the test where the account lacks a
+    privilege the statement needs.
+
+    A few of the objects the tests make, an operator family, a foreign-data wrapper and a
+    publication of a whole schema among them, only a superuser may make; the reason names
+    the privilege as the server does.
+    """
+    # Imported here: the PostgreSQL driver is installed only with its extra.
+    import psycopg
+
+    try:
+        golden_io.execute(credentials, schema, statement)
+    except psycopg.errors.InsufficientPrivilege as error:
+        needed = ' '.join(
+            part for part in (error.diag.message_primary, error.diag.message_hint) if part
+        )
+        pytest.skip(f'{credentials.user} lacks a privilege the test needs: {needed}')
 
 
 def _scratch(credentials: DatabaseCredentials) -> tuple[str, str]:
@@ -544,14 +628,18 @@ def test_schemas_built_alike_compare_equal(
 
 
 def test_schemas_holding_every_kind_alike_compare_equal(
-    db_credentials: DatabaseCredentials, compare_schemas: Callable[[str, str], Any]
+    db_credentials: DatabaseCredentials,
+    compare_schemas: Callable[[str, str], Any],
+    database_objects: Callable[..., None],
 ) -> None:
     """An object of every kind, a comment, privilege or setting of every kind, in both
-    schemas: nothing in what the comparer reads names a schema by its own name."""
+    schemas: nothing in what the comparer reads names a schema by its own name. Skips for
+    an account that is not a superuser (`_execute_or_skip`)."""
+    database_objects(*_EVERY_KIND_DATABASE_OBJECTS)
     first, second = _scratch(db_credentials)
     for schema in (first, second):
         for statement in _EVERY_KIND:
-            golden_io.execute(db_credentials, schema, statement)
+            _execute_or_skip(db_credentials, schema, statement)
     comparison = compare_schemas(first, second)
     assert [found.describe() for found in comparison.differences] == []
 
@@ -562,24 +650,30 @@ def _plant(
     planted: tuple[tuple[str, ...], tuple[str, str]],
 ) -> tuple[tuple[str, str], list[tuple[str, str]]]:
     """Plant one kind of difference in the second scratch schema and compare the two.
+    Skips where the account may not plant it (`_execute_or_skip`).
 
     Returns:
-        The difference expected, ``{role}`` in it standing for the account's own name, and
-        every difference found.
+        The difference expected, ``{role}`` in it standing for the role the statements ran
+        as, the server's ``current_user``, and every difference found.
     """
     first, second = _scratch(credentials)
     statements, (kind, where) = planted
     for statement in statements:
-        golden_io.execute(credentials, second, statement)
+        _execute_or_skip(credentials, second, statement)
     found = [(item.kind, item.where) for item in compare(first, second).differences]
-    return (kind, where.replace('{role}', credentials.user)), found
+    ((role,),) = golden_io.query(credentials, None, 'SELECT current_user')
+    return (kind, where.replace('{role}', role)), found
 
 
 @pytest.mark.parametrize('kind', sorted(_PLANTED))
 def test_a_planted_difference_is_found(
-    kind: str, db_credentials: DatabaseCredentials, compare_schemas: Callable[[str, str], Any]
+    kind: str,
+    db_credentials: DatabaseCredentials,
+    compare_schemas: Callable[[str, str], Any],
+    database_objects: Callable[..., None],
 ) -> None:
     """Each kind of difference planted in the second schema is named."""
+    database_objects(*_PLANTED_DATABASE_OBJECTS.get(kind, ()))
     expected, found = _plant(db_credentials, compare_schemas, _PLANTED[kind])
     assert expected in found
 

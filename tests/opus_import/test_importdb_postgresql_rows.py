@@ -23,12 +23,17 @@ import numpy as np
 import pytest
 
 import opus_import
-from opus_import.importdb.definition import TABLE_SCHEMA_DIR, table_definition
+from opus_import.importdb.definition import (
+    TABLE_SCHEMA_DIR,
+    packaged_table_definition,
+    table_definition,
+)
 from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.pg_layout.column_types import ColumnClass
 from opus_import.importdb.pg_layout.schema_files import described_table_layout
 from opus_import.importdb.postgresql import catalog, reads, writes
-from opus_import.importdb.postgresql.connection import CopyRows
+from opus_import.importdb.postgresql.connection import MAX_BOUND_PARAMETERS, CopyRows
+from opus_import.importdb.rows import INSERT_PACKET_ROWS
 
 from ._pg_standin import (
     SCHEMA,
@@ -77,6 +82,19 @@ def _t_conn(**kwargs: Any) -> Connection:
         **kwargs.pop('answers', {}),
     }
     return Connection(answers, **kwargs)
+
+
+# The stand-in.
+
+
+def test_the_stand_in_gives_each_statement_apart_from_its_parameters() -> None:
+    """A statement with several parameters, and one with none, come back whole."""
+    conn = Connection()
+    with conn.cursor() as cur:
+        cur.execute('SELECT %s, %s', [1, 2])
+        cur.execute('SELECT 1')
+    assert conn.statements() == ['SELECT %s, %s', 'SELECT 1']
+    assert conn.executed == [('SELECT %s, %s', [1, 2]), ('SELECT 1', None)]
 
 
 # Values.
@@ -168,6 +186,29 @@ def test_keeping_existing_rows_is_a_targetless_on_conflict_do_nothing(
             'INSERT INTO "t" ("id","n") VALUES (%s,%s) ON CONFLICT DO NOTHING', [1, 5]
         ),
     ]
+
+
+def test_a_wide_tables_packets_bind_no_more_parameters_than_the_server_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A packet of `INSERT_PACKET_ROWS` rows of a table that wide would bind more than
+    `MAX_BOUND_PARAMETERS`, so each packet of an insert, an upsert and an insert keeping
+    existing rows carries as many rows as the limit allows, and every row is sent."""
+    definition = packaged_table_definition('obs_ring_geometry')
+    assert definition is not None
+    columns = [column.name for column in definition.columns]
+    width = len(columns)
+    assert width * INSERT_PACKET_ROWS > MAX_BOUND_PARAMETERS
+    rows = [dict.fromkeys(columns, number) for number in range(INSERT_PACKET_ROWS + 1)]
+    db, conn = open_brand(monkeypatch)
+    db.insert_rows('obs_ring_geometry', rows)
+    db.upsert_rows('obs_ring_geometry', 'obs_general_id', rows)
+    db.insert_rows_keeping_existing('obs_ring_geometry', 'obs_general_id', rows)
+    writes_sent = [params for cmd, params in conn.executed if cmd.startswith('INSERT')]
+    full = MAX_BOUND_PARAMETERS // width
+    packets = [full] * (len(rows) // full) + [len(rows) % full]
+    assert [len(params) // width for params in writes_sent] == packets * 3
+    assert all(len(params) <= MAX_BOUND_PARAMETERS for params in writes_sent)
 
 
 # Upserts.
@@ -325,7 +366,8 @@ def test_a_counter_without_its_row_is_an_error(monkeypatch: pytest.MonkeyPatch) 
 def test_the_cart_is_repointed_and_pruned_in_one_transaction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The update and the delete share a cursor and one commit, each counted."""
+    """The update and the delete share a cursor and one commit, each counted; the update
+    matches OPUS ids without regard to case, as MySQL's collation of the column does."""
     db, conn = open_brand(monkeypatch, Connection(rowcounts={'UPDATE': 3, 'DELETE': 1}))
     assert db.repoint_cart(5) == (3, 1)
     in_old = '"o"."added_generation" <= %s AND ("o"."removed_generation" IS NULL OR "o"."removed_generation" > %s)'
@@ -333,7 +375,8 @@ def test_the_cart_is_repointed_and_pruned_in_one_transaction(
     update = (
         'UPDATE "cart" AS "c" SET "obs_general_id" = "n"."id" '
         'FROM "obs_general_rows" AS "o" JOIN "obs_general_rows" AS "n" '
-        f'ON "n"."opus_id" = "o"."opus_id" AND {in_new} '
+        'ON upper("n"."opus_id") COLLATE "C" = upper("o"."opus_id") COLLATE "C" '
+        f'AND {in_new} '
         f'WHERE "o"."id" = "c"."obs_general_id" AND NOT ({in_old})'
     )
     delete = (

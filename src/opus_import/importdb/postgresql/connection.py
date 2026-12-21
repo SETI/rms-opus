@@ -87,6 +87,11 @@ LOCK_TIMEOUT_MS = 50_000
 #: ``COPY`` that takes longer.
 STATEMENT_TIMEOUT_MS = 0
 
+#: The most parameters one statement binds. The protocol's message that binds them
+#: counts them in 16 bits, so a statement with more cannot be sent: the client library
+#: refuses it.
+MAX_BOUND_PARAMETERS = 65_535
+
 #: The query for whether the database has a schema; the parameter is the schema's name.
 SCHEMA_EXISTS_QUERY = 'SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = %s)'
 

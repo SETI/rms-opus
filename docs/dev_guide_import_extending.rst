@@ -277,9 +277,13 @@ PostgreSQL each implement (:ref:`dev_guide_import_db_mysql`,
    :meth:`~opus_import.importdb.catalog.ImportDBCatalog.create_table` and
    :meth:`~opus_import.importdb.catalog.ImportDBCatalog.table_info`, are a matched pair:
    the first turns a definition's ``field_type`` into the brand's SQL type
-   (:ref:`dev_guide_import_db_definition`) and the second turns it back.
+   (:ref:`dev_guide_import_db_definition`) and the second reads a column's SQL type back
+   as a ``field_type``. Where the brand gives each ``field_type`` a type of its own, as
+   MySQL's does, that is the schema's ``field_type``; where it gives several one type,
+   as PostgreSQL's layout does, it is the ``field_type`` the brand maps that type back
+   to, which need not be the column's own (:ref:`dev_guide_import_db_type_mapping`).
    :ref:`dev_guide_table_schemas` lists the types a schema may name, and an unrecognized
-   one must raise rather than be guessed at.
+   one must raise rather than be guessed at, in either direction.
 
 Nothing else in the pipeline names a brand, so there is no third place to change.
 

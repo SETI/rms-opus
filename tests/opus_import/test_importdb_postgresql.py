@@ -712,12 +712,19 @@ def test_a_lock_is_reached_past_an_aborted_transaction(
 def test_a_lock_in_a_live_transaction_is_reached_without_a_rollback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only an aborted transaction is rolled back: an open one is left to its caller."""
+    """Only an aborted transaction is rolled back: an open one is left to its caller, the
+    lock freed inside it and the caller's transaction the one commit."""
     db, conn = open_brand(monkeypatch)
     conn.info.transaction_status = psycopg.pq.TransactionStatus.INTRANS
     with db.transaction():
         db.release_named_lock(_LOCK)
-    assert 'rollback' not in conn.events
+        assert conn.events == [
+            'open',
+            f'execute SELECT pg_advisory_unlock(%s::bigint) {[_KEY]}',
+            'fetchall',
+            'close',
+        ]
+    assert conn.events[4:] == ['commit']
 
 
 @pytest.mark.parametrize(('answer', 'held'), [([(True,)], True), ([(False,)], False)])

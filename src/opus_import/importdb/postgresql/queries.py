@@ -12,6 +12,10 @@ declares for a query a step writes itself, giving the results MySQL's forms
   differs. The text is under the collation ``"C"``, which orders a number's text as
   MySQL's collation does: punctuation, then digits, then letters.
 - ``<=>`` is ``IS NOT DISTINCT FROM``.
+- A column holding one of a list of values is ``<column> = ANY(%s)``, the list bound as
+  one array: a statement binds at most
+  `opus_import.importdb.postgresql.connection.MAX_BOUND_PARAMETERS` parameters, which a
+  placeholder per value would pass with a long list.
 - Text compared without case is compared by ``upper()`` under ``"C"``. MySQL's schema
   collations ignore case; the application layout gives an ASCII column the collation
   ``"C"``, which does not, and any other text column a nondeterministic collation,
@@ -25,12 +29,17 @@ declares for a query a step writes itself, giving the results MySQL's forms
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from opus_import.importdb.definition import packaged_table_definition
 from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.pg_layout.column_types import INTEGER_LIMITS
 from opus_import.importdb.pg_layout.model import LayoutModelError
 from opus_import.importdb.pg_layout.schema_files import described_table_layout
 from opus_import.importdb.postgresql.sessions import PostgreSQLSessions
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 #: The ``COLLATE`` clause text compared byte by byte takes.
 _BYTEWISE = 'COLLATE "C"'
@@ -85,6 +94,18 @@ class PostgreSQLQueries(PostgreSQLSessions):
             The condition.
         """
         return f'{column} IS NOT DISTINCT FROM %s'
+
+    def in_values_condition(self, column: str, values: Sequence[Any]) -> tuple[str, list[Any]]:
+        """Return ``<column> = ANY(%s)``, its one parameter the list of values as an array.
+
+        Parameters:
+            column: The column, quoted.
+            values: The values; at least one.
+
+        Returns:
+            The condition, and its one parameter.
+        """
+        return f'{column} = ANY(%s)', [list(values)]
 
     def like_ignoring_case(self, column: str) -> str:
         """Return ``upper(<column>) COLLATE "C" LIKE upper(%s)``.

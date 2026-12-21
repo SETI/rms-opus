@@ -254,9 +254,11 @@ live. In order:
     key checks on, so ``cart``'s cascading foreign key removes the cart rows that name its
     observations, and in one its served rows are retired at the pending generation and
     only rows that generation added are deleted; it is imported through
-    :func:`~opus_import.steps.do_import.import_one_bundle` with the checks off
-    (:meth:`~opus_import.importdb.connection.ImportDBConnection.foreign_keys_unchecked`), which
-    validation's orphan count stands in for; and it is marked ``done``, or ``failed``
+    :func:`~opus_import.steps.do_import.import_one_bundle` inside
+    :meth:`~opus_import.importdb.connection.ImportDBConnection.foreign_keys_unchecked`,
+    which on MySQL turns the checks off, validation's orphan count standing in for them,
+    and on PostgreSQL leaves them on, every row checked as it is written
+    (:ref:`dev_guide_import_db_foreign_key_checks`); and it is marked ``done``, or ``failed``
     when it logged an error, unless ``--ignore-errors``. Deleting first is what makes
     importing a bundle again, in the same invocation or a later one, replace it rather
     than load a second copy. A bundle whose import fails stops the loop, leaving the ones
@@ -1338,9 +1340,14 @@ Importing every observation one primary index file describes.
     (:func:`~opus_import.list_junctions.junction_rows`), from the row's final values, so
     the junction table holds the ids the JSON column holds whichever process computed
     the row. :meth:`~opus_import.steps.do_import_index.TableRowSink.finish` loads what is
-    still waiting, table by table in the order walked, then the junction tables. Tables
-    therefore load in no fixed order relative to one another during the index, which the foreign keys tolerate because a bundle loads with
-    their checks off (:ref:`dev_guide_import_steps_do_import`). An index that fails
+    still waiting, table by table in the order walked, then the junction tables. On
+    MySQL, which loads a bundle with foreign key checks off
+    (:ref:`dev_guide_import_steps_do_import`), each table loads alone, so tables load in
+    no fixed order relative to one another during the index. PostgreSQL keeps the checks
+    on (:attr:`~opus_import.importdb.connection.ImportDBConnection.keeps_foreign_keys_checked`),
+    so there the rows waiting for each table a table's foreign keys reference are loaded
+    before that table's, and a child's row never reaches the server before its parent's
+    (:ref:`dev_guide_import_db_foreign_key_checks`). An index that fails
     partway is taken back by
     :meth:`~opus_import.steps.do_import_index.TableRowSink.discard`, which deletes every
     table's rows from the first one the sink loaded to the end of the bundle's range: by

@@ -197,8 +197,9 @@ class MySQLForms:
     folded_text = staticmethod(MySQLQueries.folded_text)
     repeated_values_query = staticmethod(MySQLQueries.repeated_values_query)
     largest_integer = staticmethod(MySQLQueries.largest_integer)
-    # The brand-independent method itself, over this stand-in's query forms.
+    # The brand-independent methods themselves, over this stand-in's query forms.
     count_nulls = ImportDBSuper.count_nulls
+    in_values_condition = ImportDBSuper.in_values_condition
 
 
 class RegistryDB(MySQLForms):

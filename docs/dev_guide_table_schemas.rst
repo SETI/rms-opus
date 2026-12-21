@@ -181,9 +181,12 @@ Defining the column
    * - ``comments``
      - A note for whoever reads the schema. Nothing consumes it.
 
-The ``field_type`` values, and the SQL each produces, are decided by the MySQL brand
-(:data:`opus_import.importdb.mysql.MYSQL_FIELD_TYPE_SQL`); a value it does not recognize
-raises :exc:`NotImplementedError` rather than being guessed at.
+The ``field_type`` values, and the SQL each produces, are decided by the MySQL brand:
+the fixed ones by :data:`opus_import.importdb.mysql.MYSQL_FIELD_TYPE_SQL`, a width type
+such as ``varchar40`` by :data:`opus_import.importdb.mysql.MYSQL_WIDTH_FIELD_TYPE`, and
+``enum`` (:data:`opus_import.importdb.mysql.MYSQL_ENUM_FIELD_TYPE`), whose values come
+from ``field_enum_options``. A value none of them recognizes raises
+:exc:`NotImplementedError` rather than being guessed at.
 
 .. list-table::
    :header-rows: 1

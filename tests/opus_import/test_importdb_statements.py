@@ -206,12 +206,31 @@ def test_a_unit_commits_once_after_its_statements(runner: _Runner) -> None:
 def test_a_unit_does_not_commit_inside_a_transaction_or_when_told_not_to(
     runner: _Runner, in_transaction: bool, commit: bool
 ) -> None:
+    """The statement runs, and nothing commits it."""
     runner._in_transaction = in_transaction
 
     with runner._statements('Failed', commit=commit), runner.conn.cursor() as cur:
         runner._execute('UPDATE a', cur=cur)
 
-    assert 'commit' not in runner.conn.events
+    assert runner.conn.events == ['open', 'execute UPDATE a None', 'close']
+
+
+def test_a_failed_unit_told_not_to_commit_still_raises_the_imports_error(
+    runner: _Runner, logger: _Logger
+) -> None:
+    """``commit=False`` changes only what follows a success: a failure is still logged
+    and raised, with nothing committed."""
+    runner.conn.failing = 'UPDATE'
+
+    with (
+        pytest.raises(ImportDBError, match='refused UPDATE a'),
+        runner._statements('Failed to update', commit=False),
+        runner.conn.cursor() as cur,
+    ):
+        runner._execute('UPDATE a', cur=cur)
+
+    assert runner.conn.events == ['open', 'execute UPDATE a None', 'close']
+    assert logger.messages == [('fatal', 'Failed to update: refused UPDATE a')]
 
 
 def test_a_failed_unit_that_asks_for_it_is_rolled_back_before_the_error_is_raised(

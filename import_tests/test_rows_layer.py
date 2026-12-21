@@ -11,7 +11,9 @@ way out.
 
 What is checked is what a unit test against a stand-in cannot say: that each value
 comes back as it went in, that a conflict has the same effect and a write the same
-count, that a bulk load stores every class of column and is refused text its column
+count, that a write of more values than PostgreSQL binds in one statement -- packets of
+a wide table's rows, a chunk of ids -- is written whole, that the cart follows an OPUS id
+differing only in case, that a bulk load stores every class of column and is refused text its column
 cannot hold, that rows load parent first where the server checks foreign keys while
 they load, that a streamed read returns every row, that a row lock holds across
 connections, that sessions carry over between schemas, and that a duplicate key inside
@@ -36,9 +38,13 @@ from import_tests.tools import fixture_layout, golden_io
 from opus_import import bundle_registry, generations, importdb
 from opus_import.cli import _create_argument_parser
 from opus_import.context import ImportContext
+from opus_import.generations import GenerationState
 from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 from opus_import.importdb.errors import ImportDBError
-from opus_import.steps import do_import_index
+from opus_import.importdb.postgresql.connection import MAX_BOUND_PARAMETERS
+from opus_import.importdb.rows import INSERT_PACKET_ROWS
+from opus_import.schema_version import SCHEMA_STATE_READY, SCHEMA_VERSION
+from opus_import.steps import do_duplicate_ids, do_import_index, do_import_tables
 from opus_import.table_keys import TableKey
 
 if TYPE_CHECKING:
@@ -317,6 +323,32 @@ def test_a_duplicate_inside_a_transaction_leaves_the_connection_usable(
     assert len(_rows(db, f'{q("grouping")} FROM {q("mult_group")}')) == 2
 
 
+def test_packets_of_a_table_too_wide_for_the_servers_parameters_are_all_written(
+    db: ImportDBSuper,
+) -> None:
+    """A packet of `INSERT_PACKET_ROWS` rows of ``obs_ring_geometry`` would bind more
+    parameters than PostgreSQL's protocol carries: every row is inserted, upserted and
+    passed over by an insert keeping existing rows all the same."""
+    schema = _packaged('obs_ring_geometry')
+    db.create_table('obs_ring_geometry', schema, ignore_if_exists=False)
+    columns = [str(column['field_name']) for column in schema if 'field_name' in column]
+    assert len(columns) * INSERT_PACKET_ROWS > MAX_BOUND_PARAMETERS
+    rows = [
+        {**dict.fromkeys(columns, 1.5), 'obs_general_id': number}
+        for number in range(1, INSERT_PACKET_ROWS + 2)
+    ]
+    db.insert_rows('obs_ring_geometry', rows)
+    db.upsert_rows(
+        'obs_ring_geometry', 'obs_general_id', [{**row, 'ring_radius1': 2.5} for row in rows]
+    )
+    db.insert_rows_keeping_existing('obs_ring_geometry', 'obs_general_id', rows)
+    q = db.quote_identifier
+    assert _rows(
+        db,
+        f'COUNT(*), MIN({q("ring_radius1")}), MAX({q("ring_radius1")}) FROM {q("obs_ring_geometry")}',
+    ) == [(len(rows), 2.5, 2.5)]
+
+
 def test_last_insert_id_is_the_identity_the_last_insert_generated(db: ImportDBSuper) -> None:
     """Each insert into ``import_process`` takes the next id, which the connection gives."""
     db.create_table('import_process', _packaged('import_process'), ignore_if_exists=False)
@@ -389,6 +421,63 @@ def test_a_counter_advances_and_the_cart_follows_a_generation(db: ImportDBSuper)
     assert db.repoint_cart(2) == (0, 0)
     q = db.quote_identifier
     assert _rows(db, f'{q("id")}, {q("obs_general_id")} FROM {q("cart")}') == [(1, 3)]
+
+
+def test_the_cart_follows_an_opus_id_differing_only_in_case(db: ImportDBSuper) -> None:
+    """The generation's row whose OPUS id differs from the cart row's observation's in
+    case alone is the same observation, as MySQL's collation of the column compares them,
+    and as duplicate detection and the carrying over of carts do."""
+    db.create_table('obs_general', _packaged('obs_general'), ignore_if_exists=False)
+    db.create_table('cart', _packaged('cart'), ignore_if_exists=False)
+    db.insert_rows(
+        'obs_general',
+        [
+            _obs_general_row(1, opus_id='co-v1', removed_generation=2),
+            _obs_general_row(2, opus_id='CO-V1', added_generation=2),
+        ],
+    )
+    db.insert_rows(
+        'cart',
+        [{'id': 1, 'session_id': 's', 'obs_general_id': 1, 'opus_id': 'co-v1', 'recycled': 0}],
+    )
+    assert db.repoint_cart(2) == (1, 0)
+    q = db.quote_identifier
+    assert _rows(db, f'{q("id")}, {q("obs_general_id")} FROM {q("cart")}') == [(1, 2)]
+
+
+def test_more_ids_than_a_statements_parameters_are_retired_restored_and_deleted(
+    db: ImportDBSuper,
+) -> None:
+    """The duplicate step's retirement, an abandon's restore and the deletion of
+    observations each send a chunk of up to ``transaction_rows`` ids, more than
+    PostgreSQL's protocol binds as parameters of one statement, and each does all of it."""
+    db.create_table('obs_general', _packaged('obs_general'), ignore_if_exists=False)
+    db.create_table('obs_ring_geometry', _packaged('obs_ring_geometry'), ignore_if_exists=False)
+    copies = MAX_BOUND_PARAMETERS + 2
+    assert db.transaction_rows >= copies
+    db.bulk_load_rows(
+        'obs_general',
+        [_obs_general_row(number, opus_id='co-v1') for number in range(1, copies + 1)],
+    )
+    db.insert_rows('obs_ring_geometry', [{'obs_general_id': copies}, {'obs_general_id': 1}])
+    ctx = ImportContext(args=_create_argument_parser().parse_args([]), logger=_logger())
+    ctx.db = db
+    ctx.generation_state = GenerationState(
+        SCHEMA_VERSION, SCHEMA_STATE_READY, 1, 2, 'writing', False
+    )
+    ctx.import_generation = 2
+    q = db.quote_identifier
+    removed = f'{q(generations.REMOVED_GENERATION_COLUMN)}'
+    counts = f'COUNT(*), COUNT({removed}) FROM {q("obs_general")}'
+
+    assert do_duplicate_ids.delete_duplicate_opus_ids(ctx)
+    assert _rows(db, counts) == [(copies, copies - 1)]
+    retired = list(range(1, copies))
+    do_import_tables.restore_retired_rows(ctx, retired, 2)
+    assert _rows(db, counts) == [(copies, 0)]
+    do_import_tables.delete_observations(ctx, retired)
+    assert _rows(db, f'{q("id")} FROM {q("obs_general")}') == [(copies,)]
+    assert _rows(db, f'{q("obs_general_id")} FROM {q("obs_ring_geometry")}') == [(copies,)]
 
 
 # The bulk load.

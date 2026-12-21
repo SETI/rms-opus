@@ -7,7 +7,9 @@ effect on a key a stored row already holds, in the same transactions.
 - An insert is ``INSERT ... VALUES`` with every value a parameter. One into a table with
   an identity column returns the identity's value (``RETURNING``) when the row does not
   give one, and `PostgreSQLWrites.last_insert_id` answers with that, as
-  ``LAST_INSERT_ID()`` answers with the key the connection's last insert generated.
+  ``LAST_INSERT_ID()`` answers with the key the connection's last insert generated. A
+  packet of rows of a table too wide for the server's limit on a statement's parameters
+  carries fewer rows (`PostgreSQLWrites._packet_rows`).
 - An upsert is ``ON CONFLICT (<key>) DO UPDATE``. MySQL's ``ON DUPLICATE KEY UPDATE``
   updates the row whichever unique key the new row meets; PostgreSQL's names one, so the
   conflict target is the table's one unique key in the layout of its packaged schema,
@@ -45,7 +47,9 @@ from opus_import.importdb.pg_layout.column_types import (
     ColumnClass,
 )
 from opus_import.importdb.pg_layout.schema_files import described_table_layout
+from opus_import.importdb.postgresql.connection import MAX_BOUND_PARAMETERS
 from opus_import.importdb.postgresql.keys import PostgreSQLKeys
+from opus_import.importdb.rows import INSERT_PACKET_ROWS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -253,6 +257,22 @@ class PostgreSQLWrites(PostgreSQLKeys):
 
     # Inserts and upserts.
 
+    def _packet_rows(self, column_count: int) -> int:
+        """Return the most rows of a width one statement binds within PostgreSQL's limit.
+
+        A packet binds a parameter per column per row, and no statement binds more than
+        `MAX_BOUND_PARAMETERS`, so a table too wide for a packet of `INSERT_PACKET_ROWS`
+        rows is written in smaller packets.
+
+        Parameters:
+            column_count: The columns each row of the packet carries.
+
+        Returns:
+            `INSERT_PACKET_ROWS`, or as many rows as the limit allows if fewer; at least
+            one.
+        """
+        return max(1, min(INSERT_PACKET_ROWS, MAX_BOUND_PARAMETERS // max(1, column_count)))
+
     def _values_clause(
         self, rows: Sequence[DBRow], column_names: Sequence[str], params: list[Any]
     ) -> str:
@@ -366,7 +386,8 @@ class PostgreSQLWrites(PostgreSQLKeys):
 
         No conflict target is named, so a row meeting any unique key a stored row holds is
         passed over, as MySQL's ``ON DUPLICATE KEY UPDATE key = key`` passes over a row
-        meeting any of them; any other failure still fails.
+        meeting any of them; any other failure still fails. The rows go in packets of
+        `_packet_rows`, a statement each.
 
         Parameters:
             table_name: The table.
@@ -381,13 +402,18 @@ class PostgreSQLWrites(PostgreSQLKeys):
             return
         with self._operation('insert_rows_keeping_existing'):
             self._check_text(table_name, rows)
-            cmd, params = self._insert_statement(table_name, sorted(rows[0].keys()), rows)
-            self._run(
-                cmd + ' ON CONFLICT DO NOTHING',
-                params,
-                failure=f'Failed to insert row into "{table_name}"',
-                mutates=True,
-            )
+            column_names = sorted(rows[0].keys())
+            packet_rows = self._packet_rows(len(column_names))
+            for start in range(0, len(rows), packet_rows):
+                cmd, params = self._insert_statement(
+                    table_name, column_names, rows[start : start + packet_rows]
+                )
+                self._run(
+                    cmd + ' ON CONFLICT DO NOTHING',
+                    params,
+                    failure=f'Failed to insert row into "{table_name}"',
+                    mutates=True,
+                )
 
     def _upsert_statement(
         self,
@@ -601,7 +627,10 @@ class PostgreSQLWrites(PostgreSQLKeys):
         """Return the ``UPDATE`` and the ``DELETE`` that point the cart at a generation.
 
         Both take ``cart``'s row's observation from ``obs_general_rows`` as ``o``, and the
-        update takes the generation's row with the same ``opus_id`` as ``n``.
+        update takes the generation's row with the same ``opus_id`` as ``n``, the two
+        compared without regard to case (`folded_text`), as MySQL's collation of the
+        column compares them and as duplicate detection and the carrying over of carts
+        do.
 
         Parameters:
             generation: The generation the cart is to name.
@@ -615,10 +644,12 @@ class PostgreSQLWrites(PostgreSQLKeys):
         old_in = generations.in_generation_condition(q, 'o')
         new_in = generations.in_generation_condition(q, 'n')
         # Every identifier is quoted by quote_identifier; the values are parameters.
+        new_id = self.folded_text(f'{new}.{q("opus_id")}')
+        old_id = self.folded_text(f'{old}.{q("opus_id")}')
         update = (
             f'UPDATE {cart} AS {q("c")} SET {q("obs_general_id")} = {new}.{q("id")} '  # nosec B608
             f'FROM {rows} AS {old} JOIN {rows} AS {new} '
-            f'ON {new}.{q("opus_id")} = {old}.{q("opus_id")} AND {new_in} '
+            f'ON {new_id} = {old_id} AND {new_in} '
             f'WHERE {old}.{q("id")} = {q("c")}.{q("obs_general_id")} AND NOT ({old_in})'
         )
         delete = (

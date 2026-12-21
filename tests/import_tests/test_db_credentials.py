@@ -51,6 +51,7 @@ def unset_test_variables(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.mark.usefixtures('unset_test_variables')
 def test_environment_names_the_server(
     monkeypatch: pytest.MonkeyPatch, ci_config_path: Path
 ) -> None:
