@@ -206,6 +206,31 @@ def test_a_postgresql_database_needing_escaping_round_trips(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
+    ('named', 'status'),
+    [('opus "served" \\ db', 0), ('opus \\"served\\" \\\\ db', 1), ('opus "served" db', 1)],
+    ids=['the-same-database', 'its-escaped-spelling', 'another-database'],
+)
+def test_the_served_database_check_reads_the_database_the_generator_wrote(
+    tmp_path: Path, named: str, status: int
+) -> None:
+    """A deploy or an update after the first, with deploy.env unchanged, passes
+    ``check_served_database``, which compares the file's spelling with deploy.env's
+    escaped as the generator escapes it; any other database is refused."""
+    name = 'opus "served" \\ db'
+    result = _generate(tmp_path, OPUS_DB_BRAND='PostgreSQL', OPUS_DB_DATABASE=name)
+    assert result.returncode == 0, result.stderr
+    steps = SCRIPT.parent / '_promote_steps.sh'
+    checked = subprocess.run(
+        ['bash', '-c', f'source "{steps}"; check_served_database "{tmp_path}/opus.toml"'],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={'PATH': '/usr/bin:/bin', 'OPUS_DB_BRAND': 'PostgreSQL', 'OPUS_DB_DATABASE': named},
+    )
+    assert checked.returncode == status, checked.stdout
+
+
+@pytest.mark.parametrize(
     ('overrides', 'message'),
     [
         ({'OPUS_DB_BRAND': 'PostgreSQL'}, 'OPUS_DB_DATABASE is empty'),

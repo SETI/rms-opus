@@ -171,6 +171,13 @@ case ${OPUS_DB_BRAND} in
             echo "is empty. Set it to the database on ${OPUS_DB_HOST} that holds the OPUS schemas."
             exit 1
         fi
+        # PostgreSQL cuts a longer name to 63 bytes as it connects, without saying so,
+        # and would connect to another database whose name is those bytes.
+        if [[ $(LC_ALL=C; echo "${#OPUS_DB_DATABASE}") -gt 63 ]]; then
+            echo "OPUS_DB_DATABASE in ${SECRETS_DIR}/deploy.env is longer than the 63 bytes"
+            echo "PostgreSQL keeps of a database's name."
+            exit 1
+        fi
         ;;
     *)
         echo "OPUS_DB_BRAND in ${SECRETS_DIR}/deploy.env must be 'MySQL' or 'PostgreSQL',"

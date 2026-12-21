@@ -28,6 +28,19 @@
 #     the file when the calling shell exits. The password reaches no command line and no
 #     log. Returns 1, saying so, when the file cannot be made.
 #
+# postgresql_dbname
+#     Prints the connection option every client program is given for OPUS_DB_DATABASE:
+#     dbname= and the name in single quotes, a backslash and a single quote in it
+#     escaped by a backslash. A client program reads a --dbname holding "=", or starting
+#     postgresql:// or postgres://, as a connection string rather than a name; as the
+#     quoted value of dbname= in one, every name is read as the name it is.
+#
+# postgresql_schema_name_is_usable <schema>
+#     Returns 0 when the name is one the import can open a schema by: 1 to 63 ASCII
+#     letters, digits and underscores, which is the import's rule for an identifier and
+#     within the bytes PostgreSQL keeps of a name. Otherwise prints that it is not, and
+#     the rule, and returns 1.
+#
 # postgresql_schema_pattern <schema>
 #     Prints the schema's name as a pattern pg_dump --schema matches exactly: inside
 #     double quotes, where letters keep their case and no character is a wildcard, with a
@@ -40,9 +53,13 @@
 #     pg_dump's status.
 #
 # dumped_postgresql_schema <dump file>
-#     Prints the name of the one schema the archive holds, read from its table of
-#     contents. Returns 1, saying so on standard error, when the archive cannot be read or
-#     does not hold exactly one schema.
+#     Prints the name of the one schema the archive holds. The archive's table of
+#     contents gives the schema's entry, but writes its name and its owner's with a
+#     space between and neither quoted, so the name is read from the CREATE SCHEMA
+#     pg_restore writes for that entry alone, where it is an identifier: bare, or in
+#     double quotes with a double quote in it doubled. Returns 1, saying so on standard
+#     error, when the archive cannot be read, does not hold exactly one schema, or does
+#     not restore that entry to one CREATE SCHEMA on one line.
 #
 # postgresql_schema_exists <host> <schema>
 #     Returns 0 when OPUS_DB_DATABASE on the host has the schema, 1 when it does not, and
@@ -74,10 +91,12 @@
 #     identifier, in a statement; and inside a literal only where pg_restore writes a
 #     name as text, the regclass of pg_catalog.setval('<schema>.<sequence>', ...) and of
 #     a column default's nextval('<schema>.<sequence>'::regclass). Every other literal,
-#     body, comment and row it leaves as it is. It writes BEGIN first, and COMMIT last
-#     only once it has read pg_restore's closing comment between statements and refused
-#     nothing, so a script cut short, or refused, reaches psql with no COMMIT and is
-#     rolled back when psql's connection closes. It refuses, writing no COMMIT and
+#     body, comment and row it leaves as it is. The two names are compared as text, never
+#     as numbers. It writes BEGIN first, and COMMIT last only once it has written the
+#     target's CREATE SCHEMA in place of the source's, read pg_restore's closing comment
+#     between statements, and refused nothing, so a script cut short, refused, or
+#     creating no schema of the source's name reaches psql with no COMMIT and is rolled
+#     back when psql's connection closes. It refuses, writing no COMMIT and
 #     returning 1, a script that names the source schema anywhere it would not rename
 #     it -- in a statement, a backslash command, or a literal or body (the quoted name
 #     anywhere, or a bare name as a word of its own) -- that holds a transaction
@@ -113,6 +132,20 @@ postgresql_password_file() {
     printf '*:*:*:%s:%s\n' "${user}" "${password}" > "${PGPASSFILE}"
 }
 
+postgresql_dbname() {
+    local name=${OPUS_DB_DATABASE//\\/\\\\}
+    name=${name//\'/\\\'}
+    printf "dbname='%s'" "${name}"
+}
+
+postgresql_schema_name_is_usable() {
+    if [[ ! $1 =~ ^[A-Za-z0-9_]{1,63}$ ]]; then
+        echo "'$1' cannot name an OPUS schema: a name is 1 to 63 ASCII letters, digits"
+        echo "and underscores."
+        return 1
+    fi
+}
+
 postgresql_schema_pattern() {
     printf '"%s"' "${1//\"/\"\"}"
 }
@@ -121,7 +154,7 @@ dump_postgresql_schema() {
     local schema=$1
     local dump_file=$2
     pg_dump --host="${OPUS_DB_HOST}" --username="${OPUS_DB_USER}" \
-        --dbname="${OPUS_DB_DATABASE}" --no-password \
+        --dbname="$(postgresql_dbname)" --no-password \
         --schema="$(postgresql_schema_pattern "${schema}")" \
         --format=custom --file="${dump_file}"
 }
@@ -129,20 +162,44 @@ dump_postgresql_schema() {
 dumped_postgresql_schema() {
     local dump_file=$1
     local listing
-    local -a schemas
+    local created
+    local name
+    local -a entries
+    local -a statements
     if ! listing=$(pg_restore --list "${dump_file}"); then
         echo "ERROR: ${dump_file} is not an archive pg_restore can read." >&2
         return 1
     fi
     # A table-of-contents line is "<id>; <class> <oid> SCHEMA - <name> <owner>".
-    mapfile -t schemas < <(
-        sed -n 's/^[0-9]*; [0-9]* [0-9]* SCHEMA - \(.*\) [^ ]*$/\1/p' <<< "${listing}"
+    mapfile -t entries < <(
+        sed -n 's/^\([0-9]*\); [0-9]* [0-9]* SCHEMA - .*/\1/p' <<< "${listing}"
     )
-    if [[ ${#schemas[@]} -ne 1 ]]; then
-        echo "ERROR: ${dump_file} holds ${#schemas[@]} schemas, not one." >&2
+    if [[ ${#entries[@]} -ne 1 ]]; then
+        echo "ERROR: ${dump_file} holds ${#entries[@]} schemas, not one." >&2
         return 1
     fi
-    echo "${schemas[0]}"
+    # The list names the one entry to restore, by its id.
+    if ! created=$(pg_restore --use-list=/dev/stdin --file=- "${dump_file}" \
+        <<< "${entries[0]};"); then
+        echo "ERROR: ${dump_file} is not an archive pg_restore can read." >&2
+        return 1
+    fi
+    mapfile -t statements < <(grep '^CREATE SCHEMA ' <<< "${created}")
+    name=${statements[0]-}
+    name=${name#CREATE SCHEMA }
+    name=${name%;}
+    # A bare identifier, or one in double quotes with a double quote in it doubled.
+    if [[ ${#statements[@]} -ne 1 \
+        || ! ${name} =~ ^(\"([^\"]|\"\")+\"|[a-z_][a-z0-9_$]*)$ ]]; then
+        echo "ERROR: ${dump_file} does not say which schema it holds: its schema entry" >&2
+        echo "       restores to no CREATE SCHEMA of one line." >&2
+        return 1
+    fi
+    if [[ ${name} == \"* ]]; then
+        name=${name:1:-1}
+        name=${name//\"\"/\"}
+    fi
+    echo "${name}"
 }
 
 postgresql_schema_exists() {
@@ -152,7 +209,7 @@ postgresql_schema_exists() {
     # The name is given to psql as a variable and quoted by psql as a literal.
     if ! count=$(echo "SELECT count(*) FROM pg_namespace WHERE nspname = :'schema';" \
         | psql --host="${host}" --username="${OPUS_DB_USER}" \
-            --dbname="${OPUS_DB_DATABASE}" --no-password --no-psqlrc \
+            --dbname="$(postgresql_dbname)" --no-password --no-psqlrc \
             --tuples-only --no-align --set=ON_ERROR_STOP=1 --set=schema="${schema}"); then
         echo "ERROR: could not ask ${host} whether ${OPUS_DB_DATABASE} has ${schema}."
         return 2
@@ -189,7 +246,7 @@ postgresql_versions_fit() {
     fi
     if ! peer=$(echo "SHOW server_version_num;" \
         | psql --host="${host}" --username="${OPUS_DB_USER}" \
-            --dbname="${OPUS_DB_DATABASE}" --no-password --no-psqlrc \
+            --dbname="$(postgresql_dbname)" --no-password --no-psqlrc \
             --tuples-only --no-align --set=ON_ERROR_STOP=1) \
         || [[ ! ${peer} =~ ^[0-9]+$ ]]; then
         echo "ERROR: could not ask ${host} which PostgreSQL it runs."
@@ -484,7 +541,9 @@ rename_schema_in_restore_script() {
             literal_target = doubled(target, SQ)
             literal_quoted_source = doubled(quoted_source, SQ)
             bare = source ~ /^[a-z_][a-z0-9_$]*$/
-            renaming = source != ENVIRON["OPUS_TARGET_SCHEMA"]
+            # Each concatenated with the empty string, so compared as text: awk compares
+            # two values from the environment that look like numbers as numbers.
+            renaming = (source "") != (ENVIRON["OPUS_TARGET_SCHEMA"] "")
             at_start = 1
             print "BEGIN;"
         }
@@ -500,9 +559,10 @@ rename_schema_in_restore_script() {
             if (state == "" && at_start && line == "-- PostgreSQL database dump complete") {
                 complete = 1
             }
-            if (renaming && state == "" && at_start && (line == "CREATE SCHEMA " quoted_source ";" \
+            if (state == "" && at_start && (line == "CREATE SCHEMA " quoted_source ";" \
                 || bare && line == "CREATE SCHEMA " source ";")) {
                 print "CREATE SCHEMA " target ";"
+                created = 1
                 next
             }
             line = filtered()
@@ -518,6 +578,10 @@ rename_schema_in_restore_script() {
             }
             if (!complete || in_rows || state != "") {
                 print "ERROR: the restore script ended before pg_restore finished it." > "/dev/stderr"
+                exit 1
+            }
+            if (!created) {
+                print "ERROR: the restore script creates no schema " source "." > "/dev/stderr"
                 exit 1
             }
             print "COMMIT;"
@@ -542,8 +606,9 @@ load_postgresql_schema() {
     # first server's grants name accounts the second may not have.
     if ! pg_restore --file=- --no-owner --no-privileges --no-tablespaces "${dump_file}" \
         | rename_schema_in_restore_script "${source}" "${target}" \
-        | psql --host="${host}" --username="${OPUS_DB_USER}" --dbname="${OPUS_DB_DATABASE}" \
-            --no-password --no-psqlrc --quiet --set=ON_ERROR_STOP=1 --output=/dev/null; then
+        | psql --host="${host}" --username="${OPUS_DB_USER}" \
+            --dbname="$(postgresql_dbname)" --no-password --no-psqlrc --quiet \
+            --set=ON_ERROR_STOP=1 --output=/dev/null; then
         echo "ERROR: the load of ${target} failed, and was rolled back."
         return 1
     fi
@@ -553,9 +618,9 @@ load_postgresql_schema() {
     if ! echo "SET statement_timeout = 0;
                SELECT format('ANALYZE %I.%I', schemaname, tablename) FROM pg_tables
                WHERE schemaname = :'schema' ORDER BY tablename \\gexec" \
-        | psql --host="${host}" --username="${OPUS_DB_USER}" --dbname="${OPUS_DB_DATABASE}" \
-            --no-password --no-psqlrc --quiet --set=ON_ERROR_STOP=1 \
-            --set=schema="${target}" --output=/dev/null; then
+        | psql --host="${host}" --username="${OPUS_DB_USER}" \
+            --dbname="$(postgresql_dbname)" --no-password --no-psqlrc --quiet \
+            --set=ON_ERROR_STOP=1 --set=schema="${target}" --output=/dev/null; then
         echo "ERROR: ${target} is loaded, and PostgreSQL could not gather its statistics."
         echo "       Gather them before it is served: ANALYZE each of its tables."
         return 1
