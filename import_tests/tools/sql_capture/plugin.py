@@ -10,13 +10,16 @@ The plugin installs the hook in the pytest process and puts the directory that h
 ``sitecustomize.py`` on ``PYTHONPATH``, so that every Python process the suite starts
 records too. It records nothing about a test but its id: each statement carries
 ``PYTEST_CURRENT_TEST`` as it is sent, and a subprocess carries the value it was started
-under. About the run it records one thing, in `hook.RUN_RECORD_FILE`: pytest's base
+under. About the run it records two things, in `hook.RUN_RECORD_FILE`: pytest's base
 temporary directory, which the run's paths start with and which differs between two runs,
-so that the comparer replaces exactly that directory and not whatever looks like one.
+so that the comparer replaces exactly that directory and not whatever looks like one; and
+the run's time window, from before the first statement to after the last, so that the
+comparer masks a time only when it is the clock's during the run.
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 from pathlib import Path
@@ -31,12 +34,25 @@ STARTUP_DIRECTORY = Path(__file__).resolve().parent / 'startup'
 #: The environment variable Python reads extra import directories from.
 PYTHONPATH_ENV_VAR = 'PYTHONPATH'
 
+#: Where the run's start is kept between `pytest_configure` and `pytest_unconfigure`.
+_CLOCK_START = pytest.StashKey[tuple[str, str]]()
+
+
+def _now() -> tuple[str, str]:
+    """Return the wall-clock time as UTC and as local time, naive, in ISO format.
+
+    Returns:
+        The time in UTC, then the local time.
+    """
+    utc = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
+    return utc.isoformat(), datetime.datetime.now().isoformat()
+
 
 def pytest_configure(config: pytest.Config) -> None:
     """Start recording, in this process and in every process it starts.
 
     Parameters:
-        config: The pytest configuration, unused.
+        config: The pytest configuration, where the run's start time is kept.
 
     Raises:
         pytest.UsageError: If ``OPUS_SQL_CAPTURE_DIR`` names no directory that exists
@@ -50,6 +66,7 @@ def pytest_configure(config: pytest.Config) -> None:
         raise pytest.UsageError(f'{directory} is not a directory')
     if any(directory.glob('*.jsonl')) or (directory / hook.RUN_RECORD_FILE).exists():
         raise pytest.UsageError(f'{directory} already holds a capture')
+    config.stash[_CLOCK_START] = _now()
     hook.install_for_driver(str(directory))
     existing = os.environ.get(PYTHONPATH_ENV_VAR)
     os.environ[PYTHONPATH_ENV_VAR] = os.pathsep.join(
@@ -78,3 +95,26 @@ def _record_base_temporary_directory(
     record = {hook.RUN_RECORD_BASETEMP: spellings}
     directory = Path(os.environ[hook.CAPTURE_DIR_ENV_VAR])
     (directory / hook.RUN_RECORD_FILE).write_text(json.dumps(record) + '\n', encoding='utf-8')
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """Add the run's time window to `hook.RUN_RECORD_FILE`, once every test has finished.
+
+    A run that wrote no record, because it collected no test, gets none.
+
+    Parameters:
+        config: The pytest configuration, which holds the run's start time.
+    """
+    path = Path(os.environ[hook.CAPTURE_DIR_ENV_VAR]) / hook.RUN_RECORD_FILE
+    if _CLOCK_START not in config.stash or not path.exists():
+        return
+    start_utc, start_local = config.stash[_CLOCK_START]
+    end_utc, end_local = _now()
+    record = json.loads(path.read_text(encoding='utf-8'))
+    record[hook.RUN_RECORD_CLOCK] = {
+        hook.CLOCK_START_UTC: start_utc,
+        hook.CLOCK_START_LOCAL: start_local,
+        hook.CLOCK_END_UTC: end_utc,
+        hook.CLOCK_END_LOCAL: end_local,
+    }
+    path.write_text(json.dumps(record) + '\n', encoding='utf-8')

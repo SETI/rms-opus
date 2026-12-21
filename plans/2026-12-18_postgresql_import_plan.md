@@ -1007,3 +1007,70 @@ Fixes from review B, with evidence in `port_evidence/import_i12/fix_b/` (its REA
 - **MySQL unchanged**: I11's trace of `ff258ef0` against the worktree has every record
   the same, and `compare_traces.py` exits 0.
 - **Gates** on a snapshot: every gate passed, 6643 unit tests (6560 before the fixes).
+
+Fixes from the reviews of the import itself, with evidence in
+`port_evidence/import_i12/fix_a/` (its README).
+
+- **Capture tool.** `import_tests/tools/sql_capture/` is now five modules: `hook.py`
+  (recording), `plugin.py`, `normalize.py` (per-line normalizers, the clock window, lock
+  names), `reading.py` (a capture read back as streams, with each `LOAD DATA` file's
+  normalized digest), `timing.py` (how the scheduler-decided tests are compared) and
+  `compare.py` (the comparison and the report). The hook records each connection's
+  arguments with the password replaced by `<PASSWORD GIVEN>`, `close()`, each loaded
+  file (digest, lines, bytes, a gzip copy under `infiles/`), and an exit line per
+  process; the plugin writes the run's time window to `run.json`.
+- **What two runs of one tree differ in** (two captures of `3fdda876`): pipeline lock
+  polls (`IS_USED_LOCK` + commit), the suite's own waiting connections, killed processes'
+  last statements, which importer took which bundle (bundle ranges, process ids), the
+  mult-id race (mult ids, `disp_rank`, mult ids in loaded files and in `partables` /
+  `table_names`), a mult insert that lost its race and rolled back, and session expiry
+  times (clock plus an age). Everything else is equal once the run's window masks clock
+  readings.
+- **Timing classes.** Polling tests (7) are compared stream by stream after an explicit
+  poll allow-list; racing tests (5, incl. `test_a_deadlock_is_retryable`) in a bounded
+  form: text set, transaction-unit set, per-text parameter sets with named masks, named
+  uncompared parameter texts, one optional unit. The report counts every removal, mask
+  and exclusion per side.
+- **Clock masking** applies only to a time inside the recorded window; the mark keeps
+  zone (UTC/local), naive/aware and tz, and text layout. Without a window nothing is
+  masked. Session expiry is masked only in writes to `django_session`.
+- **Lock names** are resolved to their purpose from the schemas in the capture
+  (`register`, `generation`, `generation_sole_writer`, `importer:<n>`); others are
+  numbered per connection. `CREATE_TABLE_LOCK` is PostgreSQL's and does not appear.
+- **Rename check (PostgreSQL).** `_rename_tables_statement` reads each table's indexes,
+  foreign keys out, owned sequences and enum types (`TABLE_OBJECTS_QUERY`) and compares
+  with `named_objects(layout)`; a difference raises `ImportDBError` naming table and
+  objects before anything is renamed. A table an earlier pair produced, or one the
+  catalog lacks, is not checked.
+- **View refusal.** SQLSTATE 42P16 from `CREATE OR REPLACE VIEW` becomes an error saying
+  the view in the schema was not made from this release's `obs_general` table schema.
+- **Update text guard.** `ImportDBRows._check_assigned` (no-op base) runs before
+  `update_row` and `conditional_update`; PostgreSQL's runs `_check_text`. The first
+  update on a table now reads its write columns (cached).
+- **`bundle_number`.** Only `import_bundle.bundle_number` holds it (identity, primary
+  key, part of the `(state, size_estimate, bundle_number)` index); no other schema
+  column references it and no code casts it. Widened to `integer` through
+  `WIDENED_INTEGER_COLUMNS`; its identity sequence follows the column type.
+  `docs/user_guide_installation.rst` "The ids have signed ceilings" is outside this
+  part's paths and still names only the mult id, observation id and `obs_files.size`.
+- **Left as they are (B10):** a backslash in an enum value, and a default longer than
+  its column, are not refused by the layout.
+- **Layout refusals (B10).** `described_foreign_key` refuses a key over more than one
+  column (no packaged schema has one). `default_literal` refuses a `real` default that
+  is not finite (nan, inf) and an integer default `int()` refuses (e.g. `'1.0'`), as
+  `LayoutModelError` naming table, column and value.
+- **Locks and streams (PostgreSQL).** `_run_statement` rolls back on any exception
+  outside a transaction, interrupts included; freeing a lock and `holds_named_lock`
+  first roll back an aborted transaction; `stream_select` rolls back on a fetch error
+  or an early close outside a transaction.
+- **MySQL.** Before vs after captures: see the evidence directory `import_i12/fix_a`.
+- **Comparer allowances added from two runs of the finished tree.** A coordinator's
+  recovery pass that locks a bundle row and finds its importer not lost is a poll (a
+  connection that only opened and did that is removed whole); the suite's chunk and
+  leave-importing waits are polls; which of `test_a_deadlock_is_retryable`'s two
+  transactions is rolled back is not compared (`VICTIM_UNITS`); a session expiry given
+  as a `datetime` is masked, naive kept apart from aware.
+- **Not fixed: concurrent view creation on PostgreSQL.** Several `--join` importers can
+  each run `CREATE OR REPLACE VIEW obs_general` on a schema without the view; one fails
+  on `pg_type_typname_nsp_index`. Seen once in two 16.16 runs of the finished tree;
+  the view's creation is not under the `create_table` advisory lock.

@@ -18,9 +18,11 @@ PostgreSQL 16 has where it lacks ``JSON_TABLE``.
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any
 
 from opus_import import list_junctions
+from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.postgresql.writes import PostgreSQLWrites
 
 if TYPE_CHECKING:
@@ -71,6 +73,11 @@ class PostgreSQLReads(PostgreSQLWrites):
         outside a transaction is when the last row has been read; the caller reads every
         row before it issues another statement on this connection, as MySQL requires.
 
+        Outside a transaction a stream that ends early -- a fetch the server fails, or a
+        reader that stops and closes the generator -- rolls the read's transaction back,
+        so the connection is left idle and holds no lock on what it read. Inside one the
+        caller's transaction ends it.
+
         Parameters:
             cmd: Everything after the SELECT keyword, quoted and parameterized as
                 `general_select` requires.
@@ -82,17 +89,22 @@ class PostgreSQLReads(PostgreSQLWrites):
         Raises:
             ImportDBError: If the server rejects the query or the read fails.
         """
-        with (
-            self._operation('stream_select'),
-            self._statements('Failed in stream_select'),
-            self.conn.cursor(name=STREAM_CURSOR_NAME) as cur,
-        ):
-            self._execute('SELECT ' + cmd, param_list, cur=cur)
-            while True:
-                rows = cur.fetchmany(STREAM_FETCH_ROWS)
-                if not rows:
-                    break
-                yield from rows
+        with self._operation('stream_select'), self._statements('Failed in stream_select'):
+            try:
+                with self.conn.cursor(name=STREAM_CURSOR_NAME) as cur:
+                    self._execute('SELECT ' + cmd, param_list, cur=cur)
+                    while True:
+                        rows = cur.fetchmany(STREAM_FETCH_ROWS)
+                        if not rows:
+                            break
+                        yield from rows
+            except BaseException:
+                if not self._in_transaction:
+                    # The stream's own failure, or the reader's close, is the one to
+                    # raise; a connection too broken to roll back reports it next time.
+                    with contextlib.suppress(ImportDBError):
+                        self._rollback()
+                raise
 
     def find_column_max(self, table_name: str, column_name: str) -> Any:
         """Return the largest value in a column.

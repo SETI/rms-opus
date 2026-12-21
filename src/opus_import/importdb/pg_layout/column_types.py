@@ -41,6 +41,7 @@ no ``mult_id`` conversion and no time zone.
 from __future__ import annotations
 
 import enum
+import math
 from dataclasses import dataclass
 
 from opus_import.importdb.pg_layout.model import (
@@ -72,8 +73,13 @@ MULT_ID_COLUMN = 'id'
 INTEGER_TYPE_BY_WIDTH = {1: 'smallint', 2: 'smallint', 3: 'integer', 4: 'integer', 8: 'bigint'}
 
 #: The columns given a wider integer type than their width's, by table and column. A
-#: file's size passes the largest ``integer`` at complete scale.
-WIDENED_INTEGER_COLUMNS = {('obs_files', 'size'): 'bigint'}
+#: file's size passes the largest ``integer`` at complete scale. A bundle's number, which
+#: is never reused, is two unsigned bytes, whose values pass the largest ``smallint``; no
+#: other column holds or references it.
+WIDENED_INTEGER_COLUMNS = {
+    ('obs_files', 'size'): 'bigint',
+    ('import_bundle', 'bundle_number'): 'integer',
+}
 
 #: The largest value of each integer type the layout gives.
 INTEGER_LIMITS = {'smallint': 2**15 - 1, 'integer': 2**31 - 1, 'bigint': 2**63 - 1}
@@ -327,16 +333,31 @@ def default_literal(table: str, column: Column) -> str | None:
         for text, an enum, a decimal, a date and a date and time.
 
     Raises:
-        LayoutModelError: For a default on a binary or JSON column, which no rule writes.
+        LayoutModelError: For a default on a binary or JSON column, which no rule writes;
+            for an integer's default that is not an integer, or a floating-point one's
+            that is not a finite number, naming the value.
     """
     default = column.default
     if default is None or column.identity:
         return None
     kind = column.kind
     if kind is ValueKind.INTEGER:
-        return str(int(default))
+        try:
+            return str(int(default))
+        except ValueError:
+            raise LayoutModelError(
+                f'{table}.{column.name}: the default {default!r} is not an integer'
+            ) from None
     if kind is ValueKind.REAL:
-        return repr(float(default))
+        try:
+            number = float(default)
+        except ValueError:
+            number = math.nan
+        if not math.isfinite(number):
+            raise LayoutModelError(
+                f'{table}.{column.name}: the default {default!r} is not a finite number'
+            )
+        return repr(number)
     if kind in (
         ValueKind.TEXT,
         ValueKind.ENUM,

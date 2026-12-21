@@ -26,6 +26,7 @@ import datetime
 import functools
 import logging
 import os
+import signal
 import threading
 import time
 from dataclasses import dataclass, field
@@ -50,6 +51,11 @@ _CASE = 'session'
 
 #: How long a test waits for the server to notice something, in seconds.
 _PATIENCE_S = 15.0
+
+#: How long a test lets a statement run before interrupting it, and how long that
+#: statement would otherwise take, in seconds.
+_INTERRUPT_AFTER_S = 1.0
+_INTERRUPTED_SLEEP_S = 10
 
 #: The value of every kind the loaders read, as one row of plain SQL inserts it.
 _VALUES_ROW = '(0.118000016, \'{"b": 1, "a": [1, 2]}\', \'2024-01-02 03:04:05\')'
@@ -672,6 +678,65 @@ def test_a_lock_is_freed_when_the_server_ends_its_session(
     assert _is_free(db, name)
     with pytest.raises(ImportDBError):
         holder.holds_named_lock(name)
+
+
+def test_a_lock_is_freed_when_a_body_fails_inside_a_transaction(
+    siblings: list[ImportDBSuper], schema: str
+) -> None:
+    """`named_lock` frees the lock even when its body's failure ends the caller's transaction."""
+    holder, other = siblings
+    name = importdb.lock_name(schema, 'failed_body')
+
+    def fail_holding() -> None:
+        with holder.transaction(), holder.named_lock(name):
+            _rows(holder, f'SELECT 1 FROM {holder.quote_identifier("no_such_table")}')
+
+    with pytest.raises(ImportDBError):
+        fail_holding()
+    assert other.named_lock_holder(name) is None
+    assert _is_free(other, name)
+
+
+def test_postgresql_a_lock_is_read_and_freed_after_an_interrupted_statement(
+    siblings: list[ImportDBSuper], brand: _Brand, schema: str
+) -> None:
+    """An interrupt in a statement leaves the connection usable: the lock reads held, then frees."""
+    _only_on(brand, 'PostgreSQL')
+    holder, other = siblings
+    name = importdb.lock_name(schema, 'interrupted')
+    assert holder.try_named_lock(name)
+    timer = threading.Timer(_INTERRUPT_AFTER_S, os.kill, [os.getpid(), signal.SIGINT])
+    timer.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _rows(holder, 'SELECT pg_sleep(%s)', [_INTERRUPTED_SLEEP_S])
+    finally:
+        timer.cancel()
+    assert holder.holds_named_lock(name)
+    holder.release_named_lock(name)
+    assert other.named_lock_holder(name) is None
+
+
+def test_postgresql_a_lock_is_freed_inside_an_aborted_transaction(
+    siblings: list[ImportDBSuper], brand: _Brand, schema: str
+) -> None:
+    """A release after a failed statement in a caller's transaction frees the lock."""
+    _only_on(brand, 'PostgreSQL')
+    holder, other = siblings
+    name = importdb.lock_name(schema, 'aborted')
+    assert holder.try_named_lock(name)
+    freed: list[bool] = []
+
+    def fail_then_release() -> None:
+        with holder.transaction():
+            with pytest.raises(ImportDBError):
+                _rows(holder, 'SELECT 1/0')
+            holder.release_named_lock(name)
+            freed.append(other.named_lock_holder(name) is None)
+
+    fail_then_release()
+    assert freed == [True]
+    assert _is_free(other, name)
 
 
 # The idle timeout

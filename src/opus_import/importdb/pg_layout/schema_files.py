@@ -186,10 +186,16 @@ def described_foreign_key(key: TableKey) -> ForeignKey:
         does what the schema says.
 
     Raises:
-        LayoutModelError: If the key is not a foreign key.
+        LayoutModelError: If the key is not a foreign key, or is over more than one
+            column, which the layout does not key.
     """
     if key.kind != 'foreign' or key.references is None:
         raise LayoutModelError(f'{key.describe()} is not a foreign key')
+    if len(key.columns) > 1:
+        raise LayoutModelError(
+            f'{key.describe()}: a foreign key over more than one column is not supported on '
+            'PostgreSQL'
+        )
     referenced_table, referenced_columns = key.references
     return ForeignKey(
         columns=key.columns,

@@ -19,7 +19,10 @@ name and the definition the layout gives it:
   the layout names from the table's name to its name under the new one
   (`opus_import.importdb.pg_layout.layout.renamed_objects`), in the one transaction that
   renames every table of the set. A foreign key into a renamed table is named from the
-  table it is on and follows the renamed table by its identity.
+  table it is on and follows the renamed table by its identity. Before anything is
+  renamed, each table's objects in the catalog are compared with the ones its layout
+  gives it, and a table that differs -- one not built from these table schemas -- is
+  refused, naming what differs.
 - ``obs_general`` is the view the layout gives, replaced in place, with the served
   generation's condition when one is given.
 
@@ -39,7 +42,12 @@ from typing import TYPE_CHECKING
 from opus_import import generations, importdb
 from opus_import.importdb.definition import table_definition
 from opus_import.importdb.errors import ImportDBError
-from opus_import.importdb.pg_layout.layout import renamed_objects, view_layout
+from opus_import.importdb.pg_layout.layout import (
+    RenamedKind,
+    named_objects,
+    renamed_objects,
+    view_layout,
+)
 from opus_import.importdb.pg_layout.names import qualified, quote_literal
 from opus_import.importdb.pg_layout.schema_files import (
     created_layout,
@@ -95,6 +103,33 @@ ENUM_TYPES_QUERY = (
     "AND t.typtype = 'e' "
     'ORDER BY a.attnum'
 )
+
+#: The query for the objects of one table that a rename may rename, its indexes, its
+#: foreign keys, the sequences it owns and the enum types of its columns, each as the
+#: kind `opus_import.importdb.pg_layout.layout.RenamedKind` names and its name, with the
+#: table itself as ``TABLE`` when it exists. Each parameter is the table's qualified name.
+TABLE_OBJECTS_QUERY = (
+    "SELECT 'TABLE', c.relname FROM pg_class AS c WHERE c.oid = to_regclass(%s) "
+    'UNION ALL '
+    "SELECT 'INDEX', i.relname FROM pg_index AS x JOIN pg_class AS i ON i.oid = x.indexrelid "
+    'WHERE x.indrelid = to_regclass(%s) '
+    'UNION ALL '
+    "SELECT 'CONSTRAINT', k.conname FROM pg_constraint AS k "
+    "WHERE k.conrelid = to_regclass(%s) AND k.contype = 'f' "
+    'UNION ALL '
+    "SELECT 'SEQUENCE', s.relname FROM pg_depend AS d JOIN pg_class AS s ON s.oid = d.objid "
+    "WHERE d.refobjid = to_regclass(%s) AND d.classid = 'pg_class'::regclass "
+    "AND d.deptype IN ('a', 'i') AND s.relkind = 'S' "
+    'UNION ALL '
+    "SELECT DISTINCT 'TYPE', t.typname FROM pg_attribute AS a "
+    'JOIN pg_type AS t ON t.oid = a.atttypid '
+    'WHERE a.attrelid = to_regclass(%s) AND a.attnum > 0 AND NOT a.attisdropped '
+    "AND t.typtype = 'e'"
+)
+
+#: The SQLSTATE of ``CREATE OR REPLACE VIEW`` refused because the new view drops, renames
+#: or retypes a column the old one has.
+SQLSTATE_INVALID_TABLE_DEFINITION = '42P16'
 
 #: The SQLSTATEs of an attempt that waited too long for a lock, or was chosen to end a
 #: deadlock with a reader, which a later attempt may get past.
@@ -277,22 +312,65 @@ class PostgreSQLDDL(PostgreSQLLocks):
             in order, separated by semicolons.
 
         Raises:
-            ImportDBError: If a name is not a safe identifier.
+            ImportDBError: If a name is not a safe identifier, or a table's objects are not
+                the ones its layout gives it (`_check_table_objects`).
             ValueError: If ``schemas`` lacks a renamed table's schema, or a schema cannot
                 be laid out.
         """
         statements: list[str] = []
+        produced: set[str] = set()
         for old, new in renames:
             schema = schemas.get(old)
             if schema is None:
                 raise ValueError(f'No schema is given for {old}, which is renamed to {new}')
             old_layout = self._table_layout(table_definition(old, schema))
             new_layout = self._table_layout(table_definition(new, schema))
+            if old not in produced:
+                self._check_table_objects(old, old_layout)
+            produced.add(new)
             statements += [
                 rename_statement(self.db_schema, new_layout.name, renamed)
                 for renamed in renamed_objects(old_layout, new_layout)
             ]
         return ';\n'.join(statements)
+
+    def _check_table_objects(self, table_name: str, layout: TableLayout) -> None:
+        """Refuse to rename a table whose objects are not the ones its layout gives it.
+
+        A rename renames each object by the name the layout gives it, so a table built
+        from other table schemas -- with a key this release's schemas lack, or without one
+        they have -- would be left with objects named from its old name, or the rename
+        would fail part way. A table the catalog does not hold is left for the rename to
+        report.
+
+        Parameters:
+            table_name: The table, as the caller names it.
+            layout: Its layout under that name.
+
+        Raises:
+            ImportDBError: If the table's objects differ, naming the table and each
+                missing and unexpected object; nothing has been renamed.
+        """
+        name = qualified(self.db_schema, layout.name)
+        rows = self._execute_and_fetchall(TABLE_OBJECTS_QUERY, 'rename_tables', [name] * 5)
+        found = {(str(kind), str(object_name)) for kind, object_name in rows}
+        if (RenamedKind.TABLE.value, layout.name) not in found:
+            return
+        found.discard((RenamedKind.TABLE.value, layout.name))
+        expected = {(kind.value, object_name) for kind, object_name in named_objects(layout)}
+        if found == expected:
+            return
+        differences = [
+            *(f'missing {kind} {object_name}' for kind, object_name in sorted(expected - found)),
+            *(f'unexpected {kind} {object_name}' for kind, object_name in sorted(found - expected)),
+        ]
+        message = (
+            f'Table "{table_name}" does not hold the objects its table schema gives it '
+            f"({'; '.join(differences)}): it was not built from this release's table "
+            'schemas, so its objects cannot be renamed with it; nothing was renamed'
+        )
+        self._log_failure(message)
+        raise ImportDBError(message)
 
     def _execute_waiting_for_locks(
         self, cmd: str, what: str, *, lock_wait_timeout_s: int, attempts: int
@@ -380,7 +458,8 @@ class PostgreSQLDDL(PostgreSQLLocks):
 
         Raises:
             ImportDBError: If the server rejects the statement, or every bounded attempt
-                waited too long.
+                waited too long; when the server will not replace the view in place
+                because its columns differ, the message says so.
             ValueError: If ``attempts`` is less than 1, before anything is changed.
         """
         if attempts < 1:
@@ -397,19 +476,32 @@ class PostgreSQLDDL(PostgreSQLLocks):
             cmd = view_statement(
                 self.db_schema, view_layout(view), replace=True, condition=condition
             )
-            if lock_wait_timeout_s is not None and not self.read_only:
-                self._execute_waiting_for_locks(
-                    cmd,
-                    'CREATE VIEW obs_general',
-                    lock_wait_timeout_s=lock_wait_timeout_s,
-                    attempts=attempts,
+            try:
+                if lock_wait_timeout_s is not None and not self.read_only:
+                    self._execute_waiting_for_locks(
+                        cmd,
+                        'CREATE VIEW obs_general',
+                        lock_wait_timeout_s=lock_wait_timeout_s,
+                        attempts=attempts,
+                    )
+                    return
+                self._run(
+                    lock_wait_lifted([cmd]),
+                    failure='Failed to create the view "obs_general"',
+                    mutates=True,
                 )
-                return
-            self._run(
-                lock_wait_lifted([cmd]),
-                failure='Failed to create the view "obs_general"',
-                mutates=True,
-            )
+            except ImportDBError as e:
+                if self._sqlstate(e) != SQLSTATE_INVALID_TABLE_DEFINITION:
+                    raise
+                message = (
+                    'The view "obs_general" cannot be replaced in place: PostgreSQL '
+                    'replaces a view only when the new one keeps each column of the old, '
+                    'in its place and with its type, and the one in the schema was not '
+                    "made from this release's obs_general table schema; nothing was "
+                    f'changed: {e}'
+                )
+                self._log_failure(message)
+                raise ImportDBError(message) from e
 
     def drop_obs_general_view(self) -> None:
         """Drop the ``obs_general`` view, if the schema has it.

@@ -1731,7 +1731,8 @@ rows, the checks of what they hold, the index builds' memory, the timings and th
 settling. The type map keeps every value as MySQL stores it: an integer takes the
 signed type of its declared width (``tinyint`` and ``smallint`` ``smallint``,
 ``mediumint`` and ``int`` ``integer``, ``bigint`` ``bigint``), except
-``obs_files.size``, which is ``bigint``; a load refuses, before it reaches a server,
+``obs_files.size``, which is ``bigint``, and ``import_bundle.bundle_number``, which is
+``integer``; a load refuses, before it reaches a server,
 naming each column, a dump holding an integer, or an identity whose restart, past the
 largest its type holds; ``float`` is ``real``
 and ``double`` is ``double precision``; ``char`` and ``varchar`` are ``varchar`` and

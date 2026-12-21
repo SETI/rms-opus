@@ -36,6 +36,7 @@ from opus_import import import_util, surface_geometry, table_swap
 from opus_import.cli import _create_argument_parser
 from opus_import.context import ImportContext
 from opus_import.importdb.definition import TABLE_SCHEMA_DIR
+from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.pg_layout.column_types import APPLICATION_TEXT_COLLATION
 from opus_import.importdb.pg_layout.layout import table_layout, view_layout
 from opus_import.importdb.pg_layout.schema_files import (
@@ -482,6 +483,76 @@ def test_a_long_named_table_with_an_enum_swaps_every_name(
     finally:
         del _SYNTHETIC[f'{_LONG}__old']
     assert _catalog(credentials, schemas[0]) == _catalog(credentials, schemas[1])
+
+
+def _relations(credentials: DatabaseCredentials, schema: str) -> list[Any]:
+    """Return the name and kind of every relation of a schema, in name order."""
+    return _admin(
+        credentials,
+        'SELECT c.relname, c.relkind FROM pg_class c JOIN pg_namespace n '
+        'ON n.oid = c.relnamespace WHERE n.nspname = %s ORDER BY 1',
+        [schema],
+    )
+
+
+def _without_name_key(schema: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return a copy of a table schema whose ``name`` column carries no key."""
+    return [
+        {key: value for key, value in entry.items() if key != 'field_key'}
+        if entry.get('field_name') == 'name'
+        else dict(entry)
+        for entry in schema
+    ]
+
+
+@pytest.mark.parametrize('difference', ['missing', 'unexpected'])
+def test_a_table_whose_keys_are_not_its_schemas_is_not_swapped(
+    credentials: DatabaseCredentials,
+    db: ImportDBSuper,
+    schemas: tuple[str, str],
+    difference: str,
+) -> None:
+    """The swap names the table and the object, and renames nothing."""
+
+    s = schemas[0]
+    packaged = _schema('param_info')
+    if difference == 'missing':
+        db.create_table('param_info', _without_name_key(packaged), ignore_if_exists=False)
+        expected = 'missing INDEX param_info__name__idx'
+    else:
+        db.create_table('param_info', packaged, ignore_if_exists=False)
+        _admin(credentials, f'CREATE INDEX extra_index ON "{s}"."param_info" (label)')
+        expected = 'unexpected INDEX extra_index'
+    db.create_table('param_info__new', packaged, ignore_if_exists=False)
+    before = _relations(credentials, s)
+    with pytest.raises(ImportDBError) as raised:
+        db.rename_tables_atomically(
+            [('param_info', 'param_info__old'), ('param_info__new', 'param_info')],
+            schemas={'param_info': packaged, 'param_info__new': packaged},
+            lock_wait_timeout_s=1,
+            attempts=1,
+        )
+    message = str(raised.value)
+    assert 'Table "param_info" ' in message
+    assert expected in message
+    assert "not built from this release's table schemas" in message
+    assert _relations(credentials, s) == before
+
+
+@pytest.mark.parametrize('change', ['removed', 'moved'])
+def test_a_view_of_other_columns_is_refused_saying_why(db: ImportDBSuper, change: str) -> None:
+    """The error names the view and why PostgreSQL will not replace it in place."""
+    schema = _schema('obs_general')
+    db.create_table('obs_general', schema, ignore_if_exists=False)
+    other = [entry for entry in schema if entry.get('field_name') != 'mission_id']
+    if change == 'moved':
+        other += [entry for entry in schema if entry.get('field_name') == 'mission_id']
+    for bound in (None, 1):
+        with pytest.raises(ImportDBError) as raised:
+            db.create_obs_general_view(other, 1, lock_wait_timeout_s=bound)
+        message = str(raised.value)
+        assert message.startswith('The view "obs_general" cannot be replaced in place')
+        assert "this release's obs_general table schema" in message
 
 
 def _not_null_constraints(credentials: DatabaseCredentials, schema: str) -> list[Any]:

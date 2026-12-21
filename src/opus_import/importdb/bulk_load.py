@@ -175,8 +175,9 @@ class ImportDBBulkLoad(ImportDBRows):
                 try:
                     self._load_chunk(table_name, column_names, rows, start, end)
                 except BulkLoadRefusedError as e:
-                    # A refused statement leaves the transaction open, the guard's
-                    # statements in it, so the rows follow as INSERT statements.
+                    # A brand raises this only for a refusal that leaves the transaction
+                    # open with the guard's statements in it, as MySQL's refused LOAD DATA
+                    # does, so the rows follow as INSERT statements.
                     self._bulk_load_refused(e)
                     self.insert_rows(table_name, rows[start:end])
             else:

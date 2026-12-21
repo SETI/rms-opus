@@ -7,7 +7,7 @@ import contextlib
 import re
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import pytest
 
@@ -16,6 +16,7 @@ from opus_config.config import ImportConfig
 from opus_import import bundle_registry, cli, import_processes, import_util
 from opus_import.context import ImportContext
 from opus_import.importdb.mysql_queries import MySQLQueries
+from opus_import.importdb.super import ImportDBSuper
 from opus_import.steps import (
     do_import,
     do_import_mult,
@@ -182,13 +183,6 @@ def row_selected(row: dict[str, Any], where: str, params: list[Any]) -> bool:
     return True
 
 
-class _Selecting(Protocol):
-    """A stand-in database that answers a query by its text."""
-
-    def general_select(self, cmd: str, param_list: Any = None) -> Any:
-        """Return the query's rows."""
-
-
 class MySQLForms:
     """MySQL's form of each part of a step's own query, for a stand-in database.
 
@@ -203,14 +197,8 @@ class MySQLForms:
     folded_text = staticmethod(MySQLQueries.folded_text)
     repeated_values_query = staticmethod(MySQLQueries.repeated_values_query)
     largest_integer = staticmethod(MySQLQueries.largest_integer)
-
-    def count_nulls(
-        self: _Selecting, columns: Any, source: str, param_list: Any = None
-    ) -> list[int]:
-        """Count NULLs as `opus_import.importdb.super.ImportDBSuper.count_nulls` does."""
-        counts = ', '.join(MySQLQueries._null_count(column) for column in columns)
-        (row,) = self.general_select(f'{counts} FROM {source}', param_list)
-        return [0 if count is None else int(count) for count in row]
+    # The brand-independent method itself, over this stand-in's query forms.
+    count_nulls = ImportDBSuper.count_nulls
 
 
 class RegistryDB(MySQLForms):

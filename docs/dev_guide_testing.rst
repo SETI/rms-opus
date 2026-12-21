@@ -222,35 +222,77 @@ Compare two recordings; the exit status is 0 when they are equal and 1 when they
 an instance of: the pipeline's, Django's and the suite's own. The recording wraps the
 cursor's ``execute`` and ``executemany``, which give the statement as written -- its text
 with the placeholders, and its parameters -- and every connection method that puts a
-command on the wire, ``query``, ``commit``, ``rollback`` and the rest. A wire ``query``
-that no cursor method made is recorded as its own kind of entry, which is how a statement
-that went round the cursor would show. The plugin puts a ``sitecustomize.py`` on
-``PYTHONPATH``, so the processes the suite starts -- the pipeline's, its forked workers
+command on the wire, ``query``, ``commit``, ``rollback``, ``close`` and the rest. A wire
+``query`` that no cursor method made is recorded as its own kind of entry, which is how a
+statement that went round the cursor would show. The plugin puts a ``sitecustomize.py``
+on ``PYTHONPATH``, so the processes the suite starts -- the pipeline's, its forked workers
 and ``manage.py migrate`` -- record too, each to a file of its own, and a statement
 carries the test that was running when its process was started.
+
+**What else it records.** A connection's constructor is recorded with its arguments --
+host, user, database, options -- except a password, given by keyword or by position,
+which is recorded only as given, never its value. A ``LOAD DATA LOCAL INFILE`` statement
+is recorded with the file it reads, read before the statement runs: its SHA-256, its line
+count and its size, and a compressed copy under ``infiles/`` in the capture directory,
+kept once for each content. A process that ends normally, or through ``os._exit``, writes
+a last line saying so, so a file without one is a process that was killed. When the run
+ends the plugin adds the run's time window, in UTC and in local time, to ``run.json``.
 
 **What the comparer ignores.** Rows the server returned, and timing, which a recording
 never holds; the order in which several connections sent their statements, which is a
 race, though the order within one connection is compared; and the values that differ
-between two runs of the same code -- process ids, clock values, temporary file names, the
-order of a set -- which ``import_tests.tools.sql_capture.compare.NORMALIZERS`` lists with
-the reason for each. The run's base temporary directory, which the run's paths start
-with, is one of those values, and is not guessed at: the plugin writes the directory the
-run used, under every spelling the run may hold (resolved, and as ``--basetemp`` named
-it), to ``run.json`` in the capture directory, and the comparer replaces each
-wherever it appears, in a statement, a parameter or a process's command line, and counts
-the replacements. Two runs given different ``--basetemp`` directories therefore compare
-equal as they are. A server-wide lock's name hashes the schema's name, so it is replaced
-by a number for its first use on its connection: a change that made two locks one, or
-one lock two, shows, and a change to what a lock is named does not.
+between two runs of the same code -- process ids, temporary file names, a session's key
+and expiry, the order of a set -- which ``import_tests.tools.sql_capture.normalize``
+lists with the reason for each. The report counts how often each applied in each
+capture.
 
-The tests in ``TIMING_DEPENDENT_TESTS`` start several importers that race for the bundles
-of one schema, so which importer does what, with which ids and how many polls, is not the
-same twice, and how far one got before the test ended, or how often a poll ran, differs
-too. They are compared by the distinct statement texts they sent, and a recording that
-stopped short of the other's texts is not a difference; only each sending a text the
-other did not is. Everything else is compared statement by statement. A difference names the test, the process and the
-statements on each side.
+A time is masked only when it is the clock's: when it falls inside the run's recorded
+window, read as UTC or as local time. Its mark keeps what the code chose -- which of the
+two zones, a ``datetime`` or text, naive or aware and with which zone, and the text's
+layout -- so a naive time that became aware, or a time written in another layout, is a
+difference. A time outside the window, such as a date in the data or a cut-off the code
+computes, is compared as it was sent, and a capture with no window masks no time at all.
+A loaded file's lines are normalized the same way before their digest is compared.
+
+The run's base temporary directory, which the run's paths start with, is not guessed at:
+the plugin writes the directory the run used, under every spelling the run may hold
+(resolved, and as ``--basetemp`` named it), to ``run.json``, and the comparer replaces
+each wherever it appears, in a statement, a parameter or a process's command line. Two
+runs given different ``--basetemp`` directories therefore compare equal as they are.
+
+A server-wide lock's name hashes the schema's name and what the lock is for. Every lock
+the import takes is named back from the schemas the capture holds, so taking a different
+lock in the same place is a difference. A lock made from anything else -- one of the
+suite's own -- is numbered by its first use on its connection: a change that made two
+such locks one, or one lock two, shows; what the lock was made from does not.
+
+**The tests the scheduler decides.** A few tests start several processes or threads, and
+some of what they send is not the same twice. ``import_tests.tools.sql_capture.timing``
+names each with the reason, in one of two classes:
+
+* A *polling* test waits for something by asking again and again, or kills a process at
+  a moment it does not choose. It is compared statement by statement like any other,
+  after removing the polls on an explicit allow-list (``timing.POLLS``) and any
+  connection opened for nothing but polls; a stream of a killed process is compared up
+  to where it stopped, and must be the start of its partner.
+* A *racing* test has importers racing for bundles and for new mult ids, or two
+  transactions racing into a deadlock, so which process sends which statement, with which
+  ids and in what order, and which transaction ends how, varies. It is compared in a
+  bounded form: the set of statement texts; the set of transaction units, each the
+  statements of a connection up to and including a ``COMMIT`` or ``ROLLBACK``; and for
+  each text the set of distinct parameter lists, after masking the values the race
+  chooses (``timing.RACE_COLUMNS``, and the mult id columns of a loaded file). The
+  parameters of the texts in ``timing.RACE_PARAMETERS`` are not compared, and a mult
+  insert that lost its race and rolled back (``timing.OPTIONAL_UNITS``) may appear on one
+  side only. Of two transactions that deadlock (``timing.VICTIM_UNITS``), which one the
+  server rolled back is not compared, only that their endings are the same set on both
+  sides.
+
+The report lists the tests of each class, how many statements each allow-list entry
+removed and each mask or exclusion covered on each side, and what a racing test leaves
+uncompared: the order of its units, how many times a statement or unit was sent, the
+masked values, the excluded parameters and a deadlock's victim. A difference names the
+test, the process and the statements on each side.
 
 .. _running-the-integration-suites:
 

@@ -44,6 +44,7 @@ from opus_import.importdb.pg_layout.model import (
 from opus_import.importdb.pg_layout.names import PG_NAME_BYTES, pg_name
 from opus_import.importdb.pg_layout.schema_files import (
     created_layout,
+    described_foreign_key,
     described_schema_layout,
     described_table,
     described_table_layout,
@@ -152,10 +153,16 @@ def test_an_integer_takes_the_type_of_its_width(width: int, expected: str) -> No
     assert integer_type('t', Column('n', ValueKind.INTEGER, width=width)) == expected
 
 
-def test_the_file_size_is_widened() -> None:
-    """``obs_files.size`` is four bytes on MySQL and holds more than a signed integer."""
+def test_the_widened_columns_take_their_wider_type() -> None:
+    """``obs_files.size`` holds more than a signed integer, and a bundle's number more than a
+    signed ``smallint``."""
     size = Column('size', ValueKind.INTEGER, width=4)
     assert (integer_type('obs_files', size), integer_type('t', size)) == ('bigint', 'integer')
+    number = Column('bundle_number', ValueKind.INTEGER, width=2)
+    assert (integer_type('import_bundle', number), integer_type('t', number)) == (
+        'integer',
+        'smallint',
+    )
 
 
 def test_each_integer_type_has_its_largest_value() -> None:
@@ -221,6 +228,41 @@ def test_a_default_no_rule_writes_is_refused() -> None:
     """JSON and binary columns take no default."""
     with pytest.raises(LayoutModelError, match=r't\.j: no rule writes a default for json'):
         default_literal('t', Column('j', ValueKind.JSON, default='{}'))
+
+
+@pytest.mark.parametrize(
+    ('column', 'message'),
+    [
+        (
+            Column('r', ValueKind.REAL, width=8, default='nan'),
+            "t.r: the default 'nan' is not a finite number",
+        ),
+        (
+            Column('r', ValueKind.REAL, width=4, default='-inf'),
+            "t.r: the default '-inf' is not a finite number",
+        ),
+        (
+            Column('n', ValueKind.INTEGER, width=4, default='1.0'),
+            "t.n: the default '1.0' is not an integer",
+        ),
+    ],
+    ids=['nan', 'infinity', 'integer-with-a-fraction'],
+)
+def test_a_default_its_column_cannot_take_is_refused(column: Column, message: str) -> None:
+    """The layout's own error names the table, the column and the value."""
+    with pytest.raises(LayoutModelError) as raised:
+        default_literal('t', column)
+    assert str(raised.value) == message
+
+
+def test_a_foreign_key_over_more_than_one_column_is_refused() -> None:
+    """PostgreSQL's layout keys one column to one column."""
+    key = TableKey('foreign', ('a', 'b'), references=('obs_other', ('x', 'y')))
+    with pytest.raises(LayoutModelError) as raised:
+        described_foreign_key(key)
+    assert str(raised.value) == (
+        f'{key.describe()}: a foreign key over more than one column is not supported on PostgreSQL'
+    )
 
 
 @pytest.mark.parametrize(
@@ -458,6 +500,11 @@ def test_every_import_table_schema_is_laid_out_together() -> None:
         ('obs_general', 'obs_general_rows')
     ]
     assert layout.table('obs_files').column('size').type == 'bigint'
+    number = layout.table('import_bundle').column('bundle_number')
+    assert (number.type, number.identity_sequence) == (
+        'integer',
+        'import_bundle__bundle_number__seq',
+    )
 
 
 def test_a_foreign_key_no_index_leads_gets_one() -> None:

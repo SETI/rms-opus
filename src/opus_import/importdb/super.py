@@ -1,8 +1,8 @@
 """The database interface every import step runs through, independent of brand.
 
 `ImportDBSuper` is the class the pipeline holds; a subclass per database brand supplies
-the SQL and the driver, and `opus_import.importdb.mysql` is the implemented one. Every
-method a brand must supply is abstract, so a brand that lacks one cannot be
+the SQL and the driver: `opus_import.importdb.mysql` and `opus_import.importdb.postgresql`.
+Every method a brand must supply is abstract, so a brand that lacks one cannot be
 instantiated.
 
 The brand-independent half is built in layers, each a module of its own and each the
