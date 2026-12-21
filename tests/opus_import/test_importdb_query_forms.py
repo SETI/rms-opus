@@ -17,6 +17,7 @@ import pytest
 from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.mysql import ImportDBMySQL
 from opus_import.importdb.mysql_queries import MySQLQueries, integer_field_type_limit
+from opus_import.importdb.postgresql.connection import MAX_BOUND_PARAMETERS
 from opus_import.importdb.settings import ConnectionSettings
 from opus_import.importdb.super import ImportDBSuper, ResultRow
 
@@ -106,6 +107,18 @@ def test_repeated_values_group_by_the_column_or_its_upper_case(
         'SELECT MIN("opus_id") AS "opus_id" FROM "obs_general" "i" WHERE "i"."a" <= %s '
         'GROUP BY upper("opus_id") COLLATE "C" HAVING COUNT(*) > 1'
     )
+
+
+def test_a_list_of_values_is_a_placeholder_each_or_one_array(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MySQL's ``IN`` has a placeholder per value; PostgreSQL binds the list as one array,
+    however long it is."""
+    mysql = _SelectingMySQL(())
+    assert mysql.in_values_condition('`id`', (3, 4, 5)) == ('`id` IN (%s,%s,%s)', [3, 4, 5])
+    db, _conn = open_brand(monkeypatch)
+    ids = range(MAX_BOUND_PARAMETERS + 1)
+    assert db.in_values_condition('"id"', ids) == ('"id" = ANY(%s)', [list(ids)])
 
 
 @pytest.mark.parametrize(

@@ -130,12 +130,10 @@ def delete_duplicate_opus_ids(ctx: ImportContext) -> bool:
         q = db.quote_identifier
         for start in range(0, len(retired), db.transaction_rows):
             chunk = retired[start : start + db.transaction_rows]
-            placeholders = ','.join(['%s'] * len(chunk))
             db.update_row(
                 'obs_general',
                 {generations.REMOVED_GENERATION_COLUMN: pending},
-                f'{q("id")} IN ({placeholders})',
-                chunk,
+                *db.in_values_condition(q('id'), chunk),
             )
 
     if not db.read_only and _duplicated_rows(ctx):

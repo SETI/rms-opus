@@ -247,9 +247,13 @@ jobs:
         # built with ICU, so the import can create its ICU collation.
         image: postgres:16
         env:
-          # postgres, the image's superuser, because the suite creates and drops a
-          # schema per run and sets session_replication_role to plant rows the
-          # foreign keys would refuse.
+          # postgres, the image's superuser, so that no test skips: the suite creates and
+          # drops a schema per run and sets session_replication_role to plant rows the
+          # foreign keys would refuse, which an account granted CREATE on the database
+          # and SET on that parameter may also do; but one test changes the database's
+          # statement_timeout, which only its owner or a superuser may, and the schema
+          # comparer's tests make a foreign-data wrapper, an operator family and a
+          # publication of a whole schema, which only a superuser may.
           POSTGRES_PASSWORD: opus_import_tests
           POSTGRES_DB: opus_import_tests
         ports:

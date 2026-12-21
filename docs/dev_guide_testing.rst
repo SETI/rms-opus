@@ -117,10 +117,26 @@ database to create the schemas in, which must exist::
     OPUS_TEST_DB_USER=<user> OPUS_TEST_DB_DATABASE=<database> \
     pytest import_tests
 
-On PostgreSQL the account needs to create schemas in that database, and to set
-``session_replication_role``, which the tests that plant a row its foreign keys would
-refuse set to ``replica``: a superuser may, as may an account granted ``SET`` on that
-parameter.
+On PostgreSQL, give the suite a database of its own, one nothing else uses while the
+suite runs. Beside its schemas, a few tests reach the database itself. The test that
+kills an import waits until no session of the database names itself ``opus_import``
+(the import's ``application_name``), since one session cannot see another's schema, so
+any other import connected to the database keeps it waiting until it fails. One test
+gives the database a ``statement_timeout`` for a moment, which every session that
+connects meanwhile takes, and then puts back the setting the database had, or none.
+The schema comparer's tests make a publication, a foreign-data wrapper with its server,
+and the extension ``citext``, and remove what they made; a test that would make one the
+database already has skips and leaves it as it is.
+
+On PostgreSQL the account needs ``CREATE`` on that database, to create its schemas (and
+the comparer's publication and ``citext``), and to set ``session_replication_role``, which
+the tests that plant a row its foreign keys would refuse set to ``replica``: a superuser
+may, as may an account granted ``SET`` on that parameter. A few tests need more, and an
+account without it skips them, the reason naming what it lacks. The test that gives the
+database a ``statement_timeout`` needs the database's owner or a superuser. The schema
+comparer's test of an object of every kind, and its planted foreign table and operator
+family, need a superuser, since only a superuser may make a foreign-data wrapper, an
+operator family or a publication of a whole schema.
 
 It runs serially: the run is one long import followed by fast assertions, so ``-n`` buys
 nothing, and a session-scoped fixture under xdist would run the import once per worker

@@ -393,6 +393,17 @@ def test_postgresql_refuses_a_database_it_lacks(
         )
 
 
+#: The query for the ``statement_timeout`` the database itself gives its sessions, from
+#: ``ALTER DATABASE ... SET``: one row, its value as the setting holds it, or NULL for
+#: none.
+_DATABASE_STATEMENT_TIMEOUT = (
+    "SELECT (SELECT substr(entry, length('statement_timeout=') + 1) "
+    'FROM pg_db_role_setting s CROSS JOIN LATERAL unnest(s.setconfig) AS entry '
+    'WHERE s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()) '
+    "AND s.setrole = 0 AND entry LIKE 'statement\\_timeout=%')"
+)
+
+
 def test_postgresql_runs_a_statement_past_the_databases_own_limit(
     db_credentials: DatabaseCredentials, brand: _Brand, request: pytest.FixtureRequest
 ) -> None:
@@ -400,14 +411,22 @@ def test_postgresql_runs_a_statement_past_the_databases_own_limit(
     the connection asks for none as it connects, which outranks the database's setting, so
     a statement longer than the database's limit completes there, and is cut off in a
     connection that asks for nothing. Skips for an account that may not change the
-    database's settings, which only its owner or a superuser may. The schema is asked for
-    once the brand is known, so that on MySQL the test sends nothing."""
+    database's settings, which only its owner or a superuser may. The database's own
+    setting, if it has one, is put back afterwards, and none is left if it had none. The
+    schema is asked for once the brand is known, so that on MySQL the test sends
+    nothing."""
     _only_on(brand, 'PostgreSQL')
     import psycopg
 
     schema = request.getfixturevalue('schema')
 
     database = '"' + db_credentials.database.replace('"', '""') + '"'
+    (before,) = _admin(db_credentials, _DATABASE_STATEMENT_TIMEOUT)
+    restore = (
+        f'ALTER DATABASE {database} RESET statement_timeout'
+        if before[0] is None
+        else f"ALTER DATABASE {database} SET statement_timeout = '{before[0]}'"
+    )
     try:
         _admin(db_credentials, f"ALTER DATABASE {database} SET statement_timeout = '200ms'")
     except psycopg.errors.InsufficientPrivilege:
@@ -422,7 +441,8 @@ def test_postgresql_runs_a_statement_past_the_databases_own_limit(
         with pytest.raises(psycopg.errors.QueryCanceled):
             _admin(db_credentials, 'SELECT pg_sleep(1)')
     finally:
-        _admin(db_credentials, f'ALTER DATABASE {database} RESET statement_timeout')
+        _admin(db_credentials, restore)
+    assert _admin(db_credentials, _DATABASE_STATEMENT_TIMEOUT) == [before]
 
 
 # Failures

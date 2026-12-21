@@ -355,15 +355,15 @@ def restore_retired_rows(
     q = db.quote_identifier
     for start in range(0, len(obs_general_ids), db.transaction_rows):
         chunk = list(obs_general_ids[start : start + db.transaction_rows])
-        placeholders = ','.join(['%s'] * len(chunk))
+        among, among_params = db.in_values_condition(q('id'), chunk)
         db.retrying(
             f'Restoring the rows generation {generation} retired',
             functools.partial(
                 db.update_row,
                 'obs_general',
                 {generations.REMOVED_GENERATION_COLUMN: None},
-                f'{q("id")} IN ({placeholders}) AND {q(generations.REMOVED_GENERATION_COLUMN)}=%s',
-                [*chunk, generation],
+                f'{among} AND {q(generations.REMOVED_GENERATION_COLUMN)}=%s',
+                [*among_params, generation],
             ),
         )
 
@@ -388,12 +388,9 @@ def delete_observations(ctx: ImportContext, obs_general_ids: Sequence[int]) -> N
     other_tables = [name for name in sorted(db.table_names(prefix='obs_')) if name != 'obs_general']
     for start in range(0, len(obs_general_ids), db.transaction_rows):
         chunk = list(obs_general_ids[start : start + db.transaction_rows])
-        placeholders = ','.join(['%s'] * len(chunk))
         for table_name in other_tables:
-            db.delete_rows(
-                table_name, f'{q("obs_general_id")} IN ({placeholders})', where_params=chunk
-            )
-        db.delete_rows('obs_general', f'{q("id")} IN ({placeholders})', where_params=chunk)
+            db.delete_rows(table_name, *db.in_values_condition(q('obs_general_id'), chunk))
+        db.delete_rows('obs_general', *db.in_values_condition(q('id'), chunk))
 
 
 def _bundle_id_ranges(

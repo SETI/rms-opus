@@ -628,7 +628,7 @@ def test_a_body_table_is_created_and_swapped_by_the_layout(
     db.create_table(new, schema, ignore_if_exists=False)
     names = [part.split('"')[1] for part in _sent(conn) if part.startswith('CREATE INDEX')]
     assert any(len(name) == 63 for name in names)
-    conn.events.clear()
+    conn.clear()
     db.rename_tables_atomically(
         [(_TARGET_TABLE, f'{_TARGET_TABLE}__old'), (new, _TARGET_TABLE)],
         schemas={_TARGET_TABLE: schema, new: schema},

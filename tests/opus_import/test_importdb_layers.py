@@ -36,7 +36,8 @@ from opus_import.importdb.bulk_load import (
 from opus_import.importdb.definition import ColumnDefinition, TableDefinition
 from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.index_build import IndexStatement
-from opus_import.importdb.rows import INSERT_PACKET_ROWS
+from opus_import.importdb.mysql import ImportDBMySQL
+from opus_import.importdb.rows import INSERT_PACKET_ROWS, ImportDBRows
 from opus_import.importdb.settings import ConnectionSettings
 from opus_import.importdb.super import ImportDBSuper
 from opus_import.table_keys import TableKey, create_time_keys, declared_keys
@@ -416,6 +417,17 @@ def test_insert_rows_sends_packets_of_the_packet_size() -> None:
         ('insert', 't', ('id', 'value'), INSERT_PACKET_ROWS),
         ('insert', 't', ('id', 'value'), 1),
     ]
+
+
+def test_a_wide_tables_packets_are_the_packet_size_where_the_brand_sets_no_limit() -> None:
+    """The layer's own packet size does not depend on how many columns a row has: the
+    MySQL brand, which does not change it, sends the same rows a statement for any width."""
+    db = _db()
+    columns = [f'c{number:03}' for number in range(200)]
+    db.insert_rows('t', [dict.fromkeys(columns, 1)] * (INSERT_PACKET_ROWS + 1))
+    db.upsert_rows('t', 'c000', [dict.fromkeys(columns, 1)] * (INSERT_PACKET_ROWS + 1))
+    assert [call[-1] for call in db.calls] == [INSERT_PACKET_ROWS, 1] * 2
+    assert ImportDBMySQL._packet_rows is ImportDBRows._packet_rows
 
 
 def test_insert_rows_writes_nothing_for_no_rows_and_refuses_mixed_columns() -> None:

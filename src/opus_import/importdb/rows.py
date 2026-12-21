@@ -1,11 +1,12 @@
 """Reading and writing rows: packets of rows, updates and counters, and their simulation.
 
 `ImportDBRows` is the layer of `opus_import.importdb.super.ImportDBSuper` that writes
-rows in the shapes every brand shares. A batch of rows is split into packets of at most
-`INSERT_PACKET_ROWS` rows, each one statement the brand renders and sends
-(`ImportDBRows._insert_packet`, `ImportDBRows._upsert_packet`); an upsert's rows are
-first grouped by the columns they carry, so that every row of a packet fills the same
-columns.
+rows in the shapes every brand shares. A batch of rows is split into packets, each one
+statement the brand renders and sends (`ImportDBRows._insert_packet`,
+`ImportDBRows._upsert_packet`), of at most the rows the brand takes in one statement of
+the batch's width (`ImportDBRows._packet_rows`, `INSERT_PACKET_ROWS` unless the brand
+limits a statement's parameters); an upsert's rows are first grouped by the columns they
+carry, so that every row of a packet fills the same columns.
 
 A read-only run sends no write. Each write is logged instead, and what the run would
 have read back is answered here, the same for every brand: an update reports no rows, a
@@ -28,7 +29,8 @@ if TYPE_CHECKING:
 
 #: The most rows one statement of `ImportDBRows.insert_rows` or `ImportDBRows.upsert_rows`
 #: carries; a larger batch is written as several statements, each a packet of this many
-#: rows but the last.
+#: rows but the last. A brand that limits how many parameters a statement binds carries
+#: fewer rows of a wide table (`ImportDBRows._packet_rows`).
 INSERT_PACKET_ROWS = 1000
 
 
@@ -74,8 +76,23 @@ class ImportDBRows(ImportDBCatalog):
             )
         return res
 
+    def _packet_rows(self, column_count: int) -> int:
+        """Return the most rows one statement of `insert_rows` or `upsert_rows` carries.
+
+        `INSERT_PACKET_ROWS`, whatever the width. A packet's statement binds a parameter
+        per column per row, and a brand whose server limits how many parameters one
+        statement binds gives fewer rows of a wide table.
+
+        Parameters:
+            column_count: The columns each row of the packet carries.
+
+        Returns:
+            The rows in each packet but the last.
+        """
+        return INSERT_PACKET_ROWS
+
     def insert_rows(self, table_name: str, rows: Sequence[DBRow]) -> None:
-        """Insert multiple rows, a packet of `INSERT_PACKET_ROWS` at a time.
+        """Insert multiple rows, a packet of `_packet_rows` at a time.
 
         Parameters:
             table_name: The table.
@@ -90,8 +107,9 @@ class ImportDBRows(ImportDBCatalog):
 
         with self._operation('insert_rows'):
             column_names = sorted(rows[0].keys())
-            for start in range(0, len(rows), INSERT_PACKET_ROWS):
-                packet = rows[start : start + INSERT_PACKET_ROWS]
+            packet_rows = self._packet_rows(len(column_names))
+            for start in range(0, len(rows), packet_rows):
+                packet = rows[start : start + packet_rows]
                 for row in packet:
                     assert column_names == sorted(row.keys()), (column_names, sorted(row.keys()))
                 self._insert_packet(table_name, column_names, packet)
@@ -122,8 +140,9 @@ class ImportDBRows(ImportDBCatalog):
                 groups.setdefault(tuple(sorted(row.keys())), []).append(row)
 
             for column_names, group_rows in groups.items():
-                for start in range(0, len(group_rows), INSERT_PACKET_ROWS):
-                    packet = group_rows[start : start + INSERT_PACKET_ROWS]
+                packet_rows = self._packet_rows(len(column_names))
+                for start in range(0, len(group_rows), packet_rows):
+                    packet = group_rows[start : start + packet_rows]
                     self._upsert_packet(table_name, key_name, column_names, packet)
 
     def _check_assigned(self, table_name: str, row: DBRow) -> None:
@@ -343,7 +362,7 @@ class ImportDBRows(ImportDBCatalog):
         Parameters:
             table_name: The table.
             column_names: The columns every row carries, sorted.
-            rows: At most `INSERT_PACKET_ROWS` rows.
+            rows: At most `_packet_rows` rows.
         """
 
     @abc.abstractmethod
@@ -360,7 +379,7 @@ class ImportDBRows(ImportDBCatalog):
             table_name: The table.
             key_name: The column identifying a row, never assigned on an update.
             column_names: The columns every row carries, sorted.
-            rows: At most `INSERT_PACKET_ROWS` rows.
+            rows: At most `_packet_rows` rows.
         """
 
     @abc.abstractmethod

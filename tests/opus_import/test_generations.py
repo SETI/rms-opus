@@ -33,6 +33,8 @@ from opus_import.generations import (
 from opus_import.import_fault import IMPORT_FAULT_ENV_VAR, InjectedImportFaultError
 from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.mysql import ImportDBMySQL
+from opus_import.importdb.postgresql.connection import MAX_BOUND_PARAMETERS
+from opus_import.importdb.postgresql.queries import PostgreSQLQueries
 from opus_import.importdb.settings import ConnectionSettings
 from opus_import.importdb.super import ImportDBSuper
 from opus_import.schema_version import SCHEMA_STATE_READY, SCHEMA_VERSION
@@ -349,7 +351,7 @@ def test_an_abandon_finds_its_rows_in_one_scan_and_restores_them_by_key() -> Non
     selects: list[tuple[str, Any]] = []
     updates: list[tuple[dict[str, Any], str, list[Any]]] = []
 
-    class _DB:
+    class _DB(MySQLForms):
         transaction_rows = 2
 
         @staticmethod
@@ -381,6 +383,68 @@ def test_an_abandon_finds_its_rows_in_one_scan_and_restores_them_by_key() -> Non
     assert updates == [
         ({'removed_generation': None}, '`id` IN (%s,%s) AND `removed_generation`=%s', [3, 4, 2]),
         ({'removed_generation': None}, '`id` IN (%s) AND `removed_generation`=%s', [5, 2]),
+    ]
+
+
+def test_on_postgresql_a_chunk_of_ids_is_one_parameter_however_long() -> None:
+    """Restoring, deleting and retiring observations bind each chunk's ids as one array
+    with PostgreSQL's forms, so no statement passes the server's limit on parameters,
+    whatever ``transaction_rows`` is."""
+    ids = list(range(1, MAX_BOUND_PARAMETERS + 2))
+    sent: list[tuple[str, str, str, list[Any]]] = []
+    answers = [[(number, 'a', 'B_1', 1) for number in (3, 4, 5)], []]
+
+    class _DB(MySQLForms):
+        transaction_rows = 100_000
+        read_only = False
+        in_values_condition = PostgreSQLQueries.in_values_condition
+
+        @staticmethod
+        def quote_identifier(name: str) -> str:
+            return f'"{name}"'
+
+        @staticmethod
+        def retrying(description: str, body: Any) -> Any:
+            return body()
+
+        @staticmethod
+        def forget_table_names() -> None:
+            """Read nothing."""
+
+        @staticmethod
+        def table_names(prefix: Any = None) -> list[str]:
+            return ['obs_general', 'obs_pds']
+
+        @staticmethod
+        def table_exists(name: str) -> bool:
+            return True
+
+        @staticmethod
+        def general_select(cmd: str, params: Any = None) -> Any:
+            return answers.pop(0)
+
+        @staticmethod
+        def update_row(table: str, row: dict[str, Any], where: str, params: list[Any]) -> int:
+            sent.append(('update', table, where, params))
+            return 0
+
+        @staticmethod
+        def delete_rows(table: str, where: str, params: list[Any]) -> None:
+            sent.append(('delete', table, where, params))
+
+    ctx = make_context(db=_DB())
+    do_import_tables.restore_retired_rows(ctx, ids, 2)
+    do_import_tables.delete_observations(ctx, ids)
+    ctx.generation_state = GenerationState(
+        SCHEMA_VERSION, SCHEMA_STATE_READY, 1, 2, 'writing', False
+    )
+    ctx.import_generation = 2
+    assert do_duplicate_ids.delete_duplicate_opus_ids(ctx)
+    assert sent == [
+        ('update', 'obs_general', '"id" = ANY(%s) AND "removed_generation"=%s', [ids, 2]),
+        ('delete', 'obs_pds', '"obs_general_id" = ANY(%s)', [ids]),
+        ('delete', 'obs_general', '"id" = ANY(%s)', [ids]),
+        ('update', 'obs_general', '"id" = ANY(%s)', [[3, 4]]),
     ]
 
 

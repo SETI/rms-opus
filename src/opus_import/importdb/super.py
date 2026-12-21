@@ -592,6 +592,22 @@ class ImportDBSuper(ImportDBIndexBuild):
             The condition, with one `%s` placeholder, the pattern.
         """
 
+    def in_values_condition(self, column: str, values: Sequence[Any]) -> tuple[str, list[Any]]:
+        """Return the test that a column holds one of a list of values, and its parameters.
+
+        ``<column> IN (%s,...)``, a placeholder per value, unless the brand binds the
+        list another way: one whose server limits how many parameters a statement binds
+        binds it as one.
+
+        Parameters:
+            column: The column, quoted.
+            values: The values; at least one.
+
+        Returns:
+            The condition, and the parameters its placeholders consume, in order.
+        """
+        return f'{column} IN ({",".join(["%s"] * len(values))})', list(values)
+
     @abc.abstractmethod
     def folded_text(self, column: str) -> str:
         """Return what an ASCII column is compared, grouped and ordered by, ignoring case.

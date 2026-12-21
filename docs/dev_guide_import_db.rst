@@ -125,6 +125,7 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
             +increment_counter()
             +repoint_cart()
             #_changed_rows_update()
+            #_packet_rows()
             #_insert_packet()*
             #_upsert_packet()*
             #_update_matched_rows()*
@@ -157,6 +158,7 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
             #_wait_for_named_lock()*
             #_free_named_lock()*
             +count_nulls()
+            +in_values_condition()
             +the operations a brand writes whole()*
             +the parts of a step's queries()*
         }
@@ -391,9 +393,10 @@ is its own:
      - Run one statement that changes a table's definition.
    * - :meth:`~opus_import.importdb.rows.ImportDBRows.insert_rows` / :meth:`~opus_import.importdb.rows.ImportDBRows.upsert_rows`
      - Insert many rows, or insert them updating any whose key is already present, in
-       packets of :data:`~opus_import.importdb.rows.INSERT_PACKET_ROWS` rows, each one
-       statement of the brand's (``_insert_packet``, ``_upsert_packet``). An upsert's rows
-       are grouped by the columns they carry first.
+       packets of :data:`~opus_import.importdb.rows.INSERT_PACKET_ROWS` rows, or fewer
+       where the brand's server limits how many parameters one statement binds
+       (``_packet_rows``), each one statement of the brand's (``_insert_packet``,
+       ``_upsert_packet``). An upsert's rows are grouped by the columns they carry first.
    * - :meth:`~opus_import.importdb.bulk_load.ImportDBBulkLoad.bulk_load_rows`\ ``(table_name, rows, guard=None)``
      - Write many rows by the brand's fast path (``_load_chunk``), at most
        ``transaction_rows`` to a transaction, or as ``insert_rows`` does where the server
@@ -598,7 +601,8 @@ The other concrete members are the constructor,
 :meth:`~opus_import.importdb.connection.ImportDBConnection.failures_expected`,
 ``_simulated_count``, ``_changed_rows_update``, which gives ``conditional_update`` its
 statement and which a brand overrides where its row count is the rows matched (as
-PostgreSQL's does), the warning collector ``_make_warning_handler``, ``_restoring``,
+PostgreSQL's does), ``_packet_rows``, which a brand overrides where its server limits
+the parameters one statement binds (as PostgreSQL's does), the warning collector ``_make_warning_handler``, ``_restoring``,
 which puts back what its body changed however the body ends, and ``_operation`` with the
 ``_enter``/``_exit`` pair it runs, together with the statement members
 :ref:`dev_guide_import_db_statements` describes.
@@ -647,6 +651,11 @@ the same rows:
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.repeated_values_query`\ ``(column, source, condition)``
      - ``SELECT <c> ... GROUP BY <c> HAVING COUNT(*) > 1``
      - ``SELECT MIN(<c>) AS <c> ... GROUP BY upper(<c>) COLLATE "C" HAVING COUNT(*) > 1``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.in_values_condition`\ ``(column, values)``
+     - ``<c> IN (%s,...)``, a placeholder per value
+     - ``<c> = ANY(%s)``, the list bound as one array: a statement binds at most
+       :data:`~opus_import.importdb.postgresql.connection.MAX_BOUND_PARAMETERS`
+       parameters, which a long list of placeholders would pass
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.largest_integer`\ ``(table_name, column)``
      - The column's ``field_type``'s width, signed or not: 65,535 for ``mult.id``
      - The column's type in the application layout, which is signed: 32,767 for
@@ -1273,7 +1282,12 @@ transactions. The statements differ:
    * - ``insert_row``, ``insert_rows``
      - ``INSERT ... VALUES``
      - ``INSERT ... VALUES``; into a table with an identity column the row does not
-       give, ``RETURNING`` the identity, which ``last_insert_id`` then gives
+       give, ``RETURNING`` the identity, which ``last_insert_id`` then gives. A packet of
+       ``insert_rows``, ``upsert_rows`` or ``insert_rows_keeping_existing`` binds a
+       parameter per column per row, so of a table too wide for
+       :data:`~opus_import.importdb.rows.INSERT_PACKET_ROWS` rows within
+       :data:`~opus_import.importdb.postgresql.connection.MAX_BOUND_PARAMETERS` it
+       carries as many rows as fit
    * - ``last_insert_id``
      - ``LAST_INSERT_ID()``, the session's last generated key
      - What the connection's last ``insert_row`` returned, or 0, kept by the connection
@@ -1304,8 +1318,10 @@ transactions. The statements differ:
      - ``UPDATE ... = LAST_INSERT_ID(col + 1)``, then ``SELECT LAST_INSERT_ID()``
      - ``UPDATE ... RETURNING`` the value set
    * - ``repoint_cart``
-     - ``UPDATE`` and ``DELETE`` with ``JOIN``
-     - ``UPDATE ... FROM`` and ``DELETE ... USING``, on one cursor in one transaction
+     - ``UPDATE`` and ``DELETE`` with ``JOIN``, the OPUS ids matched under the
+       column's collation, which ignores case
+     - ``UPDATE ... FROM`` and ``DELETE ... USING``, on one cursor in one transaction,
+       the OPUS ids matched by ``folded_text``
    * - ``delete_joined_rows``
      - ``DELETE c FROM ... JOIN``
      - ``DELETE ... USING``
@@ -1446,6 +1462,8 @@ statements only in a read-only run or under ``[import] bulk_load = false``, whic
 load skips a duplicate or converts a value with a warning, which the check reads back,
 ``COPY`` fails at once with the server's error and the chunk is rolled back; the load
 also checks that the server stored every row it was sent.
+
+.. _dev_guide_import_db_type_mapping:
 
 The type mapping
 ~~~~~~~~~~~~~~~~

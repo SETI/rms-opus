@@ -1,7 +1,8 @@
 """A stand-in psycopg connection the PostgreSQL brand's unit tests construct the brand over.
 
 The stand-in records every cursor, statement, fetch, copy, commit and rollback in one
-list, in the order they happen, answers a query from rows given by the statement's
+list, in the order they happen, and each statement with its parameters in another; it
+answers a query from rows given by the statement's
 prefix, gives a statement's row count by its prefix too, and raises psycopg's own errors
 for a statement it is told to refuse: always, or as many times as it is given errors for,
 one per statement, after which the statement runs. A copy records the bytes psycopg's own
@@ -92,6 +93,7 @@ class Cursor:
 
     def execute(self, cmd: str, param_list: Any = None) -> None:
         self._conn.events.append(f'execute {cmd} {param_list}')
+        self._conn.executed.append((cmd, param_list))
         self._refuse(cmd)
         self._rows = list(
             next(
@@ -141,6 +143,8 @@ class Connection:
         # What psycopg's adapters read as their context's connection; a stand-in has none.
         self.connection = None
         self.events: list[str] = []
+        # Each statement executed and its parameters, apart, in order.
+        self.executed: list[tuple[str, Any]] = []
         self.info = Info(version, f'{version // 10000}.{version % 100}')
         self.adapters = psycopg.adapt.AdaptersMap(psycopg.adapters)
         self.closed = False
@@ -164,13 +168,14 @@ class Connection:
     def fileno() -> int:
         return 7
 
+    def clear(self) -> None:
+        """Forget every event and statement recorded so far."""
+        self.events.clear()
+        self.executed.clear()
+
     def statements(self) -> list[str]:
         """Return every statement executed, its parameters left out, in order."""
-        return [
-            event.removeprefix('execute ').rsplit(' ', 1)[0]
-            for event in self.events
-            if event.startswith('execute ')
-        ]
+        return [cmd for cmd, _params in self.executed]
 
 
 class Logger:
@@ -212,7 +217,7 @@ def open_brand(
         read_only=read_only,
         bulk_load=bulk_load,
     )
-    conn.events.clear()
+    conn.clear()
     return db, conn
 
 
