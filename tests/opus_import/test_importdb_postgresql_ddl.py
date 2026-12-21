@@ -123,8 +123,23 @@ def _packaged_schemas() -> dict[str, list[dict[str, Any]]]:
 
 
 def _sent(conn: Connection) -> list[str]:
-    """Return every statement sent, each multi-statement string split into its statements."""
-    return [part for cmd in conn.statements() for part in cmd.split(';\n')]
+    """Return every statement sent, each multi-statement string split into its statements;
+    a rename's reads of each table's objects (`_checks`) are left out."""
+    return [
+        part
+        for cmd in conn.statements()
+        if not cmd.startswith(ddl.TABLE_OBJECTS_QUERY)
+        for part in cmd.split(';\n')
+    ]
+
+
+def _checks(*tables: str) -> list[str]:
+    """Return the events of a rename's read of each table's objects, in order."""
+    return [
+        event
+        for table in tables
+        for event in query_events(ddl.TABLE_OBJECTS_QUERY, [f'"{SCHEMA}"."{table}"'] * 5)
+    ]
 
 
 def _lifted(*statements: str) -> str:
@@ -333,7 +348,7 @@ def test_a_swap_renames_every_object_the_layout_names_from_the_table(
         attempts=3,
     )
     s, t = '"opus_test"', _LONG
-    assert conn.events == statement_events(
+    assert conn.events == _checks(_LONG, f'{_LONG}__new') + statement_events(
         ';\n'.join(
             [
                 'SET LOCAL lock_timeout = 5000',
@@ -404,6 +419,79 @@ def test_the_dictionary_swap_leaves_the_foreign_key_into_contexts_alone(
     ]
 
 
+#: What the catalog holds of ``contexts`` as its layout gives it.
+_CONTEXTS_OBJECTS = [
+    ('TABLE', 'contexts'),
+    ('INDEX', 'contexts__pkey'),
+    ('INDEX', 'contexts__name__key'),
+    ('SEQUENCE', 'contexts__id__seq'),
+]
+
+
+def test_a_table_holding_its_layouts_objects_is_renamed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The catalog's objects are read first; when they are the layout's, the rename runs."""
+    conn = Connection(
+        {
+            catalog.TABLE_NAMES_QUERY: [('contexts',)],
+            ddl.TABLE_OBJECTS_QUERY: _CONTEXTS_OBJECTS,
+        }
+    )
+    db, _ = open_brand(monkeypatch, conn)
+    db.rename_tables_atomically(
+        [('contexts', 'contexts__old')],
+        schemas={'contexts': _schema('contexts')},
+        lock_wait_timeout_s=5,
+        attempts=1,
+    )
+    assert conn.events[: len(_checks('contexts'))] == _checks('contexts')
+    assert db.table_exists('contexts__old')
+
+
+@pytest.mark.parametrize(
+    ('objects', 'differences'),
+    [
+        (
+            [row for row in _CONTEXTS_OBJECTS if row[1] != 'contexts__name__key'],
+            'missing INDEX contexts__name__key',
+        ),
+        (
+            [*_CONTEXTS_OBJECTS, ('INDEX', 'contexts__label__idx')],
+            'unexpected INDEX contexts__label__idx',
+        ),
+        (
+            [*_CONTEXTS_OBJECTS[:2], ('INDEX', 'contexts__name__idx'), _CONTEXTS_OBJECTS[3]],
+            'missing INDEX contexts__name__key; unexpected INDEX contexts__name__idx',
+        ),
+    ],
+    ids=['missing', 'unexpected', 'both'],
+)
+def test_a_table_not_built_from_these_schemas_is_not_renamed(
+    monkeypatch: pytest.MonkeyPatch, objects: list[tuple[str, str]], differences: str
+) -> None:
+    """The error names the table and every object that differs; only the read was sent."""
+    logger = Logger()
+    conn = Connection(
+        {catalog.TABLE_NAMES_QUERY: [('contexts',)], ddl.TABLE_OBJECTS_QUERY: objects}
+    )
+    db, _ = open_brand(monkeypatch, conn, logger=logger)
+    with pytest.raises(ImportDBError) as raised:
+        db.rename_tables_atomically(
+            [('contexts', 'contexts__old')],
+            schemas={'contexts': _schema('contexts')},
+            lock_wait_timeout_s=5,
+            attempts=1,
+        )
+    message = str(raised.value)
+    assert message.startswith(
+        f'Table "contexts" does not hold the objects its table schema gives it ({differences})'
+    )
+    assert "it was not built from this release's table schemas" in message
+    assert message.endswith('nothing was renamed')
+    assert conn.events == _checks('contexts')
+    assert ('fatal', message) in logger.messages
+    assert db.table_exists('contexts')
+
+
 def test_a_rename_without_a_schema_is_refused_before_anything_is_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -433,8 +521,9 @@ def test_a_rename_that_waited_too_long_is_rolled_back_and_tried_again(
         lock_wait_timeout_s=5,
         attempts=2,
     )
-    cmd = conn.statements()[0]
+    cmd = conn.statements()[-1]
     assert conn.events == [
+        *_checks('contexts'),
         'open',
         f'execute {cmd} None',
         'rollback',
@@ -576,6 +665,25 @@ def test_the_view_is_replaced_for_the_served_generation_within_a_bound(
         '("obs_general_rows"."removed_generation" IS NULL OR '
         '"obs_general_rows"."removed_generation" > 7)'
     )
+
+
+@pytest.mark.parametrize('bound', [None, 5], ids=['unbounded', 'bounded'])
+def test_a_view_the_server_will_not_replace_in_place_is_refused_saying_why(
+    monkeypatch: pytest.MonkeyPatch, bound: int | None
+) -> None:
+    """The view in the schema was made from other columns; the error says so."""
+    logger = Logger()
+    refusal = psycopg.errors.InvalidTableDefinition('cannot drop columns from view')
+    prefix = 'SET LOCAL lock_timeout' if bound is not None else _LIFT
+    conn = Connection(refusals={prefix: refusal})
+    db, _ = open_brand(monkeypatch, conn, logger=logger)
+    with pytest.raises(ImportDBError) as raised:
+        db.create_obs_general_view(_schema('obs_general'), 7, lock_wait_timeout_s=bound)
+    message = str(raised.value)
+    assert message.startswith('The view "obs_general" cannot be replaced in place')
+    assert "made from this release's obs_general table schema" in message
+    assert message.endswith('cannot drop columns from view')
+    assert ('fatal', message) in logger.messages
 
 
 def test_a_view_with_no_attempts_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

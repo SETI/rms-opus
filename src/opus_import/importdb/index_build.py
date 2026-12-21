@@ -322,7 +322,10 @@ class ImportDBIndexBuild(ImportDBBulkLoad):
 
     @abc.abstractmethod
     def add_foreign_keys(self, statements: Sequence[IndexStatement]) -> list[tuple[str, float]]:
-        """Add foreign keys one at a time, without checking the rows already there.
+        """Add foreign keys one at a time.
+
+        Whether a key is checked against the rows already there is the brand's: MySQL adds
+        it unchecked and leaves orphans to the import's validation, PostgreSQL checks it.
 
         Parameters:
             statements: The statements, from `add_foreign_key_statement`.

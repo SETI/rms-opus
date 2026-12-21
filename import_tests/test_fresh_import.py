@@ -193,6 +193,54 @@ def test_every_string_column_has_the_character_set_its_schema_names(
         assert {found[key][1] for key in ascii_columns} == {C_COLLATION.name}
 
 
+#: Columns of each kind the PostgreSQL layout decides, with the type and collation the
+#: catalog must show for each, written out rather than taken from the layout.
+_POSTGRESQL_COLUMN_TYPES = {
+    ('obs_general_rows', 'id'): ('integer', ''),
+    ('mult', 'id'): ('smallint', ''),
+    ('obs_general_rows', 'planet_id'): ('smallint', ''),
+    ('obs_general_rows', 'opus_id'): ('character varying(50)', 'C'),
+    ('mult', 'label'): ('character varying(100)', 'case_accent_insensitive'),
+    ('import_bundle', 'state'): ('enum import_bundle__state', ''),
+    ('obs_wavelength', 'wavelength1'): ('real', ''),
+    ('import_bundle', 'started_at'): ('timestamp(0) with time zone', ''),
+    ('obs_files', 'size'): ('bigint', ''),
+    ('import_bundle', 'bundle_number'): ('integer', ''),
+    ('obs_preview', 'preview_images'): ('jsonb', ''),
+}
+
+
+def test_postgresql_columns_have_the_types_the_layout_promises(
+    main_run: build_run.ImportRun, db_credentials: DatabaseCredentials
+) -> None:
+    """An id, a mult id and a mult field's column, a ``c_upper`` and an ``icu_level1``
+    text, an enum, a ``real``, a date and time, a file's size, a bundle's number and a JSON
+    column, each as the catalog of the imported schema shows it."""
+    if not brand_sql.is_postgresql(db_credentials):
+        pytest.skip('PostgreSQL alone: MySQL takes its types from the schema files as written')
+    rows = golden_io.query(
+        db_credentials,
+        None,
+        'SELECT c.relname, a.attname, '
+        "CASE WHEN t.typtype = 'e' THEN 'enum ' || t.typname "
+        'ELSE format_type(a.atttypid, a.atttypmod) END, '
+        "COALESCE(o.collname, '') "
+        'FROM pg_attribute AS a '
+        'JOIN pg_class AS c ON c.oid = a.attrelid '
+        'JOIN pg_namespace AS n ON n.oid = c.relnamespace '
+        'JOIN pg_type AS t ON t.oid = a.atttypid '
+        'LEFT JOIN pg_collation AS o ON o.oid = a.attcollation '
+        "WHERE n.nspname = %s AND c.relkind IN ('r', 'p') AND a.attnum > 0 "
+        'AND NOT a.attisdropped',
+        [main_run.schema],
+    )
+    found = {
+        (str(table), str(column)): (str(kind), str(collation))
+        for table, column, kind, collation in rows
+    }
+    assert {key: found.get(key) for key in _POSTGRESQL_COLUMN_TYPES} == _POSTGRESQL_COLUMN_TYPES
+
+
 #: The data type PostgreSQL's ``information_schema`` gives a schema file's string kind.
 _POSTGRESQL_STRING_TYPES = {
     'varchar': 'character varying',

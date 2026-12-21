@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 try:
     import psycopg
     import psycopg.adapt
+    import psycopg.pq
     from psycopg.postgres import types as postgres_types
     from psycopg.types.datetime import TimestamptzLoader
 
@@ -407,7 +408,10 @@ class PostgreSQLConnection(ImportDBSuper):
         PostgreSQL refuses every statement after a failed one until the transaction ends,
         so a statement that fails outside `transaction` ends the transaction psycopg
         opened for it at once: the connection goes on as a MySQL one does after a failed
-        statement. Inside `transaction` the transaction's own rollback ends it.
+        statement. That holds for whatever leaves the statement, the server's error or an
+        interrupt such as `KeyboardInterrupt`, which psycopg meets by canceling the
+        statement on the server: the failure is raised unchanged once the transaction is
+        rolled back. Inside `transaction` the transaction's own rollback ends it.
 
         A ``COPY ... FROM STDIN`` given `CopyRows` in place of its parameters writes
         them through psycopg's copy API, each value dumped by the connection's adapters
@@ -421,6 +425,7 @@ class PostgreSQLConnection(ImportDBSuper):
 
         Raises:
             psycopg.Error: If the server rejects it.
+            BaseException: Whatever else ends the statement, as it was raised.
         """
         try:
             if isinstance(param_list, CopyRows):
@@ -429,13 +434,29 @@ class PostgreSQLConnection(ImportDBSuper):
                         copy.write_row(row)
             else:
                 cur.execute(cmd, param_list)
-        except psycopg.Error:
+        except BaseException:
             if not self._in_transaction:
                 # The statement's failure is the one to report; a connection too broken
                 # to roll back reports it on the next statement.
                 with contextlib.suppress(psycopg.Error):
                     self.conn.rollback()
             raise
+
+    def _end_aborted_transaction(self) -> None:
+        """Roll back the session's transaction if the server has aborted it.
+
+        A transaction a statement failed in can only end in a rollback, and until it does
+        the server refuses every statement, a session's own such as freeing an advisory
+        lock among them. What the session holds beyond the transaction, its advisory locks,
+        is untouched. A connection in any other state is left as it is.
+
+        Raises:
+            ImportDBError: If the server does not roll it back.
+        """
+        if self.conn is not None and (
+            self.conn.info.transaction_status == psycopg.pq.TransactionStatus.INERROR
+        ):
+            self._rollback()
 
     def _translate_error(self, error: Exception) -> ImportDBError | None:
         """Return an `ImportDBError` for a psycopg error, which it is raised from.

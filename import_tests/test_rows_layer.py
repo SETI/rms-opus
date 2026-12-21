@@ -25,6 +25,7 @@ import functools
 import json
 import logging
 import os
+from collections.abc import Generator
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -48,6 +49,10 @@ if TYPE_CHECKING:
 
 #: The suffix of the schemas this module's tests create.
 _CASE = 'rows'
+
+#: How long a second connection waits for a table lock, in milliseconds, where a test
+#: asserts that nothing holds one.
+_SHORT_LOCK_WAIT_MS = 2000
 
 #: A table of every kind of column the layout gives, keyed on ``id``.
 _KINDS: list[dict[str, Any]] = [
@@ -444,6 +449,21 @@ def test_postgresql_refuses_text_its_column_class_cannot_hold(
     assert _rows(db, f'{q("id")} FROM {q("kinds")} ORDER BY {q("id")}') == [(1,), (2,)]
 
 
+@pytest.mark.parametrize('method', ['update_row', 'conditional_update'])
+def test_postgresql_refuses_an_update_assigning_text_its_column_class_cannot_hold(
+    credentials: DatabaseCredentials, db: ImportDBSuper, method: str
+) -> None:
+    """The update fails naming the column, and the stored row keeps its value."""
+    if not _is_postgresql(credentials):
+        pytest.skip('MySQL compares such text as its collation does')
+    db.create_table('kinds', _KINDS, ignore_if_exists=False)
+    db.insert_row('kinds', {'id': 1, 'code': 'OK'})
+    q = db.quote_identifier
+    with pytest.raises(ImportDBError, match='its c_upper column "code" ends in a space'):
+        getattr(db, method)('kinds', {'code': 'AB '}, f'{q("id")} = %s', [1])
+    assert _rows(db, f'{q("code")} FROM {q("kinds")}') == [('OK',)]
+
+
 def _sink_context(db: ImportDBSuper) -> ImportContext:
     """Return a context of the pipeline's defaults on `db`, importing bundle ``B_1``."""
     ctx = ImportContext(args=_create_argument_parser().parse_args([]), logger=_logger())
@@ -556,6 +576,69 @@ def test_a_streamed_read_returns_every_row_in_order(
         )
     )
     assert [tuple(row) for row in streamed] == [(number, number * 2) for number in range(3, 26)]
+
+
+def _stream_table(db: ImportDBSuper, monkeypatch: pytest.MonkeyPatch) -> int:
+    """Create a counter table of more rows than one fetch reads, ``n`` 0 in one late row.
+
+    Returns:
+        The server's id for the connection's session, read before any stream.
+    """
+    from opus_import.importdb.postgresql import reads
+
+    monkeypatch.setattr(reads, 'STREAM_FETCH_ROWS', 7)
+    db.create_table('counter', _COUNTER, ignore_if_exists=False)
+    db.insert_rows('counter', [{'id': number, 'n': number % 20} for number in range(1, 26)])
+    return int(_rows(db, 'pg_backend_pid()')[0][0])
+
+
+def _assert_idle_holding_nothing(db: ImportDBSuper, backend: int) -> None:
+    """Assert that a session is idle outside a transaction and another may alter its table.
+
+    Parameters:
+        db: The connection whose session is checked; a sibling is opened to check it.
+        backend: The session's id on the server.
+    """
+    other = db.open_sibling_connection()
+    try:
+        state = _rows(other, 'state FROM pg_stat_activity WHERE pid = %s', [backend])
+        assert state == [('idle',)]
+        other.run_ddl(f"SET lock_timeout = '{_SHORT_LOCK_WAIT_MS}ms'")
+        other.run_ddl('ALTER TABLE counter ADD COLUMN altered integer')
+    finally:
+        other.close()
+
+
+def test_postgresql_a_stream_that_fails_in_a_fetch_leaves_the_connection_idle(
+    credentials: DatabaseCredentials, db: ImportDBSuper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure past the first fetch is the import's error, and the next statement runs."""
+    if not _is_postgresql(credentials):
+        pytest.skip("MySQL's streamed read fails as the statement does")
+    backend = _stream_table(db, monkeypatch)
+    q = db.quote_identifier
+    streamed: list[Any] = []
+    with pytest.raises(ImportDBError, match='division by zero'):
+        streamed.extend(db.stream_select(f'100 / {q("n")} FROM {q("counter")} ORDER BY {q("id")}'))
+    assert len(streamed) == 14
+    _assert_idle_holding_nothing(db, backend)
+    assert _rows(db, f'COUNT(*) FROM {q("counter")}') == [(25,)]
+
+
+def test_postgresql_a_stream_closed_early_leaves_the_connection_idle(
+    credentials: DatabaseCredentials, db: ImportDBSuper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream its reader stops holds no lock on the table it read."""
+    if not _is_postgresql(credentials):
+        pytest.skip("MySQL's streamed read holds the connection until it is read through")
+    backend = _stream_table(db, monkeypatch)
+    q = db.quote_identifier
+    stream = db.stream_select(f'{q("id")} FROM {q("counter")} ORDER BY {q("id")}')
+    assert isinstance(stream, Generator)
+    assert tuple(next(stream)) == (1,)
+    stream.close()
+    _assert_idle_holding_nothing(db, backend)
+    assert _rows(db, f'COUNT(*) FROM {q("counter")}') == [(25,)]
 
 
 def test_a_junction_mismatch_is_counted_from_either_side(db: ImportDBSuper) -> None:

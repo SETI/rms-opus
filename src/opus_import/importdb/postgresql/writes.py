@@ -239,6 +239,18 @@ class PostgreSQLWrites(PostgreSQLKeys):
                 self._log_failure(message)
                 raise ImportDBError(message)
 
+    def _check_assigned(self, table_name: str, row: DBRow) -> None:
+        """Refuse an update whose text a ``c_upper`` or ``icu_level1`` column cannot hold.
+
+        Parameters:
+            table_name: The table.
+            row: The values to assign, keyed by column name.
+
+        Raises:
+            ImportDBError: For the first value that does not fit (`_check_text`).
+        """
+        self._check_text(table_name, [row])
+
     # Inserts and upserts.
 
     def _values_clause(

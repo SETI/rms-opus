@@ -223,7 +223,9 @@ def test_upsert_updates_the_row_it_finds(
     This is the update half of the upsert the documented re-import mode runs on, and the
     half a database that starts empty never reaches.
     """
-    table, key, column, (first, second) = _UPSERT_CASES[db_credentials.brand]
+    table, key, column, (first, second) = brand_sql.by_brand(
+        db_credentials, mysql=_UPSERT_CASES['MySQL'], postgresql=_UPSERT_CASES['PostgreSQL']
+    )
     ctx = _import_context()
     schema = import_util.read_schema_for_table(ctx, table)
     assert schema is not None
@@ -317,7 +319,11 @@ def test_a_child_row_of_a_pending_only_observation_is_found_by_its_bundle(
     """The view hides a generation it does not serve, and the helper asks the base table,
     so a child row of an observation only a pending generation holds is reported."""
     schema = import_db.db_schema
-    for statement in _PENDING_ONLY_OBSERVATION[db_credentials.brand]:
+    for statement in brand_sql.by_brand(
+        db_credentials,
+        mysql=_PENDING_ONLY_OBSERVATION['MySQL'],
+        postgresql=_PENDING_ONLY_OBSERVATION['PostgreSQL'],
+    ):
         golden_io.execute(db_credentials, schema, statement)
     holding = golden_io.tables_holding_bundle(
         db_credentials, schema, ['obs_general', 'obs_pds'], 'B_1'

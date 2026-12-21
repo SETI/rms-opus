@@ -126,6 +126,17 @@ class ImportDBRows(ImportDBCatalog):
                     packet = group_rows[start : start + INSERT_PACKET_ROWS]
                     self._upsert_packet(table_name, key_name, column_names, packet)
 
+    def _check_assigned(self, table_name: str, row: DBRow) -> None:
+        """Refuse, before an update is sent, a value the brand's column cannot hold.
+
+        Every value is accepted here; a brand whose columns refuse values the server
+        would store differently checks them.
+
+        Parameters:
+            table_name: The table.
+            row: The values to assign, keyed by column name.
+        """
+
     def _update_statement(self, table_name: str, column_names: Sequence[str], where: str) -> str:
         """Return an ``UPDATE`` that assigns columns of the rows a WHERE clause selects.
 
@@ -169,9 +180,11 @@ class ImportDBRows(ImportDBCatalog):
             when the statement is not sent.
 
         Raises:
-            ImportDBError: If the server rejects the statement.
+            ImportDBError: If a value is one the brand refuses to assign
+                (`_check_assigned`), or the server rejects the statement.
         """
         with self._operation('insert_row'):
+            self._check_assigned(table_name, row)
             column_names = sorted(row.keys())
             cmd = self._update_statement(table_name, column_names, where)
             param_list = [row[name] for name in column_names] + list(where_params or [])
@@ -199,8 +212,10 @@ class ImportDBRows(ImportDBCatalog):
             met the condition. A read-only run sends nothing and returns -1.
 
         Raises:
-            ImportDBError: If the server rejects the statement.
+            ImportDBError: If a value is one the brand refuses to assign
+                (`_check_assigned`), or the server rejects the statement.
         """
+        self._check_assigned(table_name, row)
         cmd, params = self._changed_rows_update(table_name, row, where, where_params)
         if self._simulates_writes():
             self._execute(cmd, params, mutates=True)

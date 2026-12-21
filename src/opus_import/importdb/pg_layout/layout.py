@@ -489,6 +489,30 @@ def renamed_objects(old: TableLayout, new: TableLayout) -> list[RenamedObject]:
     return [RenamedObject(kind, o, n) for kind, o, n in pairs if o != n]
 
 
+def named_objects(layout: TableLayout) -> frozenset[tuple[RenamedKind, str]]:
+    """Return every object a table's layout gives the table besides the table itself.
+
+    These are the objects a rename of the table may rename (`renamed_objects`), each
+    whether or not its name changes: the primary key's index, the indexes and ``upper()``
+    twins, the foreign keys on the table, the identity sequence and the enum types.
+
+    Parameters:
+        layout: The table's layout.
+
+    Returns:
+        Each object's kind and name.
+    """
+    found = {(RenamedKind.INDEX, layout.primary_key_name)}
+    found.update((RenamedKind.INDEX, index.name) for index in layout.indexes + layout.upper_twins)
+    found.update((RenamedKind.CONSTRAINT, key.name) for key in layout.foreign_keys)
+    for column in layout.columns:
+        if column.identity_sequence is not None:
+            found.add((RenamedKind.SEQUENCE, column.identity_sequence))
+        if len(column.enum_values) > 0:
+            found.add((RenamedKind.TYPE, column.type))
+    return frozenset(found)
+
+
 #: An object of a table's layout that is named from the table.
 _Named = IndexLayout | ForeignKeyLayout
 

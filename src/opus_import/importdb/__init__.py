@@ -3,9 +3,7 @@
 `get_db` is the only way the pipeline opens a database: it dispatches on the brand named
 in the configuration and returns an `opus_import.importdb.super.ImportDBSuper`, so no
 step module names a brand. The brands are MySQL (`opus_import.importdb.mysql`) and
-PostgreSQL (`opus_import.importdb.postgresql`), which implements the connection, the
-catalog's reads, the named locks and the tables' definitions and keys, and raises
-`NotImplementedError` for every other operation.
+PostgreSQL (`opus_import.importdb.postgresql`), each implementing every operation.
 """
 
 from __future__ import annotations

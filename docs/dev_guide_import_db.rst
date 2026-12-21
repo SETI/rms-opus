@@ -727,15 +727,16 @@ nothing to a server.
 :mod:`~opus_import.importdb.pg_layout.column_types`
     The types. An integer takes the signed type of its declared width, whatever the
     source's sign: one or two bytes ``smallint``, three or four ``integer``, eight
-    ``bigint``; ``obs_files.size`` alone is ``bigint`` (``WIDENED_INTEGER_COLUMNS``). A
-    value past the type's largest (``INTEGER_LIMITS``) is refused by whatever writes
-    it, never widened into. In the application layout a column's class gives its type
-    and collation: a mult field's text column takes the type of ``mult.id``; any other
-    text column limited to ASCII or of a string-search field is ``c_upper``, collation
-    ``"C"``; other text is ``icu_level1``, the nondeterministic ICU collation
-    ``case_accent_insensitive`` (locale ``und-u-ks-level1``) created in the schema; a
-    date and time is ``timestamp with time zone``. A layout of one collation gives
-    every text column that collation and no class.
+    ``bigint``; ``obs_files.size`` is ``bigint`` and ``import_bundle.bundle_number``
+    ``integer`` (``WIDENED_INTEGER_COLUMNS``). A value past the type's largest
+    (``INTEGER_LIMITS``) is refused by whatever writes it, never widened into. In the
+    application layout a column's class gives its type and collation: a mult field's
+    text column takes the type of ``mult.id``; any other text column limited to ASCII
+    or of a string-search field is ``c_upper``, collation ``"C"``; other text is
+    ``icu_level1``, the nondeterministic ICU collation ``case_accent_insensitive``
+    (locale ``und-u-ks-level1``) created in the schema; a date and time is
+    ``timestamp with time zone``. A layout of one collation gives every text column
+    that collation and no class.
 :mod:`~opus_import.importdb.pg_layout.layout`
     The rules over a whole schema: each table's columns, primary key, indexes in the
     description's order, ``upper()`` twins (every index on a ``c_upper`` column in the
@@ -1156,7 +1157,13 @@ database's, where ``GET_LOCK``'s is the server's, so two databases on one server
 separate locks of one name -- two schemas of one database share every lock that names
 them both, as two MySQL schemas on one server do; and freeing a lock the connection does
 not hold sends a warning to the client, which the import discards, where MySQL returns
-NULL silently.
+NULL silently. An advisory lock is the session's, not the transaction's, but PostgreSQL
+refuses every statement in a transaction a statement failed in: so freeing a lock, and
+asking whether this connection holds one, first rolls back a transaction the server has
+aborted, and a lock is freed whatever its body left the transaction in. A statement that
+fails outside a transaction, by the server's error or by an interrupt such as
+:exc:`KeyboardInterrupt`, has its transaction rolled back before the failure is raised
+as it was.
 
 **Tables, as the layout gives them.** Every object a table is created with has the type,
 the name and the definition the PostgreSQL layout gives it
@@ -1190,7 +1197,13 @@ and none is the name it has under the final one, which
 ``tests/opus_import/test_importdb_postgresql_ddl.py`` checks. A foreign key into a
 renamed table is named from the table it is on and follows the renamed table by its
 identity, as on MySQL. Every object the layout names must exist, so an observation or
-mult table is renamed only once finalization has built its keys. From PostgreSQL 18 a
+mult table is renamed only once finalization has built its keys. Before anything is
+renamed, ``_check_table_objects`` reads each table's indexes, foreign keys out of it,
+owned sequences and enum types from the catalog and compares them with the ones its
+layout gives it (:func:`~opus_import.importdb.pg_layout.layout.named_objects`): a table
+that lacks one or holds another was not built from this release's table schemas, and
+the rename fails naming the table and each missing and unexpected object, with nothing
+renamed. From PostgreSQL 18 a
 ``NOT NULL`` column carries a constraint named ``<table>_<column>_not_null`` from the
 name the table had when it was created; a rename leaves it, since no statement names it
 and its name is the table's own, where PostgreSQL 16 and 17 record none. A table created
@@ -1210,7 +1223,10 @@ next statement finds the new table under the name.
 **The view.** ``create_obs_general_view`` replaces ``obs_general`` with the layout's view
 of ``obs_general_rows`` (``CREATE OR REPLACE VIEW`` run as its invoker), with the served
 generation's condition when one is given; ``drop_obs_general_view`` drops it when the
-schema has it.
+schema has it. PostgreSQL replaces a view in place only when the new one keeps each
+column of the old, in its place and with its type; when it refuses, the failure says
+that the view in the schema was not made from this release's ``obs_general`` table
+schema.
 
 **Keys.** ``read_table_keys`` reads ``pg_index`` and ``pg_constraint``: an index whose
 every part is a column is a primary, unique or plain key, and an ``upper()`` twin, whose
@@ -1279,7 +1295,8 @@ transactions. The statements differ:
      - ``DELETE c FROM ... JOIN``
      - ``DELETE ... USING``
 
-Before any row is sent, its text is checked against the class of each column it fills
+Before any row is sent, and before an update sends the values it assigns, the text is
+checked against the class of each column it fills
 (:func:`~opus_import.importdb.postgresql.writes.text_problem`): a ``c_upper`` or
 ``icu_level1`` column holds ASCII alone, and a ``c_upper`` column no value that ends in a
 space, since its collation would compare such text otherwise than MySQL's does. A value
@@ -1299,7 +1316,10 @@ update leaves ``last_insert_id`` as it was; and ``SUM`` over a ``smallint`` or
 read as above. ``stream_select`` declares the query as a server-side cursor
 (:data:`~opus_import.importdb.postgresql.reads.STREAM_CURSOR_NAME`) and fetches
 :data:`~opus_import.importdb.postgresql.reads.STREAM_FETCH_ROWS` rows at a time, as
-MySQL's unbuffered cursor streams them. ``list_junction_mismatches`` reads each list as
+MySQL's unbuffered cursor streams them. Outside a transaction, a stream that ends early
+-- a fetch the server fails, or a reader that closes it -- rolls its transaction back,
+so the connection is left idle and holds no lock on what it read.
+``list_junction_mismatches`` reads each list as
 rows with ``jsonb_array_elements``, each element cast to an integer, in place of
 MySQL's ``JSON_TABLE``, and a column holding JSON that is not an array fails the
 comparison. ``lock_row`` and ``lock_first_row`` are ``SELECT ...

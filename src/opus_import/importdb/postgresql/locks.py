@@ -113,15 +113,32 @@ class PostgreSQLLocks(PostgreSQLCatalog):
     def _free_named_lock(self, name: str) -> None:
         """Free a lock `_wait_for_named_lock` took, with ``pg_advisory_unlock``.
 
+        A transaction the server has aborted is rolled back first
+        (`_end_aborted_transaction`), so the lock is freed whatever state the body left
+        the connection's transaction in.
+
         Parameters:
             name: The lock's name.
 
         Raises:
             ImportDBError: If the server rejects the query.
         """
-        self._execute_and_fetchall(
-            'SELECT pg_advisory_unlock(%s::bigint)', 'named_lock', [advisory_lock_key(name)]
-        )
+        self._unlock(name, 'named_lock')
+
+    def _unlock(self, name: str, func_name: str) -> None:
+        """Free one hold of a lock with ``pg_advisory_unlock``, ending an aborted transaction first.
+
+        Parameters:
+            name: The lock's name.
+            func_name: The calling method's name, for the failure message.
+
+        Raises:
+            ImportDBError: If the server rejects the rollback or the query.
+            ValueError: If the name does not end as `opus_import.importdb.lock_name`'s do.
+        """
+        key = advisory_lock_key(name)
+        self._end_aborted_transaction()
+        self._execute_and_fetchall('SELECT pg_advisory_unlock(%s::bigint)', func_name, [key])
 
     def try_named_lock(self, name: str) -> bool:
         """Take the lock with ``pg_try_advisory_lock``, which does not wait.
@@ -144,19 +161,25 @@ class PostgreSQLLocks(PostgreSQLCatalog):
     def release_named_lock(self, name: str) -> None:
         """Free a lock `try_named_lock` took on this connection, with ``pg_advisory_unlock``.
 
+        A transaction the server has aborted is rolled back first
+        (`_end_aborted_transaction`): the lock is the session's, and is freed whatever
+        state the connection's transaction is in.
+
         Parameters:
             name: The lock's name.
 
         Raises:
-            ImportDBError: If the server rejects the query.
+            ImportDBError: If the server rejects the rollback or the query.
             ValueError: If the name does not end as `opus_import.importdb.lock_name`'s do.
         """
-        self._execute_and_fetchall(
-            'SELECT pg_advisory_unlock(%s::bigint)', 'release_named_lock', [advisory_lock_key(name)]
-        )
+        self._unlock(name, 'release_named_lock')
 
     def holds_named_lock(self, name: str) -> bool:
         """Return whether ``pg_locks`` shows the lock granted to this connection's backend.
+
+        A transaction the server has aborted is rolled back first
+        (`_end_aborted_transaction`), so the answer does not depend on the state of the
+        connection's transaction.
 
         Parameters:
             name: The lock's name.
@@ -169,9 +192,9 @@ class PostgreSQLLocks(PostgreSQLCatalog):
             ImportDBError: If the query fails, as it does once the connection is gone.
             ValueError: If the name does not end as `opus_import.importdb.lock_name`'s do.
         """
-        held = self._execute_and_fetchall(
-            HOLDS_QUERY, 'holds_named_lock', [advisory_lock_key(name)]
-        )
+        key = advisory_lock_key(name)
+        self._end_aborted_transaction()
+        held = self._execute_and_fetchall(HOLDS_QUERY, 'holds_named_lock', [key])
         return bool(held) and held[0][0] is True
 
     def named_lock_holder(self, name: str) -> int | None:

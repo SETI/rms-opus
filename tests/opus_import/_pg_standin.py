@@ -32,10 +32,11 @@ SCHEMA = 'opus_test'
 
 
 class Info:
-    """A connection's information: the server's version, as a number and as text."""
+    """A connection's information: the server's version, and the state of its transaction."""
 
     def __init__(self, version: int, text: str) -> None:
         self.server_version = version
+        self.transaction_status = psycopg.pq.TransactionStatus.IDLE
         self._text = text
 
     def parameter_status(self, name: str) -> str | None:
@@ -77,8 +78,10 @@ class Cursor:
             if not cmd.startswith(prefix):
                 continue
             if not isinstance(refusal, list):
+                self._conn.info.transaction_status = psycopg.pq.TransactionStatus.INERROR
                 raise refusal
             if refusal:
+                self._conn.info.transaction_status = psycopg.pq.TransactionStatus.INERROR
                 raise refusal.pop(0)
 
     def _count(self, cmd: str, default: int) -> int:
@@ -128,7 +131,7 @@ class Connection:
     def __init__(
         self,
         answers: dict[str, list[tuple[Any, ...]]] | None = None,
-        refusals: dict[str, Exception | list[Exception]] | None = None,
+        refusals: dict[str, BaseException | list[Exception]] | None = None,
         version: int = 160016,
         rowcounts: dict[str, int] | None = None,
     ) -> None:
@@ -147,9 +150,11 @@ class Connection:
 
     def commit(self) -> None:
         self.events.append('commit')
+        self.info.transaction_status = psycopg.pq.TransactionStatus.IDLE
 
     def rollback(self) -> None:
         self.events.append('rollback')
+        self.info.transaction_status = psycopg.pq.TransactionStatus.IDLE
 
     def close(self) -> None:
         self.events.append('disconnect')

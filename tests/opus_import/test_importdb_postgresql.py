@@ -287,6 +287,19 @@ def test_a_failed_statement_outside_a_transaction_is_rolled_back_at_once(
     assert conn.events == ['open', 'execute BAD None', 'rollback', 'close']
 
 
+def test_an_interrupted_statement_outside_a_transaction_is_rolled_back_and_reraised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An interrupt leaves the connection idle and reaches the caller unchanged."""
+    db, conn = open_brand(monkeypatch)
+    interrupt = KeyboardInterrupt()
+    conn.refusals = {'SLOW': interrupt}
+    with pytest.raises(KeyboardInterrupt) as raised:
+        db.run_ddl('SLOW')
+    assert raised.value is interrupt
+    assert conn.events == ['open', 'execute SLOW None', 'rollback', 'close']
+
+
 def test_a_failed_statement_inside_a_transaction_is_left_to_the_transaction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -622,6 +635,36 @@ def test_a_release_frees_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
     db, conn = open_brand(monkeypatch)
     db.release_named_lock(_LOCK)
     assert conn.events == query_events('SELECT pg_advisory_unlock(%s::bigint)', [_KEY])
+
+
+@pytest.mark.parametrize(
+    ('method', 'query'),
+    [
+        ('release_named_lock', 'SELECT pg_advisory_unlock(%s::bigint)'),
+        ('_free_named_lock', 'SELECT pg_advisory_unlock(%s::bigint)'),
+        ('holds_named_lock', locks.HOLDS_QUERY),
+    ],
+    ids=['release', 'free', 'holds'],
+)
+def test_a_lock_is_reached_past_an_aborted_transaction(
+    monkeypatch: pytest.MonkeyPatch, method: str, query: str
+) -> None:
+    """A transaction the server aborted is rolled back before the lock's query."""
+    db, conn = open_brand(monkeypatch)
+    conn.info.transaction_status = psycopg.pq.TransactionStatus.INERROR
+    getattr(db, method)(_LOCK)
+    assert conn.events == ['rollback', *query_events(query, [_KEY])]
+
+
+def test_a_lock_in_a_live_transaction_is_reached_without_a_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only an aborted transaction is rolled back: an open one is left to its caller."""
+    db, conn = open_brand(monkeypatch)
+    conn.info.transaction_status = psycopg.pq.TransactionStatus.INTRANS
+    with db.transaction():
+        db.release_named_lock(_LOCK)
+    assert 'rollback' not in conn.events
 
 
 @pytest.mark.parametrize(('answer', 'held'), [([(True,)], True), ([(False,)], False)])

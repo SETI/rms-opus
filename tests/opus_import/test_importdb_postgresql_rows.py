@@ -15,6 +15,7 @@ import datetime
 import importlib
 import json
 import re
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -259,10 +260,14 @@ def test_an_upsert_updates_every_column_but_the_key_on_its_conflict(
 def test_an_update_returns_the_rows_its_where_clause_matched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """PostgreSQL's row count is the rows matched, changed or not."""
+    """PostgreSQL's row count is the rows matched, changed or not; the columns' classes are
+    read first, for the text check."""
     db, conn = open_brand(monkeypatch, _t_conn(rowcounts={'UPDATE': 4}))
     assert db.update_row('t', {'n': 1}, '"id" > %s', [0]) == 4
-    assert conn.events == _cursor_events('UPDATE "t" SET "n"=%s WHERE "id" > %s', [1, 0])
+    assert conn.events == [
+        *_T_CATALOG_EVENTS,
+        *_cursor_events('UPDATE "t" SET "n"=%s WHERE "id" > %s', [1, 0]),
+    ]
 
 
 def test_a_conditional_update_updates_only_the_rows_a_value_changes(
@@ -397,6 +402,28 @@ def test_a_streamed_read_fetches_through_a_named_cursor_until_it_is_empty(
     ]
 
 
+def test_a_streamed_read_closed_early_is_rolled_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reader that stops leaves no transaction open, and commits nothing."""
+    monkeypatch.setattr(reads, 'STREAM_FETCH_ROWS', 2)
+    db, conn = open_brand(monkeypatch, Connection({'SELECT "id"': [(1,), (2,), (3,)]}))
+    stream = db.stream_select('"id" FROM "t"')
+    assert isinstance(stream, Generator)
+    assert next(stream) == (1,)
+    stream.close()
+    assert conn.events[-3:] == ['fetchmany 2', 'close', 'rollback']
+
+
+def test_a_streamed_read_in_a_transaction_is_left_to_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Closed early inside a caller's transaction, the transaction's own end is the one."""
+    db, conn = open_brand(monkeypatch, Connection({'SELECT "id"': [(1,), (2,)]}))
+    with db.transaction():
+        stream = db.stream_select('"id" FROM "t"')
+        assert isinstance(stream, Generator)
+        assert next(stream) == (1,)
+        stream.close()
+    assert conn.events[-2:] == ['close', 'commit']
+
+
 def test_a_general_select_and_a_column_max_read_every_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -487,6 +514,21 @@ def test_text_a_column_class_cannot_hold_is_refused_before_anything_is_sent(
     db, conn = open_brand(monkeypatch, _t_conn(), logger=logger)
     with pytest.raises(ImportDBError) as raised:
         db.insert_row('t', row)
+    assert str(raised.value) == message
+    assert conn.events == _T_CATALOG_EVENTS
+    assert ('fatal', message) in logger.messages
+
+
+@pytest.mark.parametrize('method', ['update_row', 'conditional_update'])
+def test_an_update_assigning_text_a_column_class_cannot_hold_is_refused_before_it_is_sent(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """An assigned value is checked as an inserted one is; the condition's are not."""
+    logger = Logger()
+    db, conn = open_brand(monkeypatch, _t_conn(), logger=logger)
+    message = 'Row 1 of 1 written to "t": its c_upper column "code" ends in a space: \'A \''
+    with pytest.raises(ImportDBError) as raised:
+        getattr(db, method)('t', {'code': 'A '}, '"name" = %s', ['É'])
     assert str(raised.value) == message
     assert conn.events == _T_CATALOG_EVENTS
     assert ('fatal', message) in logger.messages
