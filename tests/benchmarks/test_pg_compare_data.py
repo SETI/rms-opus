@@ -3,7 +3,7 @@
 import pytest
 
 from benchmarks.pg_compare import _data
-from benchmarks.pg_compare._catalog import unqualified
+from benchmarks.pg_compare._catalog import next_value
 from benchmarks.pg_compare._data import (
     CANONICAL_JSON_FUNCTION,
     DigestedColumn,
@@ -14,6 +14,7 @@ from benchmarks.pg_compare._data import (
     table_data,
 )
 from benchmarks.pg_compare._model import ColumnDigest
+from benchmarks.pg_compare._sql_text import unqualified
 
 
 @pytest.mark.parametrize(
@@ -22,6 +23,7 @@ from benchmarks.pg_compare._model import ColumnDigest
         ('character varying(20)', 'character varying'),
         ('timestamp(0) with time zone', 'timestamp with time zone'),
         ('numeric(9,3)', 'numeric'),
+        ('numeric(2,-3)', 'numeric'),
         ('double precision', 'double precision'),
         ('obs_pds__state', 'obs_pds__state'),
     ],
@@ -88,7 +90,19 @@ def test_the_statement_marks_a_null_apart_from_any_text() -> None:
 def test_the_statement_reads_each_identitys_largest_value() -> None:
     """An identity column's largest value is read from the table itself."""
     statement = digest_statement('s', 't', _COLUMNS, ('id',))
-    assert 'max("id")' in statement
+    assert 't."id" AS i0' in statement
+    assert 'max(i0)' in statement
+
+
+@pytest.mark.parametrize('identity', ['r0', 'i0', 'row_text', 't'])
+def test_no_identitys_name_collides_with_a_name_the_statement_makes(identity: str) -> None:
+    """The inner selects expose only names the statement makes, whatever the columns are
+    called, so an identity named as one of them is read under its own alias."""
+    columns = (DigestedColumn(name=identity, rendered=f'(t."{identity}")::text'),)
+    statement = digest_statement('s', 'x', columns, (identity,))
+    assert f'(t."{identity}")::text) COLLATE "C" AS r0, t."{identity}" AS i0 FROM' in statement
+    assert statement.startswith('SELECT count(*), ')
+    assert ', max(i0) FROM (SELECT ' in statement
 
 
 def test_the_figures_are_read_from_the_row_in_order() -> None:
@@ -150,3 +164,33 @@ def test_an_unordered_list_needs_a_json_column_and_a_plain_path(
 def test_another_schemas_qualification_is_kept() -> None:
     """Only the schema's own name is taken out."""
     assert unqualified('x REFERENCES other.t(id)', 'bench_b') == 'x REFERENCES other.t(id)'
+
+
+@pytest.mark.parametrize(
+    ('last', 'called', 'increment', 'cycle', 'expected'),
+    [
+        (5, False, 1, False, 5),
+        (5, True, 1, False, 6),
+        (3, True, 1, True, 1),
+        (2, True, 1, True, 3),
+        (3, True, 2, True, 1),
+        (1, True, -1, True, 3),
+        (3, True, -1, True, 2),
+        (3, True, 1, False, 4),
+    ],
+)
+def test_a_sequences_next_value_is_the_one_nextval_gives(
+    last: int, called: bool, increment: int, cycle: bool, expected: int
+) -> None:
+    """A drawn value is advanced; a cycling sequence past a bound starts at the other."""
+    assert (
+        next_value(last, called=called, increment=increment, minimum=1, maximum=3, cycle=cycle)
+        == expected
+    )
+
+
+def test_a_cycled_sequence_reads_as_a_fresh_one_drawing_the_same_value() -> None:
+    """A sequence at its bound about to cycle to 1 and one not yet drawn at 1 read alike."""
+    at_bound = next_value(3, called=True, increment=1, minimum=1, maximum=3, cycle=True)
+    fresh = next_value(1, called=False, increment=1, minimum=1, maximum=3, cycle=True)
+    assert at_bound == fresh == 1

@@ -20,9 +20,13 @@ Nothing is judged.
 
 The files are refused (`benchmarks.web_brands.check_brands`) unless they are of one
 change, side and scale, each holds import runs, they are sessions of exactly two servers,
-each records the memory limit of its server's scope, and they share every entry of
-`SHARED_KEYS`: one commit, one scenario and holdings, one set of ``[import]`` keys and
-skipped steps, one way of importing, and one memory budget and limit.
+each records that its imports were held to its server's scope and the scope's memory limit
+(`MEASUREMENT_KEY`), and they share every entry of `SHARED_KEYS`: one commit, one
+scenario and holdings, one set of ``[import]`` keys and skipped steps, one way of
+importing, and one memory budget and limit.
+
+Only the full imports (`IMPORT_KIND`) are summarized: a session's unfinalized and
+finalize-only runs record metrics of the same names over other work.
 """
 
 from __future__ import annotations
@@ -46,8 +50,13 @@ if TYPE_CHECKING:
 #: The run kind whose metrics are set side by side.
 IMPORT_KIND = 'import'
 
-#: The environment entry every file must record: the memory limit of the server's scope.
-REQUIRED_KEYS = ('server_scope_memory_max_bytes',)
+#: The environment entry every file must record: the memory limit of the scope its
+#: imports' server was held to, as every import command records it, None for none.
+MEASUREMENT_KEY = 'import_measurement'
+REQUIRED_KEYS = (MEASUREMENT_KEY,)
+
+#: The entry of `MEASUREMENT_KEY` naming the scope's memory limit.
+SCOPE_LIMIT = 'server_scope_memory_max_bytes'
 
 #: The environment entries every file of a comparison must share.
 SHARED_KEYS = (
@@ -62,6 +71,9 @@ SHARED_KEYS = (
     'server_memory_budget_bytes',
     *REQUIRED_KEYS,
 )
+
+#: The command line that holds a MySQL session's imports to the server's scope.
+SCOPED_BY = 'bench_import --memory-scope'
 
 #: The metrics of the headline table, in its order.
 HEADLINE_METRICS = (
@@ -125,7 +137,7 @@ def _session_rows(
         lines.append(
             f'| {path.name} | {server} | {len(runs)} | {_loads(content, None)} | '
             f'{_loads(content, "load_average_1m_at_end")} | '
-            f'{content["environment"]["server_scope_memory_max_bytes"]} | '
+            f'{content["environment"][MEASUREMENT_KEY][SCOPE_LIMIT]} | '
             f'{format_figure(_most_cached(content))} |'
         )
     return lines
@@ -166,15 +178,31 @@ def _kind(metric: str) -> str:
     return metric
 
 
-def render_import_brands(
-    results: Sequence[tuple[Path, Mapping[str, Any]]], summaries: Sequence[Mapping[str, Any]]
-) -> str:
+def import_summary(content: Mapping[str, Any]) -> dict[str, Any]:
+    """Summarize a file's full imports alone, as `benchmarks.compare.summarize` does.
+
+    Parameters:
+        content: The result file.
+
+    Returns:
+        Each import metric's summary over the `IMPORT_KIND` runs, by name.
+    """
+    # Imported here: benchmarks.compare imports this module.
+    from benchmarks.compare import summarize
+
+    runs = [run for run in content['runs'] if run['kind'] == IMPORT_KIND]
+    return {
+        name: summary
+        for name, summary in summarize({**content, 'runs': runs}).items()
+        if name.startswith('import.')
+    }
+
+
+def render_import_brands(results: Sequence[tuple[Path, Mapping[str, Any]]]) -> str:
     """Render import sessions of two servers side by side.
 
     Parameters:
         results: Each result file's path and content.
-        summaries: Each file's metrics, in the same order, each with the ``center`` and
-            ``spread`` `benchmarks.compare.summarize` gives it.
 
     Returns:
         The Markdown: the sessions table, the headline table, the table of every phase,
@@ -182,22 +210,28 @@ def render_import_brands(
         one server holds, by kind.
 
     Raises:
-        ResultError: If the files are not sessions of one comparison.
+        ResultError: If the files are not sessions of one comparison, or a file's imports
+            were held to no memory scope.
     """
+    for path, content in results:
+        measurement = content['environment'].get(MEASUREMENT_KEY)
+        if isinstance(measurement, dict) and measurement.get(SCOPE_LIMIT) is None:
+            raise ResultError(
+                f'{path.name} holds imports held to no memory scope: time MySQL for a '
+                f'comparison with {SCOPED_BY}'
+            )
     servers = check_brands(
         results,
         kind=IMPORT_KIND,
         required=REQUIRED_KEYS,
         shared=SHARED_KEYS,
-        scoped_by='bench_import --memory-scope',
+        scoped_by=SCOPED_BY,
     )
     pair = ordered_servers(servers)
     base, other = pair
     by_server: dict[str, list[Mapping[str, Any]]] = {server: [] for server in pair}
-    for server, summary in zip(servers, summaries, strict=True):
-        by_server[server].append(
-            {name: value for name, value in summary.items() if name.startswith('import.')}
-        )
+    for server, (_path, content) in zip(servers, results, strict=True):
+        by_server[server].append(import_summary(content))
     held = {
         server: set().union(*(set(summary) for summary in by_server[server])) for server in pair
     }
@@ -258,5 +292,5 @@ def render_brands(
     if holding[web_brands.WEB_KIND]:
         parts.append(web_brands.render_brands(results, summaries))
     if holding[IMPORT_KIND]:
-        parts.append(render_import_brands(results, summaries))
+        parts.append(render_import_brands(results))
     return '\n'.join(parts)

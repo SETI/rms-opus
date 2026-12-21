@@ -74,8 +74,9 @@ HIGHER_IS_BETTER_SUFFIX = '_per_s'
 #: in two ways, incremental updates of two schemas or bundle sets mixed with each other or
 #: with full imports, or web runs that warmed, promoted, reset, served or ran the
 #: concurrency scenario differently, or were held to another memory scope or served
-#: another schema or copy (``web_measurement``, which only web runs record), is not one
-#: label's runs.
+#: another schema or copy (``web_measurement``, which only web runs record), or whose
+#: imports were held to another memory scope or to none (``import_measurement``, which
+#: only import commands record), is not one label's runs.
 PINNED_ENVIRONMENT_KEYS = (
     'git_sha',
     'git_dirty',
@@ -97,6 +98,7 @@ PINNED_ENVIRONMENT_KEYS = (
     'concurrency_users',
     'concurrency_only',
     'web_measurement',
+    'import_measurement',
 )
 
 #: What a pinned entry is compared as in a file whose earlier runs do not record it: a
@@ -115,8 +117,9 @@ PINNED_ENVIRONMENT_DEFAULTS: dict[str, Any] = {
 #: Pinned entries that only runs of one kind record, by that kind. A file whose earlier
 #: runs include runs of the kind and record no such entry held runs that recorded none, so
 #: the entry is compared as None there: a web run recording a ``web_measurement`` is
-#: refused beside web runs that recorded none, and accepted beside import runs alone.
-PINNED_BY_RUN_KIND = {'web_measurement': 'web'}
+#: refused beside web runs that recorded none, and accepted beside import runs alone; an
+#: ``import_measurement`` is refused beside import runs that recorded none.
+PINNED_BY_RUN_KIND = {'web_measurement': 'web', 'import_measurement': 'import'}
 
 _RESULT_NAME = re.compile(
     r'^(?P<date>\d{4}-\d{2}-\d{2})_(?P<pr>PR-[0-9A-Za-z]+)_(?P<side>before|after)_'

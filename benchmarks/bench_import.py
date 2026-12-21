@@ -241,6 +241,13 @@ class ImportBench:
         label = self.label
         return f'bench_{label.scale}_{label.side}_{label.session}_{index}{suffix}'
 
+    def check_session(self, indices: Sequence[int]) -> None:
+        """Refuse a command whose runs would drop what they must not; on MySQL, none.
+
+        Parameters:
+            indices: The indices of the schemas the command's runs make or drop.
+        """
+
     def drop(self, schema: str) -> None:
         """Drop a schema if it exists."""
         drop_schema(self.server, schema)
@@ -1686,11 +1693,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     if args.register_only and spelling.register_bundles is None:
         sys.exit('this side has no --register-bundles to time')
+    count = scenario.runs if args.runs is None else args.runs
+    existing = _existing_import_runs(label)
     try:
         held = import_postgresql.hold_import_server(server, target)
     except ServerError as e:
         sys.exit(str(e))
     with held:
+        try:
+            bench.check_session(range(max(existing, 1), existing + count + 1))
+        except ServerError as e:
+            sys.exit(str(e))
         environment.update(import_postgresql.import_server_facts(server, target))
         if args.register_only:
             run = bench.run_registration()
@@ -1729,8 +1742,6 @@ def main(argv: Sequence[str] | None = None) -> None:
                 sys.stdout.write(f'workers {workers}: {wall:.1f} s, recorded in {path}\n')
             return
         finalize = not args.stop_before_finalization
-        count = scenario.runs if args.runs is None else args.runs
-        existing = _existing_import_runs(label)
         if args.scale in WARMED_SCALES:
             warm_up = bench.warm_up()
             environment['bulk_load_path'] = file_bulk_load_path(label, [warm_up])

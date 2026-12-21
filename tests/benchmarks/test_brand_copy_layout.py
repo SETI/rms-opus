@@ -500,10 +500,11 @@ def test_a_prefix_key_twins_on_upper_of_its_prefix(tmp_path: Path) -> None:
 
 
 def test_a_twin_of_a_unique_key_is_not_unique(tmp_path: Path) -> None:
-    """Upper-casing can make distinct values equal, so the twin enforces nothing."""
-    laid_out = _laid_out(None, _PREFIXED_DEFINITION).table(_PREFIXED.name)
-    twin = _prefixed_twins(tmp_path)[1]
-    assert index_statement('s', _PREFIXED.name, twin).startswith(
+    """Upper-casing can make distinct values equal, so the twin enforces nothing, and the
+    key it twins stays unique in the same layout."""
+    layout = ApplicationLayout.read(_dump(tmp_path, _PREFIXED_DEFINITION), _PREFIXED_DEFINITION)
+    laid_out = _laid_out(layout, _PREFIXED_DEFINITION).table(_PREFIXED.name)
+    assert index_statement('s', _PREFIXED.name, laid_out.upper_twins[1]).startswith(
         'CREATE INDEX "obs_pds__opus_id__key__upper" ON'
     )
     assert index_statement('s', _PREFIXED.name, laid_out.indexes[1]).startswith(

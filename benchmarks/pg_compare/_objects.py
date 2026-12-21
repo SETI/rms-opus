@@ -18,7 +18,7 @@ From that set the comparer reads:
   privileges where it has them, so that an object on one side alone is a difference.
 
 Identities and definitions have the schema's own qualification taken out
-(`benchmarks.pg_compare._catalog.unqualified`).
+(`benchmarks.pg_compare._sql_text.unqualified`).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from benchmarks.pg_compare._model import ObjectShape
+from benchmarks.pg_compare._sql_text import unqualified
 
 if TYPE_CHECKING:
     import psycopg
@@ -326,7 +327,7 @@ def _key(kind: Any, identity: Any, *, schema: str, quoted: str) -> str:
     """
     if kind == 'schema':
         return 'schema'
-    text = str(identity).replace(f'{quoted}.', '')
+    text = unqualified(str(identity), quoted)
     if kind == 'default acl':
         text = text.replace(f' in schema {quoted} ', ' in the schema ')
     elif kind == 'publication namespace':
@@ -377,7 +378,7 @@ def read_objects(
             if privileges is not None:
                 facts['privileges'] = tuple(sorted(str(item) for item in privileges))
             objects[keys[int(objid)]] = ObjectShape(
-                definition=str(definition or '').replace(f'{quoted}.', ''), facts=facts
+                definition=unqualified(str(definition or ''), quoted), facts=facts
             )
     for name, *publishes in _execute(connection, _ALL_TABLES_PUBLICATIONS, oid):
         objects[f'publication {name} for all tables or sequences'] = ObjectShape(

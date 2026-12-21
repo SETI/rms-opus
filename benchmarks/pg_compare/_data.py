@@ -108,7 +108,7 @@ _RENDERINGS = {
 
 #: A type modifier ``format_type`` writes after a type's name, and the precision a
 #: timestamp's takes inside its name.
-_MODIFIER = re.compile(r'\(\d+(,\d+)?\)')
+_MODIFIER = re.compile(r'\(\d+(,-?\d+)?\)')
 
 
 def base_type(type_: str) -> str:
@@ -226,22 +226,28 @@ def digest_statement(
     Returns:
         One ``SELECT`` giving the row count, the two halves of the rows' digest sum, then
         per column its NULL count and the two halves of its digest sum, then each
-        identity column's largest value.
+        identity column's largest value. Every name the inner selects expose is one it
+        makes (``r<n>`` for a rendered column, ``i<n>`` for an identity, ``row_text``), so
+        no column's own name can collide with one.
     """
     aliases = [f'r{position}' for position in range(len(columns))]
+    identity_aliases = [f'i{position}' for position in range(len(identities))]
     pieces = [f"coalesce('V' || length({alias}) || ':' || {alias}, 'N')" for alias in aliases]
     row_text = ' || '.join(pieces) if len(pieces) > 0 else "''"
     selected = ['count(*)', *_halves('row_text')]
     for alias in aliases:
         selected += [f'count(*) - count({alias})', *_halves(alias)]
-    selected += [f'max({quote_identifier(name)})' for name in identities]
+    selected += [f'max({alias})' for alias in identity_aliases]
     inner = ', '.join(
         [
             *(
                 f'({column.rendered}) COLLATE "C" AS {alias}'
                 for column, alias in zip(columns, aliases, strict=True)
             ),
-            *(f't.{quote_identifier(name)}' for name in identities),
+            *(
+                f't.{quote_identifier(name)} AS {alias}'
+                for name, alias in zip(identities, identity_aliases, strict=True)
+            ),
         ]
     )
     source = f'{quote_identifier(schema)}.{quote_identifier(table)}'

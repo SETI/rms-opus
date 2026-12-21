@@ -7,6 +7,7 @@ a foreign key no key leads, and each ``CONSTRAINT ... UNIQUE`` entry as a unique
 
 from __future__ import annotations
 
+import collections
 import json
 from typing import Any
 
@@ -124,13 +125,14 @@ _EMPTY_PROFILE = TextProfile.from_json(json.dumps({'schema': 's', 'tables': {}})
 
 
 def _facts(table: TableLayout) -> dict[str, Any]:
-    """Return what a table's layout is, its indexes as a set: their order is the load's."""
+    """Return what a table's layout is, its indexes counted in any order: their order is
+    the load's, and an index given twice is not the same layout."""
     return {
         'columns': table.columns,
         'primary_key': (table.primary_key_name, table.primary_key),
-        'indexes': set(table.indexes),
-        'upper_twins': set(table.upper_twins),
-        'foreign_keys': set(table.foreign_keys),
+        'indexes': collections.Counter(table.indexes),
+        'upper_twins': collections.Counter(table.upper_twins),
+        'foreign_keys': collections.Counter(table.foreign_keys),
     }
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from benchmarks.import_postgresql import (
 from benchmarks.monitor import InvocationRecord, RunFailedError
 from benchmarks.pg_server import PORT
 from benchmarks.sides import Spelling
+from import_tests.tools import build_run, schema_copy
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -104,6 +106,8 @@ def test_a_mysql_run_refuses_a_database() -> None:
         (('--register-only',), '--register-only'),
         (('--workers-sweep', '1,2'), '--workers-sweep'),
         (('--reuse-schema', 'bench_x'), '--reuse-schema'),
+        (('--reuse-schema', 'bench_x', '--clone'), '--reuse-schema'),
+        (('--reuse-schema', 'bench_x', '--finalize-only'), '--reuse-schema'),
         (('--memory-scope',), '--memory-scope'),
     ],
 )
@@ -401,7 +405,183 @@ def test_a_postgresql_session_refuses_a_running_mysql_server() -> None:
 
 
 def test_a_postgresql_session_records_no_mysql_fact(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The environment holds the server's facts, the database and what is not recorded."""
-    monkeypatch.setattr(import_postgresql, 'postgres_environment', lambda server: {})
+    """The environment holds the server's facts, the database, what is not recorded and
+    the scope the imports were held to."""
+    monkeypatch.setattr(
+        import_postgresql,
+        'postgres_environment',
+        lambda server: {'server_scope_memory_max_bytes': 64},
+    )
     facts = import_postgresql.import_server_facts(_Mysql(scoped=False), _target())  # type: ignore[arg-type]
-    assert set(facts) == {'database', 'not_recorded'}
+    assert set(facts) == {
+        'server_scope_memory_max_bytes',
+        'database',
+        'not_recorded',
+        'import_measurement',
+    }
+    assert facts['import_measurement'] == {'server_scope_memory_max_bytes': 64}
+
+
+@pytest.mark.parametrize(('scoped', 'limit'), [(False, None), (True, 100)])
+def test_a_mysql_session_records_the_scope_its_imports_were_held_to(
+    scoped: bool, limit: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Held to its scope or not, a MySQL import says which, so the two never share a file."""
+    monkeypatch.setattr(import_postgresql, 'mysql_environment', lambda server: {})
+    mysql = _Mysql(scoped=scoped, in_scope=True)
+    facts = import_postgresql.import_server_facts(mysql, None)  # type: ignore[arg-type]
+    assert facts['import_measurement'] == {'server_scope_memory_max_bytes': limit}
+
+
+def test_the_clock_an_append_starts_by_is_read_to_the_second() -> None:
+    """The registry records a start to the second, so the clock it is compared with is too."""
+    second = datetime.datetime(2026, 12, 21, 12, 0, 0)
+    connection = _Connection({"date_trunc('second', localtimestamp)": [(second, second)]})
+    assert _bench(_connected(connection))._server_now() == (second, second)
+    assert connection.statements == [
+        (
+            "SELECT date_trunc('second', localtimestamp), date_trunc('second', localtimestamp)",
+            (),
+        )
+    ]
+
+
+def test_an_append_begun_in_the_second_of_the_reading_is_its_reload() -> None:
+    """A registered start equal to the clock read to the second is a reload's."""
+    second = datetime.datetime(2026, 12, 21, 12, 0, 0)
+    connection = _Connection(
+        {
+            'information_schema.TABLES': [(0,)],
+            'information_schema.columns': [(0,)],
+            'FROM "dst"."obs_general" WHERE': [(5,)],
+            'import_bundle': [('done', second, 5)],
+        }
+    )
+    bench = _bench(_connected(connection))
+    assert bench._rows_written_since('dst', 'A', (second, second)) == (5, 0)
+
+
+def test_the_wait_ends_once_the_registered_second_has_passed_whole() -> None:
+    """The wait compares the clock to the second with the registered start."""
+    connection = _Connection({'information_schema.tables': [(1,)], 'started_at': [(True,)]})
+    _bench(_connected(connection))._wait_past_registered_start('dst', 'A')
+    assert connection.statements[-1][0].startswith(
+        "SELECT date_trunc('second', localtimestamp) > started_at::timestamp FROM "
+    )
+
+
+@pytest.mark.parametrize(
+    ('name', 'refused'), [('d' * 63, False), ('d' * 64, True), ('é' * 32, True)]
+)
+def test_a_name_postgresql_would_cut_is_refused(name: str, refused: bool) -> None:
+    """A name of more than 63 bytes would be cut to another's, so it is refused."""
+    if refused:
+        with pytest.raises(ServerError, match='cuts a name to 63 bytes'):
+            import_postgresql.require_whole_names('schema', ['short', name])
+    else:
+        import_postgresql.require_whole_names('schema', ['short', name])
+
+
+def test_a_database_name_postgresql_would_cut_is_refused_before_the_server_file() -> None:
+    """The database is checked before anything is read or connected."""
+    with pytest.raises(ServerError, match=r"database name \['d{64}'\]"):
+        import_postgresql.postgres_target(Path('/nonexistent/server.toml'), 'd' * 64)
+
+
+def _labeled(connection: _Connection | None, session: str = 's') -> PostgresImportBench:
+    """Return a bench labeled at test scale, whose connections are `connection`.
+
+    With no connection, connecting fails the test.
+    """
+
+    def refuse() -> Any:
+        raise AssertionError('connected')
+
+    target = _target()
+    object.__setattr__(target, 'connect', refuse if connection is None else lambda: connection)
+    bench = _bench(target)
+    bench.label = SimpleNamespace(scale='test', side='after', session=session)  # type: ignore[assignment]
+    return bench
+
+
+def test_a_session_whose_schema_names_postgresql_would_cut_is_refused_unconnected() -> None:
+    """The longest schema a run would make, an incremental one, is checked before anything."""
+    session = 's' * (64 - len('bench_test_after__10_incremental'))
+    connection = _Connection({'pg_namespace': []})
+    _labeled(connection, session).check_session(range(1, 10))
+    with pytest.raises(ServerError, match=rf'bench_test_after_{session}_10_incremental'):
+        _labeled(None, session).check_session(range(1, 11))
+
+
+def test_a_session_names_every_schema_its_runs_may_drop() -> None:
+    """The warm-up and each index's schemas, with each suffix, are looked for."""
+    connection = _Connection({'pg_namespace': []})
+    _labeled(connection).check_session(range(2, 4))
+    assert connection.statements[-1][1] == (
+        [
+            'bench_test_after_s_warmup',
+            *(
+                f'bench_test_after_s_{index}{suffix}'
+                for index in (2, 3)
+                for suffix in ('', '_largest', '_incremental')
+            ),
+        ],
+    )
+
+
+_RECORD = '{"dump": "abc", "finished": "2026-12-20T10:00:00+00:00"}'
+
+
+@pytest.mark.parametrize('comment', [_RECORD])
+def test_a_schema_holding_a_copy_is_never_dropped(
+    comment: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy keeps the MySQL schema's name; its completion record keeps it from the drop."""
+    dropped: list[str] = []
+    monkeypatch.setattr(
+        build_run,
+        'drop_schema',
+        lambda credentials, schema: dropped.append(schema),
+    )
+    bench = _labeled(_Connection({'pg_namespace': [('bench_test_after_s_1', comment)]}))
+    with pytest.raises(ServerError, match='holds a copy that brand_copy loaded') as refused:
+        bench.drop('bench_test_after_s_1')
+    assert 'import into another database, or drop the copy deliberately' in str(refused.value)
+    assert dropped == []
+    with pytest.raises(ServerError, match='holds a copy'):
+        bench.check_session(range(1, 2))
+
+
+def test_a_copy_is_never_copied_over(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clone drops its target first, so a target holding a copy is refused."""
+    cloned: list[str] = []
+    monkeypatch.setattr(
+        schema_copy,
+        'clone_schema',
+        lambda credentials, source, target: cloned.append(target),
+    )
+    bench = _labeled(_Connection({'pg_namespace': [('dst', _RECORD)]}))
+    with pytest.raises(ServerError, match='schema dst of database opus_x holds a copy'):
+        bench.clone('src', 'dst')
+    assert cloned == []
+
+
+@pytest.mark.parametrize('comment', [None, 'made by hand', '{"finished": "x"}'])
+def test_a_schema_without_a_completion_record_is_dropped(
+    comment: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any other schema of the name is dropped, as a run's own leftover is."""
+    dropped: list[str] = []
+    monkeypatch.setattr(
+        build_run,
+        'drop_schema',
+        lambda credentials, schema: dropped.append(schema),
+    )
+    bench = _labeled(_Connection({'pg_namespace': [('dst', comment)]}))
+    bench.drop('dst')
+    assert dropped == ['dst']
+
+
+def test_a_mysql_session_checks_nothing() -> None:
+    """MySQL's bench refuses nothing and connects to nothing for the check."""
+    _mysql_bench(Path(), scoped=False).check_session(range(1, 100))
