@@ -1,9 +1,9 @@
 """What is expected to differ between a copied MySQL import and a direct PostgreSQL import.
 
-The comparer compares everything by equality but what a class here names, which it leaves
-out or compares by the class's rule instead, and says so in its report
-(`ExpectedDifference`). Each class states its reason. A difference no class names is a
-difference, whatever it is.
+The comparer compares everything it reads (`benchmarks.pg_compare`) by equality but what a
+class here names, which it leaves out or compares by the class's rule instead, and says so
+in its report (`ExpectedDifference`). Each class states its reason. A difference no class
+names is a difference, whatever it is.
 
 The classes, by key (`EXPECTED`):
 
@@ -19,10 +19,11 @@ The classes, by key (`EXPECTED`):
     included; a PostgreSQL identity is not advanced by such rows, and the import sets it
     past the largest id it wrote.
 ``not_null_names``
-    The NOT NULL constraints PostgreSQL 18 and later record are compared by the column's
-    nullability, which every column's comparison holds, and not by name: the server names
-    each after the table it was created under, which for a table the import swapped in is
-    its temporary name.
+    The NOT NULL constraints PostgreSQL 18 and later record are compared by the column each
+    is of, with everything the catalog holds of them but their names (definition,
+    validity, ``NO INHERIT``, inheritance, enforcement): the server names each after the
+    table it was created under, which for a table the import swapped in is its temporary
+    name.
 ``run_facts``
     Columns that record the import run rather than the holdings -- when a bundle or a
     process started, finished or last reported, a process's operating-system id and its
@@ -38,12 +39,23 @@ The classes, by key (`EXPECTED`):
     Python set, in an order that method's own description says is not stable across
     processes. Two imports of the same holdings, on either brand, list them in
     different orders.
+``copy_record``
+    The schema's own comment is left out on a side where it is a completion record of
+    ``brand_copy``, recognized by the reader ``brand_copy`` reads its records back with
+    (`copy_record`). ``brand_copy`` writes the record on the schema it made as its load's
+    last step: it says how and when the schema was made, not what the import derived
+    from the holdings, and two copies made at different moments differ in it. A schema
+    comment that is not a record is compared on either side, against no comment or
+    another comment; comments on everything in the schema are compared. The report
+    names each side that held a record.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from benchmarks.brand_copy._record import read_completion
 
 if TYPE_CHECKING:
     from benchmarks.pg_compare._model import ColumnShape
@@ -85,7 +97,8 @@ IDENTITY_RESTART = ExpectedDifference(
 
 NOT_NULL_NAMES = ExpectedDifference(
     key='not_null_names',
-    rule="NOT NULL constraints are compared by each column's nullability, not by name",
+    rule='NOT NULL constraints are compared by the column each is of, with everything but '
+    'their names',
     reason='PostgreSQL 18 and later name each after the table it was created under, which '
     'for a table the import swapped in is its temporary name',
 )
@@ -108,11 +121,31 @@ UNORDERED_LIST = ExpectedDifference(
     'differently',
 )
 
+COPY_RECORD = ExpectedDifference(
+    key='copy_record',
+    rule="the schema's own comment is left out on a side where it is a brand_copy completion "
+    'record, as brand_copy reads one back (benchmarks.brand_copy._record.read_completion); '
+    'any other comment on the schema, and every comment on what is in it, is compared',
+    reason='brand_copy writes the record on the schema it made as the last step of its load: '
+    'it says how and when that schema was made, not what the import derived from the '
+    'holdings, and two copies made at different moments differ in it',
+)
+
 #: Every class, by key.
 EXPECTED = {
     expected.key: expected
-    for expected in (DJANGO_TABLES, IDENTITY_RESTART, NOT_NULL_NAMES, RUN_FACTS, UNORDERED_LIST)
+    for expected in (
+        DJANGO_TABLES,
+        IDENTITY_RESTART,
+        NOT_NULL_NAMES,
+        RUN_FACTS,
+        UNORDERED_LIST,
+        COPY_RECORD,
+    )
 }
+
+#: The key of the schema's own comment among a snapshot's comments.
+SCHEMA_COMMENT = 'schema'
 
 #: The name prefixes of the tables Django's migrations create.
 DJANGO_PREFIXES = ('auth_', 'django_')
@@ -128,9 +161,6 @@ RUN_FACT_COLUMNS = {
 UNORDERED_LISTS = {
     ('obs_preview', 'preview_images'): ('viewables',),
 }
-
-#: ``pg_constraint.contype`` of a NOT NULL constraint (`NOT_NULL_NAMES`).
-NOT_NULL_KIND = 'n'
 
 
 def table_left_out(name: str) -> ExpectedDifference | None:
@@ -158,6 +188,19 @@ def column_left_out(table: str, column: ColumnShape) -> ExpectedDifference | Non
     if column.name in RUN_FACT_COLUMNS.get(table, ()):
         return RUN_FACTS
     return None
+
+
+def copy_record(comment: str | None) -> dict[str, Any] | None:
+    """Return the completion record a schema's comment is, or None when it is not one.
+
+    Parameters:
+        comment: The schema's own comment, or None when it has none.
+
+    Returns:
+        The record as `benchmarks.brand_copy._record.read_completion` reads it back, or
+        None for no comment or a comment that is not a record.
+    """
+    return read_completion(comment)
 
 
 def unordered_list(table: str, column: ColumnShape) -> tuple[str, ...] | None:

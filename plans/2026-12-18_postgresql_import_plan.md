@@ -890,3 +890,120 @@ wrote it.
   `test_an_earlier_versions_schema_holds_no_generation_and_is_erased_whole` (a schema
   only an earlier MySQL import wrote), the two I9 names.
 - **Owed**: no step has been run as an account that is not a superuser.
+
+### I12
+
+Fixes from review B, with evidence in `port_evidence/import_i12/fix_b/` (its README).
+
+- **The comparer reads the whole schema.**
+  - Added comparisons:
+    - each table's storage parameters (TOAST's too), access method, tablespace,
+      replica identity, row security and its forcing, `OF` type, parents, partition
+      key and bound, owner and ACL;
+    - each column's statistics target, storage, compression, options, ACL and
+      inheritance;
+    - each index's tablespace, clustering, replica-identity use and statistics targets;
+    - each constraint's deferral, `NO INHERIT`, inheritance and enforcement;
+    - triggers with their enabled state, rules, policies and extended statistics,
+      per table and view;
+    - each sequence's cache, persistence, owner and ACL;
+    - the schema's owner and ACL;
+    - every comment and security label on the schema or anything in it.
+  - Every other object of the schema is keyed by `pg_identify_object` with its
+    definition, owner and ACL (`benchmarks/pg_compare/_objects.py`). An object on one
+    side alone is therefore a difference.
+  - The catalog accounting on 16.16 and 19.0 is `catalogs/ACCOUNTING.md`. It covers what
+    is not compared and why: planner statistics, dependency records, physical counters,
+    shared and database-wide objects, and the `pg_attver` attribute option.
+  - Both servers stamp `pg_attver` on every column. It is reserved by
+    `ATTRIBUTE_VERSION_ATTOPTION` in 19.0's `catalog/pg_attribute.h`, and pg_dump does
+    not write it. Comparing it gave 507 differences between two loads of one DDL.
+  - On 18 and later, NOT NULL constraints are compared by column, with everything but
+    the name. A virtual generated column reads `VIRTUAL`.
+  - Live tests (with the `copy_record` cases below): 16.16 114 passed and 4 skipped
+    (the 18+ cases); 19.0 118 passed. Before `copy_record`, 111 + 4 and 115. Against
+    `ff258ef0`'s comparer, 65 of them fail. The reviewer's `plant.sql` gives 14
+    differences on each server.
+- **Row rendering.**
+  - Infinite dates and timestamps render as `infinity` and `-infinity`. Finite ones
+    carry their era, so BC dates no longer match their AD twins. `json` is compared by
+    its text.
+  - A table-driven live test of pairs checks each type: rendered alike exactly when
+    `IS NOT DISTINCT FROM` holds. The exceptions, all deliberate, are:
+    - the float types render by bits: `-0` and `0` differ, `NaN` equals `NaN`;
+    - `json` renders by text;
+    - jsonb numbers compare by value.
+  - Arrays, `interval`, `time` and `timetz` are refused, as before.
+- **The copy's completion record: a sixth class, `copy_record`** (ruled by the
+  coordinator).
+  - With the widened comparer, copy against direct found one difference: the copy's
+    schema comment. That comment is the completion record `brand_copy` writes
+    (`_postgres.py`, `COMMENT ON SCHEMA`); the direct import has none.
+  - The class leaves the schema's own comment out only on a side where `brand_copy`'s
+    own reader, `benchmarks.brand_copy._record.read_completion`, reads it as a record.
+    It notes each such side with the record's `finished` time.
+  - Two records are not compared. A schema comment that is not a record is compared on
+    either side, and so is every comment on what is in the schema.
+  - Unit tests cover:
+    - a record on either side or on both;
+    - three kinds of non-record against none, another comment, or a record, each way
+      round;
+    - other comments still compared.
+  - Live tests cover a record on one side (equal), a non-record on one side
+    (different), and a record against a non-record (different). They pass on both
+    servers.
+- **Proof on 16.16**, with the final comparer:
+  - copy (`i10m1`) against direct (`i10p1`): exit 0. The classes applied were:
+    - `django_tables`, 20 objects;
+    - `identity_restart`, 8;
+    - `run_facts`, 3;
+    - `unordered_lists`, 1;
+    - `copy_record`, 1 (the copy's side).
+  - p1 against p2: exit 0.
+  - p1 against I11's loaded schema: exit 0. Owners and ACLs are equal in all
+    three.
+- **The rename filter.**
+  - The filter reads the script as psql does: literals (with `E''`), dollar bodies,
+    quoted identifiers, comments, backslash commands, and COPY rows only after a COPY
+    that starts a statement.
+  - Inside a literal it renames only `setval('<schema>.<seq>', ...)` and
+    `nextval('<schema>.<seq>'::regclass)`. These are the only forms in real 16/19
+    restore scripts, with 17 `setval` lines at test scale. Any other literal, body or
+    backslash command naming the source is refused, and so is a script that ends
+    inside one.
+  - gawk and mawk give the same bytes. On the real script the output is byte-identical
+    to the old filter's.
+- **Versions.**
+  - `load_db.sh` now runs `postgresql_versions_fit` before loading anything. It refuses
+    a peer whose major version is older than the archive's "Dumped from database
+    version", and a peer older than `pg_restore`.
+  - The second refusal follows from 19.0's `pg_restore`, which writes
+    `SET transaction_timeout = 0;`; 16.16 rejects that and the load rolls back.
+  - The rule as documented: the peer runs the first server's major version or later,
+    and the clients sit between the two; the peer's own clients always fit.
+  - Sources: the 16.16 `pg_dump(1)` notes (dumps load into newer servers; an older
+    major is not guaranteed; pg_dump cannot dump a newer server) and the
+    `newer_client.log` run.
+  - Real runs (`version/`): 19 clients into 16 refused; a 19 dump into 16 refused;
+    16 into 19 and 16 into 16 load.
+- **Served-database check.**
+  - The comment says brand and, on PostgreSQL, database; never the host.
+  - A deploy into a fresh root proceeds with `deploy.env`'s brand and carries over
+    "(none)". The refusal and the deployment guide say that another brand or database
+    is deployed into an installation root of its own, and that sessions and carts are
+    not carried between them.
+  - `deploy_new_code_only.sh`'s advice is now "Correct deploy.env.", because the full
+    deploy would refuse as well.
+- **Authentication.**
+  - Every client connects as `OPUS_DB_USER` to `OPUS_DB_HOST` with the password.
+  - Ubuntu 24.04's packaged `pg_hba.conf` (postgresql-common 257build1, read from the
+    `.deb`) gives `local all all peer`, so a socket-directory host is refused unless the
+    Unix account has the database account's name.
+  - A throwaway 16.16 cluster confirmed both the refusal and the fix
+    (`local opus opus scram-sha-256` above the peer line).
+  - The installation guide and `deploy.env.template` now say so. The guide's paragraph
+    on a second server reached over the network (`listen_addresses`, a `host` line)
+    rests on the packaged defaults and was not run.
+- **MySQL unchanged**: I11's trace of `ff258ef0` against the worktree has every record
+  the same, and `compare_traces.py` exits 0.
+- **Gates** on a snapshot: every gate passed, 6643 unit tests (6560 before the fixes).

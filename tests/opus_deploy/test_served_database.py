@@ -117,6 +117,21 @@ def test_another_server_or_database_is_refused(
 
 
 @pytest.mark.skipif(BASH is None, reason='needs bash')
+def test_the_refusal_names_an_installation_root_of_its_own_as_the_way_forward(
+    tmp_path: Path,
+) -> None:
+    """Another brand or database is deployed into an installation root of its own, and
+    the sessions and carts stay where they are."""
+    status, output = _check(tmp_path, 'schema = "served"\n', 'PostgreSQL', 'opus')
+    assert status == 1
+    assert ' '.join(output.split()).endswith(
+        'An installation of another brand or database is deployed into an installation '
+        'root of its own: a copy of the deploy scripts whose deploy.env names another '
+        'OPUS_DIR. Sessions and carts are not carried between brands or databases.'
+    )
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
 @pytest.mark.parametrize(
     ('script', 'arguments', 'message'),
     [
@@ -158,4 +173,23 @@ def test_a_postgresql_site_deploys_within_its_database(tmp_path: Path) -> None:
         deployed_settings=_SERVED_POSTGRESQL,
     )
     assert status == 0, output
+    assert ran[-1] == 'promote warm=true lock=held'
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize('deploy_env', [{}, _POSTGRESQL], ids=['mysql', 'postgresql'])
+def test_a_fresh_installation_root_deploys_the_brand_deploy_env_names(
+    tmp_path: Path, deploy_env: dict[str, str]
+) -> None:
+    """With no installation deployed, the deploy goes on to its promotion with whatever
+    brand and database deploy.env names, and carries no sessions or carts over."""
+    status, output, ran = run_deploy(
+        tmp_path,
+        'import_and_deploy/deploy_new_code_and_database.sh',
+        'opus_new',
+        deploy_env=deploy_env,
+        fresh_root=True,
+    )
+    assert status == 0, output
+    assert 'Sessions and carts carried over from: (none)' in output
     assert ran[-1] == 'promote warm=true lock=held'

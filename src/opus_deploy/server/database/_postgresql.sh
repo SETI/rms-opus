@@ -13,7 +13,11 @@
 # one OPUS serves as, and owning the tables is what lets it refresh their statistics.
 #
 # The programs are PostgreSQL's own client programs -- pg_dump, pg_restore and psql --
-# found on PATH, of the servers' major version or later.
+# found on PATH. The second server runs the first's major version or a later one, and
+# the client programs are of a major version no earlier than the first server's and no
+# later than the second's: pg_dump dumps no server later than itself, and a server
+# refuses settings pg_restore's script writes for a later major version than its own.
+# The client programs of the second server's major version serve.
 #
 # Defines these functions and runs nothing, so a test can source it.
 #
@@ -44,18 +48,44 @@
 #     Returns 0 when OPUS_DB_DATABASE on the host has the schema, 1 when it does not, and
 #     2, saying so, when the server cannot be asked.
 #
+# postgresql_major <version text>
+#     Prints the major version a server's or a client's version text names: the digits
+#     that start it, or that follow "(PostgreSQL) " as a client's --version writes it.
+#     Returns 1 when there are none.
+#
+# postgresql_versions_fit <dump file> <host>
+#     Returns 0 when the host can load the archive with the pg_restore on PATH: the host
+#     runs the major version the archive was dumped from (pg_restore --list's "Dumped
+#     from database version") or a later one, and pg_restore's major version is no later
+#     than the host's, since the script it writes sets parameters of its own major
+#     version, which an older server refuses. Returns 1, saying which fails and what
+#     would serve, when either does not hold, and 2, saying so, when the archive, the
+#     client or the server cannot say its version.
+#
 # rename_schema_in_restore_script <source schema> <target schema>
-#     A filter from pg_restore's script of a one-schema archive to psql. It names the
-#     target schema wherever the script names the source schema as one -- CREATE SCHEMA,
-#     and every name it qualifies, as a bare or a quoted identifier, in statements and in
-#     the text of a regclass such as setval's -- and leaves the rows of every COPY, and
-#     comments, as they are. It writes BEGIN first, and COMMIT last only once it has read
-#     pg_restore's closing line and refused nothing, so a script cut short, or refused,
-#     reaches psql with no COMMIT and is rolled back when psql's connection closes. It
-#     refuses, writing no COMMIT and returning 1, a script that names the source schema
-#     anywhere it would not rename it, or that holds a transaction statement of its own:
-#     loading it would write into the source schema on the second server, which may be
-#     the one that server serves.
+#     A filter from pg_restore's script of a one-schema archive to psql. It reads the
+#     script as psql does: statements, the single-quoted literals in them (a doubled
+#     quote is one quote of the text, and in an E'' literal so is any character after a
+#     backslash), their dollar-quoted bodies and quoted identifiers, each of which may
+#     run over several lines, comments, psql's backslash commands, and the rows of a
+#     COPY, which follow a line that starts a statement with COPY and ends it with
+#     FROM stdin;. It names the target schema wherever the script names the source
+#     schema as one: CREATE SCHEMA, and every name it qualifies, as a bare or a quoted
+#     identifier, in a statement; and inside a literal only where pg_restore writes a
+#     name as text, the regclass of pg_catalog.setval('<schema>.<sequence>', ...) and of
+#     a column default's nextval('<schema>.<sequence>'::regclass). Every other literal,
+#     body, comment and row it leaves as it is. It writes BEGIN first, and COMMIT last
+#     only once it has read pg_restore's closing comment between statements and refused
+#     nothing, so a script cut short, or refused, reaches psql with no COMMIT and is
+#     rolled back when psql's connection closes. It refuses, writing no COMMIT and
+#     returning 1, a script that names the source schema anywhere it would not rename
+#     it -- in a statement, a backslash command, or a literal or body (the quoted name
+#     anywhere, or a bare name as a word of its own) -- that holds a transaction
+#     statement of its own, or a COPY not alone on its line, or that ends inside a
+#     literal, a body or rows: loading it would write into the source schema on the
+#     second server, which may be the one that server serves, or psql would read it
+#     otherwise than the filter did. It reads the script as bytes (the C locale), so
+#     every awk splits it alike.
 #
 # load_postgresql_schema <dump file> <host> <target schema>
 #     Loads the archive into OPUS_DB_DATABASE on the host as the target schema, in one
@@ -130,13 +160,74 @@ postgresql_schema_exists() {
     [[ ${count} -ne 0 ]]
 }
 
+postgresql_major() {
+    local version=${1#*) }
+    version=${version%%[!0-9]*}
+    [[ -n ${version} ]] && echo "${version}"
+}
+
+postgresql_versions_fit() {
+    local dump_file=$1
+    local host=$2
+    local dumped
+    local client
+    local peer
+    local -
+    set -o pipefail
+    if ! dumped=$(pg_restore --list "${dump_file}" \
+        | sed -n 's/^;[[:space:]]*Dumped from database version: //p'); then
+        echo "ERROR: ${dump_file} is not an archive pg_restore can read."
+        return 2
+    fi
+    if ! dumped=$(postgresql_major "${dumped}"); then
+        echo "ERROR: ${dump_file} does not say which PostgreSQL it was dumped from."
+        return 2
+    fi
+    if ! client=$(postgresql_major "$(pg_restore --version)"); then
+        echo "ERROR: pg_restore does not say which PostgreSQL it is of."
+        return 2
+    fi
+    if ! peer=$(echo "SHOW server_version_num;" \
+        | psql --host="${host}" --username="${OPUS_DB_USER}" \
+            --dbname="${OPUS_DB_DATABASE}" --no-password --no-psqlrc \
+            --tuples-only --no-align --set=ON_ERROR_STOP=1) \
+        || [[ ! ${peer} =~ ^[0-9]+$ ]]; then
+        echo "ERROR: could not ask ${host} which PostgreSQL it runs."
+        return 2
+    fi
+    peer=$((peer / 10000))
+    if [[ ${peer} -lt ${dumped} ]]; then
+        echo "${dump_file} was dumped from PostgreSQL ${dumped}, and ${host} runs"
+        echo "PostgreSQL ${peer}. A dump loads into a server of the major version it was"
+        echo "dumped from or a later one: the second server runs the first's major version"
+        echo "or a later one."
+        return 1
+    fi
+    if [[ ${client} -gt ${peer} ]]; then
+        echo "pg_restore is PostgreSQL ${client}'s, and ${host} runs PostgreSQL ${peer}."
+        echo "The script pg_restore writes sets parameters of its own major version, which"
+        echo "an older server does not have. Put the client programs of PostgreSQL ${peer}"
+        echo "first on PATH: they read a dump of PostgreSQL ${dumped} and write what"
+        echo "${host} reads."
+        return 1
+    fi
+}
+
 rename_schema_in_restore_script() {
-    OPUS_SOURCE_SCHEMA=$1 OPUS_TARGET_SCHEMA=$2 awk '
-        # Doubles each double quote, as a quoted identifier writes one.
-        function doubled(name,    out) {
+    LC_ALL=C OPUS_SOURCE_SCHEMA=$1 OPUS_TARGET_SCHEMA=$2 awk '
+        # Doubles each of a quote character, as a quoted identifier or a literal writes one.
+        function doubled(name, quote,    out) {
             out = name
-            gsub(/"/, "\"\"", out)
+            gsub(quote, quote quote, out)
             return out
+        }
+        # Whether a character can be part of an identifier, or follow one in it.
+        function identifier_character(character) {
+            return character ~ /[A-Za-z0-9_$\200-\377]/
+        }
+        # The last character of some text, or the empty string.
+        function last(text) {
+            return substr(text, length(text), 1)
         }
         # Replaces every occurrence of a literal string, with no pattern characters.
         function replaced(text, old, new,    out, at) {
@@ -148,12 +239,13 @@ rename_schema_in_restore_script() {
             return out text
         }
         # Replaces the bare name where it qualifies another, so where it is followed by a
-        # dot and not preceded by a character of an identifier or a quote.
-        function bare_replaced(text, old, new,    out, at, before) {
+        # dot and not preceded by a character of an identifier or a quote; previous is the
+        # character before the text.
+        function bare_replaced(text, old, new, previous,    out, at, before) {
             out = ""
             while ((at = index(text, old ".")) > 0) {
-                before = at > 1 ? substr(text, at - 1, 1) : substr(out, length(out), 1)
-                if (before ~ /[A-Za-z0-9_$"]/) {
+                before = at > 1 ? substr(text, at - 1, 1) : (out == "" ? previous : last(out))
+                if (before == "\"" || identifier_character(before)) {
                     out = out substr(text, 1, at + length(old))
                 } else {
                     out = out substr(text, 1, at - 1) new "."
@@ -162,18 +254,21 @@ rename_schema_in_restore_script() {
             }
             return out text
         }
-        # Whether the line still holds the name as an identifier of its own.
-        function names(text, old, quoted,    at, before, after) {
-            if (index(text, quoted) > 0) {
+        # Whether some text names the source schema as an identifier would: quoted (as a
+        # literal writes the quoted name, too), or as a word of its own.
+        function names(text,    from, at, before, after) {
+            if (index(text, quoted_source) > 0 || index(text, literal_quoted_source) > 0) {
                 return 1
             }
-            while ((at = index(text, old)) > 0) {
+            from = 1
+            while ((at = index(substr(text, from), source)) > 0) {
+                at += from - 1
                 before = at > 1 ? substr(text, at - 1, 1) : ""
-                after = substr(text, at + length(old), 1)
-                if (before !~ /[A-Za-z0-9_$]/ && after !~ /[A-Za-z0-9_$]/) {
+                after = substr(text, at + length(source), 1)
+                if (!identifier_character(before) && !identifier_character(after)) {
                     return 1
                 }
-                text = substr(text, at + length(old))
+                from = at + 1
             }
             return 0
         }
@@ -182,12 +277,215 @@ rename_schema_in_restore_script() {
             refused = 1
             exit 1
         }
+        # The position of the quote that closes a literal or a quoted identifier whose text
+        # goes on from position at of the line, or 0 when it does not close on the line. A
+        # doubled quote is one quote of the text, and so, with escapes, is a character
+        # after a backslash.
+        function closing(at, quote, escapes,    character) {
+            while (at <= length(line)) {
+                character = substr(line, at, 1)
+                if (escapes && character == "\\") {
+                    at += 2
+                } else if (character != quote) {
+                    at++
+                } else if (substr(line, at + 1, 1) == quote) {
+                    at += 2
+                } else {
+                    return at
+                }
+            }
+            return 0
+        }
+        # Names the target in the text of a regclass that names a sequence of the source.
+        function regclass_renamed(text) {
+            if (index(text, literal_quoted_source ".") == 1) {
+                return literal_target substr(text, length(literal_quoted_source) + 1)
+            }
+            if (bare && index(text, source ".") == 1) {
+                return literal_target substr(text, length(source) + 1)
+            }
+            return text
+        }
+        # Writes a piece of a statement outside every literal, body and quoted identifier,
+        # the bare name renamed where it qualifies another; refuses one that names the
+        # source otherwise.
+        function flush(    piece) {
+            piece = pending
+            pending = ""
+            if (renaming && piece != "") {
+                if (bare) {
+                    piece = bare_replaced(piece, source, target, last(written))
+                }
+                if (names(replaced(piece, target, ""))) {
+                    refuse("the restore script names " source " where it cannot be renamed: " line)
+                }
+            }
+            written = written piece
+        }
+        # Writes the text of a literal from position at of the line to its closing quote,
+        # or to the end of the line, and returns the position after it. Only the text of
+        # the regclass of setval or nextval is renamed; any other text naming the source is
+        # refused.
+        function literal(at, regclass,    stop, text) {
+            stop = closing(at, SQ, state == "escaped literal")
+            text = substr(line, at, (stop > 0 ? stop : length(line) + 1) - at)
+            if (renaming) {
+                if (stop > 0 && (regclass == "setval" && substr(line, stop + 1, 1) == "," \
+                    || regclass == "nextval" && substr(line, stop + 1, 10) == "::regclass")) {
+                    text = regclass_renamed(text)
+                    if (names(replaced(text, literal_target, ""))) {
+                        refuse("the restore script names " source " where it cannot be renamed: " line)
+                    }
+                } else if (names(text)) {
+                    refuse("the restore script names " source " inside a literal: " line)
+                }
+            }
+            written = written text
+            if (stop == 0) {
+                return length(line) + 1
+            }
+            written = written SQ
+            state = ""
+            return stop + 1
+        }
+        # Writes a quoted identifier from position at of the line (its opening quote when
+        # opening is 1) to its closing quote, or to the end of the line, and returns the
+        # position after it. The source quoted is renamed where it qualifies a name and
+        # refused anywhere else.
+        function identifier(at, opening,    stop, text) {
+            stop = closing(at + opening, DQ, 0)
+            text = substr(line, at, (stop > 0 ? stop + 1 : length(line) + 1) - at)
+            if (renaming && opening && text == quoted_source) {
+                if (substr(line, stop + 1, 1) != ".") {
+                    refuse("the restore script names " source " where it cannot be renamed: " line)
+                }
+                text = target
+            }
+            written = written text
+            if (stop == 0) {
+                return length(line) + 1
+            }
+            state = ""
+            return stop + 1
+        }
+        # Writes a dollar-quoted body from position at of the line to its closing
+        # delimiter, or to the end of the line, and returns the position after it. A body
+        # naming the source is refused.
+        function body(at,    text, stop) {
+            text = substr(line, at)
+            stop = index(text, delimiter)
+            if (stop > 0) {
+                text = substr(text, 1, stop - 1)
+            }
+            if (renaming && names(text)) {
+                refuse("the restore script names " source " inside a dollar-quoted body: " line)
+            }
+            written = written text
+            if (stop == 0) {
+                return length(line) + 1
+            }
+            written = written delimiter
+            state = ""
+            return at + stop - 1 + length(delimiter)
+        }
+        # Checks the statement that starts at position at of the line: one of its own that
+        # begins or ends a transaction is refused, and a COPY is let through only alone on
+        # its line and ending FROM stdin;, whose rows then follow.
+        function starts(at,    words) {
+            at_start = 0
+            words = toupper(substr(line, at))
+            if (words ~ /^(BEGIN|COMMIT|ROLLBACK|ABORT|END|START[ \t]+TRANSACTION)([ \t;]|$)/) {
+                refuse("the restore script holds a transaction statement of its own: " line)
+            }
+            if (words ~ /^COPY[ \t(]/) {
+                if (substr(line, 1, at - 1) !~ /^[ \t]*$/ || line !~ / FROM stdin;$/) {
+                    refuse("the restore script holds a COPY not alone on its line: " line)
+                }
+                copying = 1
+            }
+        }
+        # The line as psql is to read it: the schema renamed where the line names it as
+        # one, everything else as it is.
+        function filtered(    at, character, escaped, regclass) {
+            written = ""
+            pending = ""
+            copying = 0
+            at = 1
+            if (state == "literal" || state == "escaped literal") {
+                at = literal(1, "")
+            } else if (state == "identifier") {
+                at = identifier(1, 0)
+            } else if (state == "body") {
+                at = body(1)
+            }
+            while (at <= length(line)) {
+                character = substr(line, at, 1)
+                if (substr(line, at, 2) == "--") {
+                    # A comment, to the end of the line.
+                    flush()
+                    written = written substr(line, at)
+                    break
+                }
+                if (character == "\\") {
+                    # A backslash command of psql, to the end of the line.
+                    flush()
+                    if (renaming && names(substr(line, at))) {
+                        refuse("the restore script names " source " where it cannot be renamed: " line)
+                    }
+                    written = written substr(line, at)
+                    break
+                }
+                if (at_start && character != " " && character != "\t") {
+                    starts(at)
+                }
+                if (character == SQ) {
+                    escaped = pending ~ /(^|[^A-Za-z0-9_$\200-\377])[Ee]$/
+                    flush()
+                    regclass = ""
+                    if (written ~ /(^|[^A-Za-z0-9_$.\200-\377])(pg_catalog\.)?setval\($/) {
+                        regclass = "setval"
+                    } else if (written ~ /(^|[^A-Za-z0-9_$.\200-\377])nextval\($/) {
+                        regclass = "nextval"
+                    }
+                    written = written SQ
+                    state = escaped ? "escaped literal" : "literal"
+                    at = literal(at + 1, regclass)
+                } else if (character == DQ) {
+                    flush()
+                    state = "identifier"
+                    at = identifier(at, 1)
+                } else if (character == "$" && !identifier_character(last(written pending)) \
+                    && match(substr(line, at), /^\$([A-Za-z_\200-\377][A-Za-z0-9_\200-\377]*)?\$/)) {
+                    flush()
+                    delimiter = substr(line, at, RLENGTH)
+                    written = written delimiter
+                    state = "body"
+                    at = body(at + RLENGTH)
+                } else {
+                    if (character == ";") {
+                        if (copying && at != length(line)) {
+                            refuse("the restore script holds a COPY not alone on its line: " line)
+                        }
+                        at_start = 1
+                    }
+                    pending = pending character
+                    at++
+                }
+            }
+            flush()
+            return written
+        }
         BEGIN {
+            SQ = "\047"
+            DQ = "\""
             source = ENVIRON["OPUS_SOURCE_SCHEMA"]
-            target = "\"" doubled(ENVIRON["OPUS_TARGET_SCHEMA"]) "\""
-            quoted_source = "\"" doubled(source) "\""
+            target = DQ doubled(ENVIRON["OPUS_TARGET_SCHEMA"], DQ) DQ
+            quoted_source = DQ doubled(source, DQ) DQ
+            literal_target = doubled(target, SQ)
+            literal_quoted_source = doubled(quoted_source, SQ)
             bare = source ~ /^[a-z_][a-z0-9_$]*$/
             renaming = source != ENVIRON["OPUS_TARGET_SCHEMA"]
+            at_start = 1
             print "BEGIN;"
         }
         in_rows {
@@ -197,43 +495,28 @@ rename_schema_in_restore_script() {
             }
             next
         }
-        /^--/ {
-            if ($0 == "-- PostgreSQL database dump complete") {
+        {
+            line = $0
+            if (state == "" && at_start && line == "-- PostgreSQL database dump complete") {
                 complete = 1
             }
-            print
-            next
-        }
-        /^(BEGIN|COMMIT|ROLLBACK|START TRANSACTION|END)( |;|$)/ {
-            refuse("the restore script holds a transaction statement of its own: " $0)
-        }
-        renaming {
-            line = replaced($0, "CREATE SCHEMA " quoted_source ";", "CREATE SCHEMA " target ";")
-            line = replaced(line, quoted_source ".", target ".")
-            if (bare) {
-                if (line == "CREATE SCHEMA " source ";") {
-                    line = "CREATE SCHEMA " target ";"
-                }
-                line = bare_replaced(line, source, target)
+            if (renaming && state == "" && at_start && (line == "CREATE SCHEMA " quoted_source ";" \
+                || bare && line == "CREATE SCHEMA " source ";")) {
+                print "CREATE SCHEMA " target ";"
+                next
             }
-            if (names(replaced(line, target, ""), source, quoted_source)) {
-                refuse("the restore script names " source " where it cannot be renamed: " $0)
+            line = filtered()
+            if (copying && (state != "" || !at_start)) {
+                refuse("the restore script holds a COPY not alone on its line: " $0)
             }
-        }
-        !renaming {
-            line = $0
-        }
-        {
             print line
-            if (line ~ /^COPY .* FROM stdin;$/) {
-                in_rows = 1
-            }
+            in_rows = copying
         }
         END {
             if (refused) {
                 exit 1
             }
-            if (!complete) {
+            if (!complete || in_rows || state != "") {
                 print "ERROR: the restore script ended before pg_restore finished it." > "/dev/stderr"
                 exit 1
             }

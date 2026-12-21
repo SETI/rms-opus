@@ -42,9 +42,17 @@ def test_a_types_modifier_is_dropped(written: str, expected: str) -> None:
         ('bytea', "encode(t.c, 'hex')"),
         (
             'timestamp(6) with time zone',
-            "to_char((t.c) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')",
+            "CASE WHEN isfinite(t.c) THEN to_char((t.c) AT TIME ZONE 'UTC', "
+            "'YYYY-MM-DD HH24:MI:SS.US BC') ELSE (t.c)::text END",
         ),
+        (
+            'timestamp without time zone',
+            "CASE WHEN isfinite(t.c) THEN to_char(t.c, 'YYYY-MM-DD HH24:MI:SS.US BC') "
+            'ELSE (t.c)::text END',
+        ),
+        ('date', "CASE WHEN isfinite(t.c) THEN to_char(t.c, 'YYYY-MM-DD BC') ELSE (t.c)::text END"),
         ('jsonb', f'{CANONICAL_JSON_FUNCTION}(t.c)'),
+        ('json', '(t.c)::text'),
         ('obs_pds__state', '(t.c)::text'),
     ],
 )

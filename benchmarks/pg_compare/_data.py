@@ -1,23 +1,33 @@
 """Reduce a table's rows, in the server, to figures that do not depend on their order.
 
 Each value is rendered as text by a rule of its type, the same text for the same stored
-value, by the rules ``brand_copy verify`` digests a copy by
-(`benchmarks.brand_copy._values.canonical_value`):
+value. Two values render alike exactly when
+the type's own equality holds between them, but for the floating-point types, which
+render every bit, and ``json``, which has no equality and renders its text:
 
 - an integer (``smallint``, ``integer``, ``bigint``) is its decimal digits;
 - a ``real`` is widened to ``double precision`` and, as a ``double precision`` is, written
-  as the hexadecimal of its eight IEEE 754 bytes (``float8send``), every bit of it;
-- a ``numeric`` is its value without trailing zeros (``trim_scale``);
-- text of any type and an enum's label are the text itself;
+  as the hexadecimal of its eight IEEE 754 bytes (``float8send``), every bit of it: a
+  negative zero is not a zero, and the infinities and NaN are their own bits;
+- a ``numeric`` is its value without trailing zeros (``trim_scale``), so ``1.50`` and
+  ``1.5`` render alike; ``NaN`` and the infinities are their names;
+- text of any type and an enum's label are the text itself; a ``character(n)`` is its
+  text without the trailing spaces its type ignores;
 - ``bytea`` is the hexadecimal of its bytes;
-- a ``timestamp with time zone`` is its UTC time, ``YYYY-MM-DD HH24:MI:SS.US``, and a
-  ``timestamp`` the same as stored; a ``date`` is ``YYYY-MM-DD``;
+- a ``timestamp with time zone`` is its UTC time, ``YYYY-MM-DD HH24:MI:SS.US`` and its era
+  (``AD`` or ``BC``), and a ``timestamp`` the same as stored; a ``date`` is
+  ``YYYY-MM-DD`` and its era; an infinite one of the three is ``infinity`` or
+  ``-infinity``;
 - ``jsonb`` is written again with each object's keys sorted by their bytes, each number by
-  its value without trailing zeros and each string as ``jsonb`` quotes it
-  (`CANONICAL_JSON_FUNCTION`, a function of the session's own temporary schema);
+  its value without trailing zeros, as ``jsonb``'s own equality takes ``1`` and ``1.0`` to
+  be one number, and each string as ``jsonb`` quotes it (`CANONICAL_JSON_FUNCTION`, a
+  function of the session's own temporary schema); a JSON ``null`` is ``null``;
+- ``json`` is its text as stored, its keys' order, its repeated keys and its spacing
+  among it;
 - a ``boolean`` is ``true`` or ``false``.
 
-A column of any other type is refused. A rule of `benchmarks.pg_compare._rules` may render
+A column of any other type is refused: an array, an ``interval``, a ``time`` or
+``time with time zone``, any other. A rule of `benchmarks.pg_compare._rules` may render
 a column through another table instead (an id as the key of the row it names).
 
 A row is rendered as each of its digested columns in turn, ``N`` for NULL and ``V``, the
@@ -82,11 +92,17 @@ _RENDERINGS = {
     'character varying': '({})::text',
     'character': '({})::text',
     'bytea': "encode({}, 'hex')",
-    'timestamp with time zone': "to_char(({}) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')",
-    'timestamp without time zone': "to_char({}, 'YYYY-MM-DD HH24:MI:SS.US')",
-    'date': "to_char({}, 'YYYY-MM-DD')",
+    'timestamp with time zone': (
+        "CASE WHEN isfinite({0}) THEN to_char(({0}) AT TIME ZONE 'UTC', "
+        "'YYYY-MM-DD HH24:MI:SS.US BC') ELSE ({0})::text END"
+    ),
+    'timestamp without time zone': (
+        "CASE WHEN isfinite({0}) THEN to_char({0}, 'YYYY-MM-DD HH24:MI:SS.US BC') "
+        'ELSE ({0})::text END'
+    ),
+    'date': "CASE WHEN isfinite({0}) THEN to_char({0}, 'YYYY-MM-DD BC') ELSE ({0})::text END",
     'jsonb': f'{CANONICAL_JSON_FUNCTION}({{}})',
-    'json': f'{CANONICAL_JSON_FUNCTION}(({{}})::jsonb)',
+    'json': '({})::text',
     'boolean': '({})::text',
 }
 

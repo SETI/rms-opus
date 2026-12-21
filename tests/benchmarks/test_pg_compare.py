@@ -2,10 +2,12 @@
 
 import dataclasses
 import json
+import re
 from typing import Any
 
 import pytest
 
+from benchmarks.brand_copy._record import completion_record
 from benchmarks.pg_compare import compare_snapshots
 from benchmarks.pg_compare._cli import parse_side, render_report, report_json
 from benchmarks.pg_compare._model import (
@@ -13,6 +15,7 @@ from benchmarks.pg_compare._model import (
     ColumnShape,
     ConstraintShape,
     IndexShape,
+    ObjectShape,
     SchemaSnapshot,
     SequenceShape,
     TableData,
@@ -21,6 +24,7 @@ from benchmarks.pg_compare._model import (
     snapshot_from_json,
     snapshot_to_json,
 )
+from benchmarks.pg_compare._objects import _DEFINITIONS, COMPARED_ELSEWHERE, SCHEMA_OBJECTS
 from benchmarks.pg_compare._read import digest_plan
 
 _ID = ColumnShape(
@@ -127,6 +131,17 @@ def test_two_schemas_alike_but_their_names_are_equal() -> None:
         ({'default': '0'}, ('column', 'obs_pds.id default')),
         ({'identity': 'always'}, ('column', 'obs_pds.id identity')),
         ({'identity_sequence': 'obs_pds_id_seq'}, ('column', 'obs_pds.id identity_sequence')),
+        ({'statistics': 5}, ('column', 'obs_pds.id statistics')),
+        ({'storage': 'e'}, ('column', 'obs_pds.id storage')),
+        ({'compression': 'l'}, ('column', 'obs_pds.id compression')),
+        ({'options': ('n_distinct=5',)}, ('column', 'obs_pds.id options')),
+        ({'privileges': ('opus=r/opus',)}, ('column', 'obs_pds.id privileges')),
+        ({'local': False}, ('column', 'obs_pds.id local')),
+        ({'inherited': 1}, ('column', 'obs_pds.id inherited')),
+        (
+            {'default': 'GENERATED ALWAYS AS ((id * 2)) VIRTUAL'},
+            ('column', 'obs_pds.id default'),
+        ),
     ],
 )
 def test_a_column_differing_in_one_field_is_named_by_it(
@@ -173,6 +188,10 @@ def test_a_missing_index_is_found() -> None:
             _UPPER,
             definition='CREATE INDEX obs_pds__name__upper ON obs_pds USING btree (name)',
         ),
+        dataclasses.replace(_UPPER, tablespace='fast'),
+        dataclasses.replace(_UPPER, clustered=True),
+        dataclasses.replace(_UPPER, replica_identity=True),
+        dataclasses.replace(_UPPER, statistics=('1=50',)),
     ],
 )
 def test_an_index_of_the_same_name_that_differs_is_found(changed: IndexShape) -> None:
@@ -201,23 +220,204 @@ def test_a_foreign_key_differing_in_action_or_validity_is_found(changed: Constra
     assert _kinds(first, second) == [('constraint', 'obs_pds.obs_pds__id__fkey')]
 
 
-def test_not_null_constraints_are_left_to_the_columns_nullability() -> None:
+_NOT_NULL = ConstraintShape(kind='n', definition='NOT NULL id')
+
+
+def test_not_null_constraints_are_compared_by_column_not_by_name() -> None:
     """A NOT NULL constraint's name is not compared, and the comparison says so."""
-    first = _snapshot()
-    constraints = dict(
-        first.tables['obs_pds'].constraints,
-        obs_pds_tmp_id_not_null=ConstraintShape(kind='n', definition='NOT NULL id'),
+    first = _snapshot(
+        tables=_table(
+            _snapshot(), not_null={'id': _NOT_NULL}, not_null_names={'id': 'obs_pds_id_not_null'}
+        )
     )
-    comparison = compare_snapshots(first, _snapshot(tables=_table(first, constraints=constraints)))
+    second = _snapshot(
+        tables=_table(
+            first, not_null={'id': _NOT_NULL}, not_null_names={'id': 'obs_pds_tmp_id_not_null'}
+        )
+    )
+    comparison = compare_snapshots(first, second)
     assert comparison.equal
-    assert comparison.expected['not_null_names'] == ['obs_pds.obs_pds_tmp_id_not_null']
+    assert comparison.expected['not_null_names'] == [
+        'obs_pds.obs_pds_id_not_null',
+        'obs_pds.obs_pds_tmp_id_not_null',
+    ]
 
 
-def test_an_unlogged_table_is_found() -> None:
-    """A table's persistence is compared."""
+@pytest.mark.parametrize(
+    'changed',
+    [
+        dataclasses.replace(_NOT_NULL, definition='NOT NULL id NOT VALID', validated=False),
+        dataclasses.replace(_NOT_NULL, definition='NOT NULL id NO INHERIT', no_inherit=True),
+        dataclasses.replace(_NOT_NULL, local=False, inherited=1),
+        None,
+    ],
+    ids=['not-valid', 'no-inherit', 'inherited', 'missing'],
+)
+def test_a_not_null_constraint_differing_but_in_its_name_is_found(
+    changed: ConstraintShape | None,
+) -> None:
+    """Everything of a NOT NULL constraint but its name is compared, by its column."""
+    first = _snapshot(tables=_table(_snapshot(), not_null={'id': _NOT_NULL}))
+    second = _snapshot(tables=_table(first, not_null={} if changed is None else {'id': changed}))
+    assert _kinds(first, second) == [('not_null', 'obs_pds.id')]
+
+
+@pytest.mark.parametrize(
+    ('changes', 'expected'),
+    [
+        ({'persistence': 'u'}, 'obs_pds persistence'),
+        ({'kind': 'p', 'partition_key': 'RANGE (id)'}, 'obs_pds kind'),
+        ({'options': ('autovacuum_enabled=false', 'fillfactor=50')}, 'obs_pds options'),
+        ({'options': ('toast.autovacuum_enabled=false',)}, 'obs_pds options'),
+        ({'access_method': 'heap2'}, 'obs_pds access_method'),
+        ({'tablespace': 'fast'}, 'obs_pds tablespace'),
+        ({'replica_identity': 'f'}, 'obs_pds replica_identity'),
+        ({'row_security': True}, 'obs_pds row_security'),
+        ({'force_row_security': True}, 'obs_pds force_row_security'),
+        ({'of_type': 'obs_type'}, 'obs_pds of_type'),
+        ({'inherits': ('obs_general',)}, 'obs_pds inherits'),
+        ({'partition_bound': 'FOR VALUES FROM (1) TO (9)'}, 'obs_pds partition_bound'),
+        ({'owner_role': 'someone'}, 'obs_pds owner_role'),
+        ({'privileges': ('=r/opus', 'opus=arwdDxtm/opus')}, 'obs_pds privileges'),
+    ],
+)
+def test_a_table_differing_in_one_of_its_own_fields_is_named_by_it(
+    changes: dict[str, Any], expected: str
+) -> None:
+    """Each of a table's own fields is compared on its own."""
     first = _snapshot()
-    second = _snapshot(tables=_table(first, persistence='u'))
-    assert _kinds(first, second) == [('persistence', 'obs_pds')]
+    second = _snapshot(tables=_table(first, **changes))
+    assert ('table', expected) in _kinds(first, second)
+
+
+_TRIGGER = ObjectShape(
+    definition='CREATE TRIGGER t BEFORE INSERT ON obs_pds FOR EACH ROW EXECUTE FUNCTION f()',
+    facts={'enabled': 'O'},
+)
+
+
+@pytest.mark.parametrize(
+    ('field', 'kind', 'changed'),
+    [
+        ('triggers', 'trigger', dataclasses.replace(_TRIGGER, facts={'enabled': 'D'})),
+        ('triggers', 'trigger', None),
+        (
+            'rules',
+            'rule',
+            ObjectShape(definition='CREATE RULE r AS ON UPDATE TO obs_pds DO INSTEAD NOTHING;'),
+        ),
+        (
+            'policies',
+            'policy',
+            ObjectShape(definition='FOR ALL AS PERMISSIVE TO public USING (false)'),
+        ),
+        (
+            'statistics',
+            'statistics',
+            ObjectShape(definition='CREATE STATISTICS s ON id, name FROM obs_pds'),
+        ),
+    ],
+    ids=['trigger-disabled', 'trigger-missing', 'rule', 'policy', 'statistics'],
+)
+def test_an_object_of_a_table_differing_or_on_one_side_alone_is_found(
+    field: str, kind: str, changed: ObjectShape | None
+) -> None:
+    """A table's triggers, rules, policies and extended statistics are compared by name."""
+    first = _snapshot(tables=_table(_snapshot(), triggers={'t': _TRIGGER}))
+    objects = {} if changed is None else {'t': changed}
+    second = _snapshot(tables=_table(first, **{field: objects}))
+    assert (kind, 'obs_pds.t') in _kinds(first, second)
+
+
+@pytest.mark.parametrize(
+    ('changes', 'expected'),
+    [
+        ({'owner_role': 'someone'}, ('schema', 'schema owner_role')),
+        ({'privileges': ('opus=UC/opus', '=U/opus')}, ('schema', 'schema privileges')),
+        ({'comments': {'table obs_pds': 'planted'}}, ('comment', 'table obs_pds')),
+        (
+            {'security_labels': {'dummy table obs_pds': 'x'}},
+            ('security_label', 'dummy table obs_pds'),
+        ),
+        (
+            {'objects': {'materialized view planted': ObjectShape(definition=' SELECT 1;')}},
+            ('object', 'materialized view planted'),
+        ),
+    ],
+    ids=['owner', 'privileges', 'comment', 'security-label', 'object'],
+)
+def test_what_belongs_to_the_schema_as_a_whole_is_compared(
+    changes: dict[str, Any], expected: tuple[str, str]
+) -> None:
+    """The schema's owner and privileges, its comments and labels, and every object of a
+    kind the import never makes."""
+    assert _kinds(_snapshot(), _snapshot(**changes)) == [expected]
+
+
+#: Two completion records of the kind brand_copy writes on a copy's schema, and comments
+#: that are not records: not JSON, JSON naming no dump, and a JSON list.
+_RECORD = completion_record('a' * 64, profile='p', rows_logged=False)
+_OTHER_RECORD = completion_record('b' * 64, profile='q', rows_logged=True)
+_NOT_RECORDS = ('made by hand', '{"finished": "2026-12-19T15:33:08+00:00"}', '["dump"]')
+
+
+def _commented(schema_comment: str | None, schema: str = 'copy') -> SchemaSnapshot:
+    """Return the stand-in with its schema's comment, beside a comment on its table."""
+    comments = {'table obs_pds': 'the table'}
+    if schema_comment is not None:
+        comments['schema'] = schema_comment
+    return _snapshot(schema, comments=comments)
+
+
+@pytest.mark.parametrize(
+    ('first', 'second'),
+    [(_RECORD, None), (None, _RECORD), (_RECORD, _OTHER_RECORD)],
+    ids=['first-record', 'second-record', 'two-records'],
+)
+def test_the_completion_record_of_a_copy_on_the_schema_is_left_out(
+    first: str | None, second: str | None
+) -> None:
+    """The schema's comment is left out on each side where it is a record, and noted."""
+    comparison = compare_snapshots(_commented(first), _commented(second, 'direct'))
+    assert comparison.equal
+    noted = comparison.expected['copy_record']
+    assert [line.split(':')[0] for line in noted] == [
+        name for name, comment in (('copy', first), ('direct', second)) if comment is not None
+    ]
+    assert all('completion record of a load that finished' in line for line in noted)
+
+
+@pytest.mark.parametrize('comment', _NOT_RECORDS, ids=['text', 'no-dump', 'list'])
+@pytest.mark.parametrize(
+    'other', [None, 'another comment', _RECORD], ids=['none', 'another', 'record']
+)
+def test_a_schema_comment_that_is_not_a_record_is_compared(comment: str, other: str | None) -> None:
+    """A comment that is not a record differs from no comment, another, or a record."""
+    for first, second in ((comment, other), (other, comment)):
+        assert ('comment', 'schema') in _kinds(_commented(first), _commented(second))
+
+
+def test_the_record_class_leaves_no_other_comment_out() -> None:
+    """Comments on what is in the schema are compared beside a record on the schema."""
+    first = _commented(_RECORD)
+    second = dataclasses.replace(_commented(None), comments={'table obs_pds': 'another'})
+    assert _kinds(first, second) == [('comment', 'table obs_pds')]
+
+
+@pytest.mark.parametrize(
+    ('changes', 'expected'),
+    [
+        ({'owner_role': 'someone'}, ('view', 'obs_general owner_role')),
+        ({'triggers': {'t': _TRIGGER}}, ('trigger', 'obs_general.t')),
+    ],
+)
+def test_a_views_owner_and_triggers_are_compared(
+    changes: dict[str, Any], expected: tuple[str, str]
+) -> None:
+    """A view's own fields and the objects on it are compared as a table's are."""
+    first = _snapshot()
+    view = dataclasses.replace(first.views['obs_general'], **changes)
+    assert _kinds(first, _snapshot(views={'obs_general': view})) == [expected]
 
 
 def test_a_missing_table_is_found() -> None:
@@ -374,6 +574,13 @@ def test_a_side_is_a_database_and_a_schema(text: str) -> None:
     """A side names both, joined by one colon."""
     with pytest.raises(Exception, match='is not DATABASE:SCHEMA'):
         parse_side(text)
+
+
+def test_every_catalog_the_schema_objects_are_found_in_is_read() -> None:
+    """Each catalog whose objects are found is read by a definition or field by field."""
+    found = set(re.findall(r"'(pg_\w+)'::regclass", SCHEMA_OBJECTS))
+    assert found == set(_DEFINITIONS) | set(COMPARED_ELSEWHERE)
+    assert not set(_DEFINITIONS) & set(COMPARED_ELSEWHERE)
 
 
 def test_a_side_reads_as_its_two_names() -> None:

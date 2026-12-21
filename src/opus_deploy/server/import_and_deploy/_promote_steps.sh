@@ -23,12 +23,15 @@
 #     otherwise: on a first deploy, and on a redeploy of the schema being served.
 #
 # check_served_database <deployed opus.toml>
-#     Returns 0 when the file is absent, as on a first deploy, or when the database server
-#     it reads from is the one deploy.env names: the same brand (a file naming none reads
-#     MySQL) and, on PostgreSQL, the same database. Otherwise prints what each names and
-#     returns 1, so that a deploy or an update never takes the served schema's name to a
-#     server, or a database, that is not the one holding it. The file is read by
-#     previous_db_name's rule, with bash alone.
+#     Compares the brand the file names (a file naming none reads MySQL) with deploy.env's
+#     OPUS_DB_BRAND and, on PostgreSQL, the database it names with OPUS_DB_DATABASE; the
+#     host is not compared. Returns 0 when the file is absent, as on a first deploy into
+#     an installation root, or when both are the same. Otherwise prints what each names,
+#     and that an installation of another brand or database is deployed into an
+#     installation root of its own, and returns 1: the sessions and carts are carried
+#     over within one brand and one database, so a deploy or an update does not take the
+#     served schema's name to another brand or another PostgreSQL database. The file is
+#     read by previous_db_name's rule, with bash alone.
 #
 # carry_over_sessions <served schema>
 #     Replaces the target schema's sessions and carts with the served schema's unexpired
@@ -109,6 +112,10 @@ check_served_database() {
     fi
     echo "ERROR: the installation being served reads ${served_brand}${served_database:+, database ${served_database}},"
     echo "       and deploy.env names ${OPUS_DB_BRAND}${OPUS_DB_DATABASE:+, database ${OPUS_DB_DATABASE}}."
+    echo "       An installation of another brand or database is deployed into an"
+    echo "       installation root of its own: a copy of the deploy scripts whose deploy.env"
+    echo "       names another OPUS_DIR. Sessions and carts are not carried between brands"
+    echo "       or databases."
     return 1
 }
 

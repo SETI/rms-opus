@@ -374,7 +374,13 @@ another on the same server.
 
 **On PostgreSQL** (``OPUS_DB_BRAND='PostgreSQL'``) the two copy a schema of the database
 ``OPUS_DB_DATABASE`` names, with PostgreSQL's own client programs, which have to be on the
-``PATH`` (:ref:`user_guide_installation_postgresql`):
+``PATH`` (:ref:`user_guide_installation_postgresql`). The second server runs the first's
+major release or a later one, and the client programs are of a major release no earlier
+than the first server's and no later than the second's -- the second server's own
+release always fits. ``pg_dump`` dumps no server later than itself; its documentation
+promises that a dump loads into a later server, not an earlier one; and the script
+``pg_restore`` writes sets parameters of its own release, which an earlier server does
+not have.
 
 - ``dump_db.sh`` writes ``pg_dump``'s archive of the schema, ``<database>.dump`` or
   ``<dump name>.dump``, the schema's tables, view, types, collation and identities with
@@ -386,7 +392,9 @@ another on the same server.
 - ``load_db.sh`` refuses a dump that is not there, a name longer than PostgreSQL's 63
   bytes, and a schema the second server's database already has, which it names, saying
   how to load under another name or replace it (:ref:`replacing a schema in place
-  <user_guide_installation_postgresql_replace>`). Otherwise it creates the schema under
+  <user_guide_installation_postgresql_replace>`). Before loading anything it also
+  refuses a second server of an earlier major release than the one the dump was taken
+  from, or than ``pg_restore``'s, saying which. Otherwise it creates the schema under
   the name it is given, renaming it from the dumped one, and loads it in **one
   transaction**, which commits only once the whole archive has been read: a load that
   fails, or is cut short, leaves the second server without the schema rather than with
@@ -531,6 +539,15 @@ on the server, and on PostgreSQL from one schema to another of the database
 anything, when ``deploy.env`` names another; ``deploy_new_code_only.sh`` and
 ``run_incremental_opus_update.sh`` refuse the same way, since the database they would
 name is the one being served. An ``opus.toml`` that names no brand is read as MySQL's.
+The host is not compared.
+
+An installation of another brand or database is deployed into an installation root of
+its own: a copy of the deploy scripts whose ``deploy.env`` names another ``OPUS_DIR``,
+and the web service (``OPUS_WEB_SERVICE``) that serves that root's ``deployed``
+installation. With no installation deployed in a root, ``deploy_new_code_and_database.sh``
+checks nothing against one: it builds and switches to an installation of the brand and
+database ``deploy.env`` names, and carries no sessions or carts over. Sessions and carts
+are not carried between brands or databases.
 
 .. _user_guide_deployment_warm_search:
 

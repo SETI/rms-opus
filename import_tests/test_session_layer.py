@@ -5,7 +5,8 @@ Each test runs on the brand the suite's credentials name
 configuration file's ``[database] brand`` says ``PostgreSQL``, when
 ``OPUS_TEST_DB_DATABASE`` or ``[database] database`` names the database the tests create
 their schema in. A test of something one brand alone has skips on the other. Every other
-module of the suite runs on MySQL, so a run on PostgreSQL names this file alone.
+module of the suite reads the brand from the same credentials, so the whole suite runs on
+either brand.
 
 What is checked is what a unit test against a stand-in cannot say: that the server takes
 the statements, that the session is what the connection asks for, that a failure the

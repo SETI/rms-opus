@@ -229,7 +229,8 @@ The first is the server, for the machine that runs it. The second is the client 
 ``pg_dump``, ``pg_restore`` and ``psql``, for the machine that runs the deploy scripts:
 the scripts in ``database/`` copy a schema to a second server with them
 (:ref:`copying a schema <user_guide_deployment_postgresql_copy>`). They have to be of the server's major release or a later
-one, because ``pg_dump`` refuses to dump a server newer than itself. The Python driver
+one, because ``pg_dump`` refuses to dump a server newer than itself; with a second
+server, of the second's release or an earlier one, as that copy says. The Python driver
 needs no package: a deploy with the PostgreSQL brand installs ``rms-opus[postgresql]``,
 the distribution with its extra that brings ``psycopg``, whose binary build carries its
 own client library.
@@ -252,6 +253,26 @@ another account serves as well, given::
 since every import creates a schema in it. A second server
 (``OPUS_PEER_DB_HOST``) has the same database and the same account, with the same
 password.
+
+**How the account connects.** The web application, the import and the deploy scripts
+all connect as ``OPUS_DB_USER`` to ``OPUS_DB_HOST`` and give its password. With
+``localhost`` they connect over TCP, which the server's ``pg_hba.conf`` as Ubuntu 24.04
+packages it lets in by password (``scram-sha-256``). With a socket directory, such as
+``/var/run/postgresql``, they connect over the Unix-domain socket, which that
+``pg_hba.conf`` lets in only by ``peer`` authentication: as a Unix account of the
+database account's own name, whatever the password. To connect through the socket, add
+a line for the account above the ``local all all peer`` line of the server's
+``pg_hba.conf`` (``SHOW hba_file`` names it) and reload the server::
+
+    local   opus   opus   scram-sha-256
+
+    sudo systemctl reload postgresql
+
+A second server is reached over the network, which the packaged configuration does not
+accept: it listens on ``localhost`` alone (``listen_addresses``), and its
+``pg_hba.conf`` lets in TCP only from the machine's own addresses. Such a server needs
+``listen_addresses`` to include an address the first machine reaches, and a ``host``
+line for the account from the first machine's address, ``scram-sha-256``.
 
 **The account owns everything OPUS stores**, because the account that creates a schema
 owns it and every table in it, and on a second server the copy belongs to the account
@@ -481,7 +502,9 @@ containing a space.
    * - ``OPUS_DB_HOST``
      - The database server this installation connects to, usually ``localhost``. On
        PostgreSQL a directory, beginning with a slash, names the directory of the
-       server's Unix-domain socket instead.
+       server's Unix-domain socket instead, such as ``/var/run/postgresql``, where the
+       server's ``pg_hba.conf`` has to let the account in by its password
+       (:ref:`user_guide_installation_postgresql`).
    * - ``OPUS_DB_DATABASE``
      - *PostgreSQL only*, and required there: the PostgreSQL database that holds the
        OPUS schemas, on ``OPUS_DB_HOST`` and, under the same name, on

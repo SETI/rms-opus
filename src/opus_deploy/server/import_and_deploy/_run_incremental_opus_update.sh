@@ -52,8 +52,8 @@ if ! OPUS_DB_NAME=$(served_schema_name "${OPUS_DIR}/deployed/opus.toml"); then
     exit 1
 fi
 export OPUS_DB_NAME
-# The update's installation names the server deploy.env names, which has to be the one
-# holding the served schema.
+# The update's installation names the brand and database deploy.env names, which have to
+# be the served installation's.
 if ! check_served_database "${OPUS_DIR}/deployed/opus.toml"; then
     echo "       ${OPUS_DB_NAME} is not where deploy.env would have the update write it."
     echo "       Correct deploy.env."

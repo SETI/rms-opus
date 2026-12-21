@@ -20,7 +20,8 @@
 # <dumped database name>.dump, and creates the target as a schema of the database
 # OPUS_DB_DATABASE names on the peer, which has to exist there
 # (database/_postgresql.sh). It refuses a target the peer already has, saying how to
-# replace one.
+# replace one, and, before loading anything, a peer whose PostgreSQL major version is
+# earlier than the one the dump was taken from or than pg_restore's.
 set -e
 
 if [[ $# -lt 1 || $# -gt 2 ]]; then
@@ -76,6 +77,9 @@ if [[ ${OPUS_DB_BRAND} == PostgreSQL ]]; then
         echo "${DATABASE} are not carried over: they go with it."
         exit 1
     fi
+    # Before anything is loaded: a server older than the dump's, or a pg_restore later
+    # than the server, would fail the load part way.
+    postgresql_versions_fit "${DUMP_FILE}" "${OPUS_PEER_DB_HOST}" || exit 1
     echo "Loading ${DATABASE} into ${OPUS_DB_DATABASE} on ${OPUS_PEER_DB_HOST} from ${DUMP_FILE}"
     load_postgresql_schema "${DUMP_FILE}" "${OPUS_PEER_DB_HOST}" "${DATABASE}"
     exit 0

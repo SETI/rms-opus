@@ -13,9 +13,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from benchmarks.pg_compare._rules import (
+    COPY_RECORD,
     IDENTITY_RESTART,
-    NOT_NULL_KIND,
     NOT_NULL_NAMES,
+    SCHEMA_COMMENT,
+    copy_record,
     table_left_out,
 )
 
@@ -28,10 +30,56 @@ if TYPE_CHECKING:
         SequenceShape,
         TableData,
         TableShape,
+        ViewShape,
     )
 
 #: The fields of a column compared, in the order a difference names them.
-COLUMN_FIELDS = ('type', 'collation', 'not_null', 'default', 'identity', 'identity_sequence')
+COLUMN_FIELDS = (
+    'type',
+    'collation',
+    'not_null',
+    'default',
+    'identity',
+    'identity_sequence',
+    'statistics',
+    'storage',
+    'compression',
+    'options',
+    'privileges',
+    'local',
+    'inherited',
+)
+
+#: The fields of a table compared one by one, in the order a difference names them.
+TABLE_FIELDS = (
+    'persistence',
+    'kind',
+    'options',
+    'access_method',
+    'tablespace',
+    'replica_identity',
+    'row_security',
+    'force_row_security',
+    'of_type',
+    'inherits',
+    'partition_key',
+    'partition_bound',
+    'owner_role',
+    'privileges',
+)
+
+#: The fields of a view compared one by one, beside its definition and options.
+VIEW_FIELDS = ('owner_role', 'privileges')
+
+#: The objects of a table compared by name: the field holding them, and the kind of
+#: difference that names one.
+TABLE_OBJECTS = (
+    ('indexes', 'index'),
+    ('triggers', 'trigger'),
+    ('rules', 'rule'),
+    ('policies', 'policy'),
+    ('statistics', 'statistics'),
+)
 
 
 @dataclass(frozen=True)
@@ -40,9 +88,11 @@ class Difference:
 
     Attributes:
         kind: What differs: ``table``, ``view``, ``columns``, ``column``, ``index``,
-            ``constraint``, ``enum``, ``collation``, ``sequence``, ``persistence``,
-            ``rows`` or ``values``.
-        where: The object: a table, ``table.column``, ``table.index``, a type.
+            ``constraint``, ``not_null``, ``trigger``, ``rule``, ``policy``,
+            ``statistics``, ``enum``, ``collation``, ``sequence``, ``schema``,
+            ``comment``, ``security_label``, ``object``, ``rows`` or ``values``.
+        where: The object: a table, ``table.column``, ``table.index``, a type, a
+            comment's object; a field compared one by one follows it after a space.
         first: What the first schema has there; None where it has nothing.
         second: What the second has.
     """
@@ -95,6 +145,43 @@ def _keyed(
     return sorted(set(first) & set(second))
 
 
+def _fields(
+    comparison: Comparison, kind: str, where: str, first: Any, second: Any, names: Sequence[str]
+) -> None:
+    """Compare two shapes field by field, naming each field that differs."""
+    for name in names:
+        mine, theirs = getattr(first, name), getattr(second, name)
+        if mine != theirs:
+            comparison.differences.append(Difference(kind, f'{where} {name}', mine, theirs))
+
+
+def _shapes(
+    comparison: Comparison,
+    kind: str,
+    prefix: str,
+    first: Mapping[str, Any],
+    second: Mapping[str, Any],
+) -> None:
+    """Compare two mappings of shapes by name: what one lacks, and each that differs."""
+    for name in _keyed(comparison, kind, prefix, first, second):
+        if first[name] != second[name]:
+            comparison.differences.append(
+                Difference(
+                    kind,
+                    f'{prefix}{name}',
+                    _plain(first[name]),
+                    _plain(second[name]),
+                )
+            )
+
+
+def _plain(value: Any) -> Any:
+    """Return a shape as plain data for a report, anything else as it is."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value)
+    return value
+
+
 def _columns(
     comparison: Comparison,
     where: str,
@@ -108,53 +195,69 @@ def _columns(
         comparison.differences.append(Difference('columns', where, first_names, second_names))
     by_name = {column.name: column for column in second}
     for column in first:
-        if column.name not in by_name:
-            continue
-        other = by_name[column.name]
-        for name in COLUMN_FIELDS:
-            mine, theirs = getattr(column, name), getattr(other, name)
-            if mine != theirs:
-                comparison.differences.append(
-                    Difference('column', f'{where}.{column.name} {name}', mine, theirs)
-                )
+        if column.name in by_name:
+            _fields(
+                comparison,
+                'column',
+                f'{where}.{column.name}',
+                column,
+                by_name[column.name],
+                COLUMN_FIELDS,
+            )
 
 
 def _table(comparison: Comparison, name: str, first: TableShape, second: TableShape) -> None:
-    """Compare one table's columns, persistence, indexes and constraints."""
+    """Compare one table: its columns, its own fields, and every object hanging off it."""
     _columns(comparison, name, first.columns, second.columns)
-    if first.persistence != second.persistence:
-        comparison.differences.append(
-            Difference('persistence', name, first.persistence, second.persistence)
-        )
-    for index in _keyed(comparison, 'index', f'{name}.', first.indexes, second.indexes):
-        if first.indexes[index] != second.indexes[index]:
-            comparison.differences.append(
-                Difference(
-                    'index',
-                    f'{name}.{index}',
-                    dataclasses.asdict(first.indexes[index]),
-                    dataclasses.asdict(second.indexes[index]),
-                )
-            )
-    named = []
+    _fields(comparison, 'table', name, first, second, TABLE_FIELDS)
+    for attribute, kind in TABLE_OBJECTS:
+        _shapes(comparison, kind, f'{name}.', getattr(first, attribute), getattr(second, attribute))
+    _shapes(comparison, 'constraint', f'{name}.', first.constraints, second.constraints)
+    _shapes(comparison, 'not_null', f'{name}.', first.not_null, second.not_null)
     for side in (first, second):
-        kept = {}
-        for constraint, shape in side.constraints.items():
-            if shape.kind == NOT_NULL_KIND:
-                comparison.note(NOT_NULL_NAMES.key, f'{name}.{constraint}')
-            else:
-                kept[constraint] = shape
-        named.append(kept)
-    for constraint in _keyed(comparison, 'constraint', f'{name}.', named[0], named[1]):
-        if named[0][constraint] != named[1][constraint]:
-            comparison.differences.append(
-                Difference(
-                    'constraint',
-                    f'{name}.{constraint}',
-                    dataclasses.asdict(named[0][constraint]),
-                    dataclasses.asdict(named[1][constraint]),
-                )
+        for constraint in side.not_null_names.values():
+            comparison.note(NOT_NULL_NAMES.key, f'{name}.{constraint}')
+
+
+def _view(comparison: Comparison, name: str, first: ViewShape, second: ViewShape) -> None:
+    """Compare one view: its columns, definition and options, fields, triggers and rules."""
+    _columns(comparison, name, first.columns, second.columns)
+    if (first.definition, first.options) != (second.definition, second.options):
+        comparison.differences.append(
+            Difference(
+                'view',
+                name,
+                {'definition': first.definition, 'options': list(first.options)},
+                {'definition': second.definition, 'options': list(second.options)},
             )
+        )
+    _fields(comparison, 'view', name, first, second, VIEW_FIELDS)
+    _shapes(comparison, 'trigger', f'{name}.', first.triggers, second.triggers)
+    _shapes(comparison, 'rule', f'{name}.', first.rules, second.rules)
+
+
+def _comments(comparison: Comparison, snapshot: SchemaSnapshot) -> dict[str, str]:
+    """Return a side's comments compared, its schema's own left out if it is a copy's
+    completion record (`COPY_RECORD`), which is noted with the side's schema."""
+    comments = dict(snapshot.comments)
+    record = copy_record(comments.get(SCHEMA_COMMENT))
+    if record is not None:
+        del comments[SCHEMA_COMMENT]
+        comparison.note(
+            COPY_RECORD.key,
+            f'{snapshot.schema}: its comment is the completion record of a load that finished '
+            f'{record.get("finished")}',
+        )
+    return comments
+
+
+def _schema(comparison: Comparison, first: SchemaSnapshot, second: SchemaSnapshot) -> None:
+    """Compare what belongs to the schema as a whole: its owner and privileges, every
+    comment and security label, and every object not compared field by field."""
+    _fields(comparison, 'schema', 'schema', first, second, ('owner_role', 'privileges'))
+    _shapes(comparison, 'comment', '', _comments(comparison, first), _comments(comparison, second))
+    _shapes(comparison, 'security_label', '', first.security_labels, second.security_labels)
+    _shapes(comparison, 'object', '', first.objects, second.objects)
 
 
 def _restart_problem(sequence: SequenceShape, data: Mapping[str, TableData]) -> str | None:
@@ -273,27 +376,14 @@ def compare_snapshots(first: SchemaSnapshot, second: SchemaSnapshot) -> Comparis
     for name in _keyed(comparison, 'table', '', first_tables, second_tables):
         _table(comparison, name, first_tables[name], second_tables[name])
     for name in _keyed(comparison, 'view', '', first_views, second_views):
-        left, right = first_views[name], second_views[name]
-        _columns(comparison, name, left.columns, right.columns)
-        if (left.definition, left.options) != (right.definition, right.options):
-            comparison.differences.append(
-                Difference(
-                    'view',
-                    name,
-                    {'definition': left.definition, 'options': list(left.options)},
-                    {'definition': right.definition, 'options': list(right.options)},
-                )
-            )
+        _view(comparison, name, first_views[name], second_views[name])
     for name in _keyed(comparison, 'enum', '', first.enums, second.enums):
         if first.enums[name] != second.enums[name]:
             comparison.differences.append(
                 Difference('enum', name, list(first.enums[name]), list(second.enums[name]))
             )
-    for name in _keyed(comparison, 'collation', '', first.collations, second.collations):
-        if first.collations[name] != second.collations[name]:
-            comparison.differences.append(
-                Difference('collation', name, first.collations[name], second.collations[name])
-            )
+    _shapes(comparison, 'collation', '', first.collations, second.collations)
+    _schema(comparison, first, second)
     _sequences(comparison, first, second)
     _data(comparison, first, second)
     return comparison

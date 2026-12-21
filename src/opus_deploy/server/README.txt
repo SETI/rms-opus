@@ -122,8 +122,13 @@ everything else the chain needs underneath it, it creates.
         --template=template0 opus
 
    The scripts in database/ copy a schema to a second server with pg_dump,
-   pg_restore and psql, of the server's major release or later; on Ubuntu
-   24.04 they are the package postgresql-client-16.
+   pg_restore and psql; on Ubuntu 24.04 they are the package
+   postgresql-client-16. The second server runs the first's major release or a
+   later one, and the client programs are of a major release no earlier than
+   the first server's and no later than the second's, such as the second's own:
+   pg_dump dumps no server later than itself, and a server refuses settings that
+   pg_restore writes for a later release than its own. load_db.sh refuses,
+   before loading anything, a second server that does not fit.
 
 
 --------------------------------------------------------------------------------

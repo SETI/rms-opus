@@ -2307,30 +2307,63 @@ meanwhile, and changes nothing. ``--structure-only`` leaves the rows out, and
 ``--report FILE`` writes both schemas' snapshots, the differences and the classes below
 as JSON.
 
-It compares, by name:
+It compares:
 
-- the tables and views;
-- each relation's columns in order, each with its type, collation, nullability, default,
-  identity and the name of the identity's sequence;
-- each table's indexes -- the primary key's, the unique ones, the ``upper()`` twins --
-  by definition, uniqueness and validity, and its constraints, a foreign key's actions
-  and validation among them, and whether the table is logged;
+- the schema's owner and privileges;
+- the tables, plain and partitioned, the views and the sequences, by name, each with its
+  owner and privileges;
+- each table's persistence, storage parameters (its TOAST table's among them), access
+  method, tablespace, replica identity, row security and whether it is forced, the type
+  it is of, the tables it inherits from, its partition key and its partition bound;
+- each relation's columns in order, each with its type, collation, nullability, default
+  (a generated column's expression, ``STORED`` or ``VIRTUAL``), identity and the name of
+  the identity's sequence, statistics target, storage, compression, options and
+  privileges, and whether it is the table's own and from how many parents it comes;
+- each table's indexes by name -- the primary key's, the unique ones, the ``upper()``
+  twins -- by definition, uniqueness, validity, tablespace, clustering, use as the
+  replica identity and per-column statistics targets;
+- each table's constraints by name, by definition, validation, deferral, ``NO INHERIT``,
+  inheritance and enforcement, and its NOT NULL constraints by column, as below;
+- each table's triggers with whether each is enabled, its rules, its row security
+  policies and its extended statistics objects, and each view's triggers and rules;
 - each view's definition and options, such as ``security_invoker``;
-- the enum types with their labels in order, the collations the schema defines and its
-  sequences.
+- the enum types with their labels in order, the collations the schema defines, and each
+  sequence's type, start, increment, bounds, cycling, cache, persistence, owning column
+  and next value;
+- the comment and the security label on the schema and on every object in it, the
+  schema's own comment left out where it is a copy's completion record, as below;
+- every other object of the schema or of something in it, by its kind and identity,
+  with its definition and, where the catalog keeps them, its owner and privileges: other
+  types, domains and their constraints, functions, procedures, aggregates, operators and
+  their classes and families, conversions, text-search objects, extensions, materialized
+  views, foreign tables, casts and transforms of the schema's types, default privileges
+  in the schema, and the publications that publish the schema, one of its tables, or
+  every table or sequence. Such an object on one side alone is a difference.
+
+It does not compare what the server gathers or derives rather than what the schema is
+made of: planner statistics, dependency records, a relation's size and physical
+counters, and the ``pg_attver`` attribute option the server stamps on each column. Nor
+does it compare what belongs to the database or the server rather than to the schema:
+roles, other schemas, languages, access methods, foreign servers, subscriptions, event
+triggers, and a publication's own settings beyond what it publishes.
 
 Each definition is the server's own text read with the schema alone on the search path
 and the schema's own qualification taken out, so two schemas of different names that hold
 the same objects read the same. The rows are compared per table by their count, a digest
 of the rows and, per column, the count of NULLs and a digest of the values. Each value is
-rendered as text by its type, by the rules ``brand_copy verify`` digests a copy by: an
+rendered as text by its type, so that two values render alike exactly when the type's
+own equality holds between them, but for the floating-point types and ``json``: an
 integer as its digits; a ``real`` widened to ``double precision`` and, like a ``double
-precision``, as the hexadecimal of its eight bytes, so every bit counts; a ``numeric``
-without trailing zeros; text and an enum's label as themselves; ``bytea`` as hexadecimal;
-a time with a zone as its UTC time to the microsecond, one without as stored, a date as
-``YYYY-MM-DD``; ``jsonb`` written again with each object's keys sorted and each number by
-its value; a ``boolean`` as ``true`` or ``false``. A column of any other type stops the
-comparison. A row's rendering marks each NULL apart from any text. Each digest is a sum of
+precision``, as the hexadecimal of its eight bytes, so every bit counts and a negative
+zero is not a zero; a ``numeric`` without trailing zeros; text and an enum's label as
+themselves, a ``character(n)`` without the trailing spaces its type ignores; ``bytea`` as
+hexadecimal; a time with a zone as its UTC time to the microsecond, one without as
+stored, a date as ``YYYY-MM-DD``, each with its era (``AD`` or ``BC``), and an infinite
+one as ``infinity`` or ``-infinity``; ``jsonb`` written again with each object's keys
+sorted and each number by its value, as ``jsonb`` equality takes ``1`` and ``1.0`` to be
+one number; ``json``, which has no equality, as its text; a ``boolean`` as ``true`` or
+``false``. A column of any other type -- an array, an ``interval``, a ``time`` -- stops
+the comparison. A row's rendering marks each NULL apart from any text. Each digest is a sum of
 MD5 digests, so the order rows are read in does not count, and everything is read in one
 repeatable-read transaction per schema.
 
@@ -2348,9 +2381,11 @@ left out or compared by a rule of its own, and the report lists what each class 
     ``AUTO_INCREMENT`` counter, which rows carrying their own ids advanced, and the import
     restarts it past the largest id it wrote.
 ``not_null_names``
-    The NOT NULL constraints PostgreSQL 18 and later record are compared through each
-    column's nullability, not by name: the server names each after the table it was
-    created under, which for a table the import swapped in is its temporary name.
+    The NOT NULL constraints PostgreSQL 18 and later record are compared by the column
+    each is of, with everything the catalog holds of them but their names -- definition,
+    validity, ``NO INHERIT``, inheritance and enforcement: the server names each after
+    the table it was created under, which for a table the import swapped in is its
+    temporary name.
 ``run_facts``
     The columns that record the run rather than the holdings -- when a bundle or a
     process started, finished or last reported, a process's operating-system id and its
@@ -2361,8 +2396,17 @@ left out or compared by a rule of its own, and the report lists what each class 
     is not: the import takes the list from ``PdsViewSet.to_dict`` of the ``pdsfile``
     package, which lists a set, in an order that differs from one process to another on
     either brand. No other JSON list is so compared.
+``copy_record``
+    The schema's own comment is left out on a side where it is the completion record
+    ``brand_copy`` writes on the schema it made, recognized by the reader ``brand_copy``
+    itself reads the record back with. The record says how and when that schema was
+    made, not what the import derived from the holdings, and two copies made at
+    different moments differ in it. A schema comment that is not such a record is
+    compared on either side, against no comment or another comment, and every comment
+    on what is in the schema is compared. The report names each side that held a
+    record.
 
-Any other difference is a difference, and the command fails on it.
+Any other difference in what is compared is a difference, and the command fails on it.
 
 .. _dev_guide_benchmarks_import_acceptance:
 

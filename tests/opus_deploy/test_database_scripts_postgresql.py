@@ -91,6 +91,9 @@ def _run_database_script(
     peer_has: bool = False,
     load_status: int = 0,
     awk: str | None = None,
+    dumped_from: str = '16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)',
+    client_version: str = 'pg_restore (PostgreSQL) 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)',
+    peer_version: str = '160016',
 ) -> tuple[int, str, str]:
     """Run one of the database scripts with a stand-in deploy.env and faked clients.
 
@@ -105,6 +108,10 @@ def _run_database_script(
         peer_has: Whether the fake ``psql`` finds the target schema on the peer.
         load_status: What the fake ``psql`` exits with when given the restore script.
         awk: The awk first on ``PATH``, or None for the machine's own.
+        dumped_from: The version the fake ``pg_restore --list`` says the archive was
+            dumped from.
+        client_version: What the fake ``pg_restore --version`` prints.
+        peer_version: What the fake ``psql`` prints for ``server_version_num``.
 
     Returns:
         The script's status, everything it printed, and the record of each client call:
@@ -144,7 +151,7 @@ def _run_database_script(
         '    if [[ $argument == --file=* ]]; then echo archive > "${argument#--file=}"; fi\n'
         'done',
     )
-    listing = ''.join(
+    listing = f';\\n;     Dumped from database version: {dumped_from}\\n;\\n' + ''.join(
         f'{index}; 2615 {16384 + index} SCHEMA - {schema} opus\\n'
         for index, schema in enumerate(archive_schemas, start=3)
     )
@@ -152,6 +159,7 @@ def _run_database_script(
         fake_bin / 'pg_restore',
         calls,
         f'if [[ $1 == --list ]]; then printf {shlex.quote(listing)}; exit 0; fi\n'
+        f'if [[ $1 == --version ]]; then echo {shlex.quote(client_version)}; exit 0; fi\n'
         f'cat {shlex.quote(str(script_file))}',
     )
     write_recorder(
@@ -159,6 +167,7 @@ def _run_database_script(
         calls,
         f'input=$(cat)\necho "$input" >> {recorded}\n'
         f'if [[ $input == *pg_namespace* ]]; then echo {int(peer_has)}; fi\n'
+        f'if [[ $input == *server_version_num* ]]; then echo {shlex.quote(peer_version)}; fi\n'
         f'if [[ $input == BEGIN* ]]; then exit {load_status}; fi',
     )
     path = f'{fake_bin}:/usr/bin:/bin'
@@ -245,8 +254,10 @@ def test_the_load_creates_the_target_schema_in_one_transaction(tmp_path: Path, a
     assert 'pg_namespace' in calls[1]
     assert f'pg_restore --list {archive}' in calls
     assert f'pg_restore --file=- --no-owner --no-privileges --no-tablespaces {archive}' in calls
-    load = calls.index(f'{psql} --quiet --set=ON_ERROR_STOP=1 --output=/dev/null')
-    assert '\n'.join(calls[load + 1 :]).startswith(_RENAMED)
+    assert f'{psql} --quiet --set=ON_ERROR_STOP=1 --output=/dev/null' in calls
+    # pg_restore and psql start together, so either may record its call first; psql
+    # records what it read in one piece once its input ends.
+    assert f'\n{_RENAMED}' in ran
     assert ran.rstrip('\n').endswith(
         f'{psql} --quiet --set=ON_ERROR_STOP=1 --set=schema={_TARGET} --output=/dev/null\n'
         'SET statement_timeout = 0;\n'
@@ -289,6 +300,132 @@ def test_a_bare_source_name_is_renamed(tmp_path: Path, awk: str) -> None:
         '-- PostgreSQL database dump complete\n'
         'COMMIT;\n'
     ) in ran
+
+
+#: Scripts of a bare-named source whose literals and bodies the filter reads through and
+#: leaves as they are: each written with ``{schema}`` for the schema's name.
+_READ_THROUGH = {
+    'multi-line-literal': (
+        'CREATE SCHEMA {schema};\n'
+        "CREATE TABLE {schema}.t (a text DEFAULT 'COPY x FROM stdin;'::text);\n"
+        "COMMENT ON TABLE {schema}.t IS 'one\n"
+        'COPY x FROM stdin;\n'
+        '-- PostgreSQL database dump complete\n'
+        "BEGIN;';\n"
+        "CREATE TABLE {schema}.u (a integer DEFAULT nextval('{schema}.u_seq'::regclass));\n"
+        '-- PostgreSQL database dump complete\n'
+    ),
+    'dollar-quoted-body': (
+        'CREATE SCHEMA {schema};\n'
+        'CREATE FUNCTION {schema}.touch() RETURNS trigger\n'
+        '    LANGUAGE plpgsql\n'
+        '    AS $body$\n'
+        'BEGIN\n'
+        "    -- the table's rows\n"
+        "    RAISE NOTICE 'COPY x FROM stdin;';\n"
+        '    RETURN NEW;\n'
+        'END\n'
+        '$body$;\n'
+        'CREATE TABLE {schema}.t (a integer);\n'
+        '-- PostgreSQL database dump complete\n'
+    ),
+    'escaped-literal': (
+        'CREATE SCHEMA {schema};\n'
+        "CREATE TABLE {schema}.t (a text DEFAULT E'it\\'s\n"
+        'COPY x FROM stdin;\n'
+        "'::text);\n"
+        'CREATE TABLE {schema}.u (a integer);\n'
+        '-- PostgreSQL database dump complete\n'
+    ),
+}
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize('awk', _AWKS)
+@pytest.mark.parametrize('case', sorted(_READ_THROUGH))
+def test_literals_and_bodies_are_read_through_and_left_as_they_are(
+    tmp_path: Path, awk: str, case: str
+) -> None:
+    """A literal or a body over several lines is read to its end: a line in it that looks
+    like a COPY, a transaction statement or the closing comment is text, and the
+    statements after it are renamed. Only the regclass text of nextval is renamed inside
+    a literal."""
+    _write_dump(tmp_path, 'served')
+    status, output, ran = _run_database_script(
+        tmp_path,
+        'load_db.sh',
+        'served',
+        _TARGET,
+        restore_script=_READ_THROUGH[case].format(schema='served'),
+        archive_schemas=('served',),
+        awk=awk,
+    )
+    assert status == 0, output
+    renamed = _READ_THROUGH[case].format(schema=f'"{_TARGET}"')
+    assert f'BEGIN;\n{renamed}COMMIT;\n' in ran
+
+
+#: Scripts the filter refuses: the source schema each is loaded from, the script, the
+#: reason the filter gives, and text psql is never given, the source renamed where the
+#: filter leaves it as it is: inside a literal, a body or the rows of a COPY that does
+#: not start its line.
+_REFUSED = {
+    'default-naming-the-source': (
+        'served',
+        "CREATE SCHEMA served;\nCREATE TABLE served.t (a text DEFAULT 'served.x'::text);\n",
+        'names served inside a literal',
+        f'\'"{_TARGET}".x\'',
+    ),
+    'comment-naming-the-quoted-source': (
+        _SOURCE,
+        f'CREATE SCHEMA "{_SOURCE}";\n'
+        f'CREATE TABLE "{_SOURCE}".t (a text);\n'
+        f'COMMENT ON TABLE "{_SOURCE}".t IS \'see\n"{_SOURCE}".u\';\n',
+        f'names {_SOURCE} inside a literal',
+        f'"{_TARGET}".u',
+    ),
+    'body-naming-the-source': (
+        'served',
+        'CREATE SCHEMA served;\n'
+        'CREATE FUNCTION served.f() RETURNS integer LANGUAGE sql AS $$\n'
+        'SELECT count(*) FROM served.t\n'
+        '$$;\n',
+        'names served inside a dollar-quoted body',
+        f'FROM "{_TARGET}".t',
+    ),
+    'copy-after-another-statement': (
+        'served',
+        'CREATE SCHEMA served;\nSET x = 1; COPY served.t (a) FROM stdin;\nserved.x\n\\.\n',
+        'holds a COPY not alone on its line',
+        f'"{_TARGET}".x\n',
+    ),
+}
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize('awk', _AWKS)
+@pytest.mark.parametrize('case', sorted(_REFUSED))
+def test_a_literal_or_body_naming_the_source_is_refused_not_renamed(
+    tmp_path: Path, awk: str, case: str
+) -> None:
+    """The load fails with no COMMIT, and psql is never given the literal, the body or
+    the rows with the source renamed."""
+    source, script, why, never = _REFUSED[case]
+    _write_dump(tmp_path, source)
+    status, output, ran = _run_database_script(
+        tmp_path,
+        'load_db.sh',
+        source,
+        _TARGET,
+        restore_script=f'{script}-- PostgreSQL database dump complete\n',
+        archive_schemas=(source,),
+        awk=awk,
+    )
+    given = ran.split('--output=/dev/null\n', 1)[1]
+    assert status == 1
+    assert why in output
+    assert 'COMMIT;' not in given
+    assert never not in given
 
 
 @pytest.mark.skipif(BASH is None, reason='needs bash')
@@ -358,6 +495,102 @@ def test_the_load_refuses_a_schema_the_peer_has(tmp_path: Path) -> None:
     assert 'restarting memcached' in output
     assert 'sessions and carts' in output
     assert 'pg_restore' not in ran
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize(
+    ('dumped_from', 'client', 'peer', 'refusal'),
+    [
+        (
+            '19.0',
+            'pg_restore (PostgreSQL) 19.0',
+            '160016',
+            'was dumped from PostgreSQL 19, and peer.local runs\nPostgreSQL 16.',
+        ),
+        (
+            '16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)',
+            'pg_restore (PostgreSQL) 19.0',
+            '160016',
+            "pg_restore is PostgreSQL 19's, and peer.local runs PostgreSQL 16.",
+        ),
+    ],
+    ids=['peer-older-than-the-dump', 'pg-restore-later-than-the-peer'],
+)
+def test_the_load_refuses_versions_that_cannot_load_before_loading_anything(
+    tmp_path: Path, dumped_from: str, client: str, peer: str, refusal: str
+) -> None:
+    """A peer older than the dump's server, or than pg_restore, is refused plainly."""
+    _write_dump(tmp_path)
+    status, output, ran = _run_database_script(
+        tmp_path,
+        'load_db.sh',
+        _SOURCE,
+        _TARGET,
+        dumped_from=dumped_from,
+        client_version=client,
+        peer_version=peer,
+    )
+    assert status == 1
+    assert refusal in output
+    assert 'BEGIN;' not in ran
+    assert '--file=-' not in ran
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize(
+    ('dumped_from', 'client', 'peer'),
+    [
+        ('16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)', 'pg_restore (PostgreSQL) 16.16', '160016'),
+        ('16.16', 'pg_restore (PostgreSQL) 19.0', '190000'),
+        ('16.16', 'pg_restore (PostgreSQL) 17.2', '190000'),
+    ],
+    ids=['all-one-version', 'later-peer-and-its-clients', 'clients-between'],
+)
+def test_the_load_goes_ahead_when_the_versions_fit(
+    tmp_path: Path, dumped_from: str, client: str, peer: str
+) -> None:
+    """A peer of the dump's major version or later, with a pg_restore no later, loads."""
+    _write_dump(tmp_path)
+    status, output, ran = _run_database_script(
+        tmp_path,
+        'load_db.sh',
+        _SOURCE,
+        _TARGET,
+        dumped_from=dumped_from,
+        client_version=client,
+        peer_version=peer,
+    )
+    assert status == 0, output
+    assert 'BEGIN;' in ran
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize(
+    ('dumped_from', 'client', 'peer', 'message'),
+    [
+        ('', 'pg_restore (PostgreSQL) 16.16', '160016', 'does not say which PostgreSQL'),
+        ('16.16', 'pg_restore', '160016', 'pg_restore does not say'),
+        ('16.16', 'pg_restore (PostgreSQL) 16.16', 'ERROR', 'could not ask peer.local which'),
+    ],
+    ids=['archive', 'client', 'peer'],
+)
+def test_the_load_refuses_when_a_version_cannot_be_read(
+    tmp_path: Path, dumped_from: str, client: str, peer: str, message: str
+) -> None:
+    """A version that cannot be read stops the load before anything is loaded."""
+    _write_dump(tmp_path)
+    status, output, ran = _run_database_script(
+        tmp_path,
+        'load_db.sh',
+        _SOURCE,
+        _TARGET,
+        dumped_from=dumped_from,
+        client_version=client,
+        peer_version=peer,
+    )
+    assert status == 1
+    assert message in output
+    assert 'BEGIN;' not in ran
 
 
 @pytest.mark.skipif(BASH is None, reason='needs bash')
