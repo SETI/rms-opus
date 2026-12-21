@@ -19,7 +19,8 @@
 # With OPUS_DB_BRAND PostgreSQL in deploy.env it reads dump_db.sh's archive,
 # <dumped database name>.dump, and creates the target as a schema of the database
 # OPUS_DB_DATABASE names on the peer, which has to exist there
-# (database/_postgresql.sh). It refuses a target the peer already has, saying how to
+# (database/_postgresql.sh). It refuses a target the import cannot open
+# (postgresql_schema_name_is_usable) and a target the peer already has, saying how to
 # replace one, and, before loading anything, a peer whose PostgreSQL major version is
 # earlier than the one the dump was taken from or than pg_restore's.
 set -e
@@ -50,12 +51,8 @@ if [[ ${OPUS_DB_BRAND} == PostgreSQL ]]; then
         echo "${DUMP_FILE} does not exist. Run dump_db.sh ${DUMPED} first."
         exit 1
     fi
-    # PostgreSQL cuts a longer name to 63 bytes without saying so, which would load the
-    # schema under a name nobody gave.
-    if [[ -z ${DATABASE} || $(LC_ALL=C; echo "${#DATABASE}") -gt 63 ]]; then
-        echo "'${DATABASE}' cannot name a schema: a name is 1 to 63 bytes."
-        exit 1
-    fi
+    # Before anything is loaded: a schema the import cannot open cannot be deployed.
+    postgresql_schema_name_is_usable "${DATABASE}" || exit 1
     postgresql_password_file
     STATUS=0
     postgresql_schema_exists "${OPUS_PEER_DB_HOST}" "${DATABASE}" || STATUS=$?

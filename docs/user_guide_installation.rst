@@ -516,8 +516,9 @@ containing a space.
      - *PostgreSQL only*, and required there: the PostgreSQL database that holds the
        OPUS schemas, on ``OPUS_DB_HOST`` and, under the same name, on
        ``OPUS_PEER_DB_HOST``. It has to exist, and ``OPUS_DB_USER`` needs to create
-       schemas in it (:ref:`user_guide_installation_postgresql`). Empty on MySQL, which
-       does not read it.
+       schemas in it (:ref:`user_guide_installation_postgresql`). At most 63 bytes, the
+       longest name PostgreSQL keeps whole; the scripts refuse a longer one. Empty on
+       MySQL, which does not read it.
    * - ``OPUS_DB_USER``, ``OPUS_DB_PASSWORD``
      - The account the import pipeline and the web application connect as, and the one
        ``dump_db.sh`` and ``load_db.sh`` connect as. On MySQL it needs most privileges,

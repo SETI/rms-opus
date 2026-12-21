@@ -389,18 +389,21 @@ not have.
   until it ends, which lets every read and write of rows through but makes a statement
   that needs the table to itself -- one that alters, renames, drops or truncates it --
   wait for it.
-- ``load_db.sh`` refuses a dump that is not there, a name longer than PostgreSQL's 63
-  bytes, and a schema the second server's database already has, which it names, saying
+- ``load_db.sh`` refuses a dump that is not there, a name the import cannot open a
+  schema by -- anything but 1 to 63 ASCII letters, digits and underscores -- and a
+  schema the second server's database already has, which it names, saying
   how to load under another name or replace it (:ref:`replacing a schema in place
   <user_guide_installation_postgresql_replace>`). Before loading anything it also
   refuses a second server of an earlier major release than the one the dump was taken
   from, or than ``pg_restore``'s, saying which. Otherwise it creates the schema under
   the name it is given, renaming it from the dumped one, and loads it in **one
-  transaction**, which commits only once the whole archive has been read: a load that
-  fails, or is cut short, leaves the second server without the schema rather than with
-  part of it. Everything it creates belongs to ``OPUS_DB_USER``, the account that loads
-  it, whoever owned it on the first server, and it grants nothing. Then it gathers the
-  planner's statistics of every table it loaded, which a dump does not carry.
+  transaction**, which commits only once the whole archive has been read and the schema
+  has been created under that name: a load that fails, or is cut short, leaves the
+  second server without the schema rather than with part of it. Everything it creates
+  belongs to ``OPUS_DB_USER``, the account that loads it, whoever owned it on the first
+  server, and it grants nothing. Then it gathers the planner's statistics of every table
+  it loaded, which a dump does not carry. A failure of that last step fails the load as
+  well, saying the schema is loaded and its statistics are still to gather.
 
 Both connect as ``OPUS_DB_USER``, and give its password to the client programs in a
 password file of their own, readable by the deploy account alone, which they delete when

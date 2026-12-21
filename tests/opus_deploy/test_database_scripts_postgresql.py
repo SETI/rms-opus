@@ -87,9 +87,13 @@ def _run_database_script(
     *arguments: str,
     settings: dict[str, str] | None = None,
     restore_script: str = _RESTORE_SCRIPT,
+    listed_script: str | None = None,
     archive_schemas: tuple[str, ...] = (_SOURCE,),
+    archive_owner: str = 'opus',
     peer_has: bool = False,
+    dump_status: int = 0,
     load_status: int = 0,
+    analyze_status: int = 0,
     awk: str | None = None,
     dumped_from: str = '16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)',
     client_version: str = 'pg_restore (PostgreSQL) 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)',
@@ -104,9 +108,14 @@ def _run_database_script(
         arguments: The script's arguments.
         settings: Variables of the stand-in ``deploy.env`` in place of the defaults.
         restore_script: What the fake ``pg_restore --file=-`` prints.
+        listed_script: What the fake ``pg_restore --use-list=...`` prints, or None for
+            `restore_script`.
         archive_schemas: The schemas the fake ``pg_restore --list`` lists.
+        archive_owner: The owner the fake ``pg_restore --list`` gives each schema.
         peer_has: Whether the fake ``psql`` finds the target schema on the peer.
+        dump_status: What the fake ``pg_dump`` exits with.
         load_status: What the fake ``psql`` exits with when given the restore script.
+        analyze_status: What the fake ``psql`` exits with when asked to analyze.
         awk: The awk first on ``PATH``, or None for the machine's own.
         dumped_from: The version the fake ``pg_restore --list`` says the archive was
             dumped from.
@@ -149,17 +158,27 @@ def _run_database_script(
         f'echo "PGPASSWORD ${{PGPASSWORD-unset}}" >> {recorded}\n'
         'for argument; do\n'
         '    if [[ $argument == --file=* ]]; then echo archive > "${argument#--file=}"; fi\n'
-        'done',
+        'done\n'
+        f'exit {dump_status}',
     )
     listing = f';\\n;     Dumped from database version: {dumped_from}\\n;\\n' + ''.join(
-        f'{index}; 2615 {16384 + index} SCHEMA - {schema} opus\\n'
+        f'{index}; 2615 {16384 + index} SCHEMA - {schema} {archive_owner}\\n'
         for index, schema in enumerate(archive_schemas, start=3)
+    )
+    listed_file = tmp_path / 'listed.sql'
+    listed_file.write_text(
+        restore_script if listed_script is None else listed_script, encoding='utf-8'
     )
     write_recorder(
         fake_bin / 'pg_restore',
         calls,
         f'if [[ $1 == --list ]]; then printf {shlex.quote(listing)}; exit 0; fi\n'
         f'if [[ $1 == --version ]]; then echo {shlex.quote(client_version)}; exit 0; fi\n'
+        'if [[ $1 == --use-list=* ]]; then\n'
+        f'    echo "listed $(cat "${{1#--use-list=}}")" >> {recorded}\n'
+        f'    cat {shlex.quote(str(listed_file))}\n'
+        '    exit 0\n'
+        'fi\n'
         f'cat {shlex.quote(str(script_file))}',
     )
     write_recorder(
@@ -168,7 +187,8 @@ def _run_database_script(
         f'input=$(cat)\necho "$input" >> {recorded}\n'
         f'if [[ $input == *pg_namespace* ]]; then echo {int(peer_has)}; fi\n'
         f'if [[ $input == *server_version_num* ]]; then echo {shlex.quote(peer_version)}; fi\n'
-        f'if [[ $input == BEGIN* ]]; then exit {load_status}; fi',
+        f'if [[ $input == BEGIN* ]]; then exit {load_status}; fi\n'
+        f'if [[ $input == *ANALYZE* ]]; then exit {analyze_status}; fi',
     )
     path = f'{fake_bin}:/usr/bin:/bin'
     if awk is not None:
@@ -197,7 +217,7 @@ def _write_dump(tmp_path: Path, name: str = _SOURCE) -> None:
 
 def _connection(host: str) -> str:
     """The connection arguments every client is given, for one host."""
-    return f'--host={host} --username=opus --dbname=opus --no-password'
+    return f"--host={host} --username=opus --dbname=dbname='opus' --no-password"
 
 
 @pytest.mark.skipif(BASH is None, reason='needs bash')
@@ -605,14 +625,35 @@ def test_the_load_refuses_a_dump_that_is_not_there(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(BASH is None, reason='needs bash')
-@pytest.mark.parametrize('name', ['o' * 64, 'é' * 32], ids=['64-letters', '64-bytes'])
-def test_the_load_refuses_a_name_postgresql_would_cut_short(tmp_path: Path, name: str) -> None:
-    """A schema name is at most 63 bytes, however many characters they are."""
+@pytest.mark.parametrize(
+    'name',
+    ['o' * 64, 'é' * 32, 'é', 'opus-copy', 'opus copy', '$user', 'opus"copy'],
+    ids=['64-letters', '64-bytes', 'non-ascii', 'hyphen', 'space', 'dollar', 'quote'],
+)
+def test_the_load_refuses_a_name_the_import_cannot_open_before_loading(
+    tmp_path: Path, name: str
+) -> None:
+    """The import names a schema only by ASCII letters, digits and underscores, at most
+    63 of them, the bytes PostgreSQL keeps of a name; the load asks the peer nothing for
+    another name."""
     _write_dump(tmp_path)
     status, output, ran = _run_database_script(tmp_path, 'load_db.sh', _SOURCE, name)
     assert status == 1
-    assert 'a name is 1 to 63 bytes' in output
+    assert (
+        f"'{name}' cannot name an OPUS schema: a name is 1 to 63 ASCII letters, digits"
+        ' and underscores.'
+    ) in ' '.join(output.split())
     assert ran == ''
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize('name', ['o' * 63, 'Opus_3', '1'], ids=['63-letters', 'mixed', 'digit'])
+def test_the_load_accepts_every_name_the_import_can_open(tmp_path: Path, name: str) -> None:
+    """Upper-case letters and a leading digit are names the import quotes."""
+    _write_dump(tmp_path)
+    status, output, ran = _run_database_script(tmp_path, 'load_db.sh', _SOURCE, name)
+    assert status == 0, output
+    assert f'CREATE SCHEMA "{name}";' in ran
 
 
 @pytest.mark.skipif(BASH is None, reason='needs bash')
@@ -631,3 +672,218 @@ def test_the_postgresql_helper_defines_only_functions(tmp_path: Path) -> None:
     """The scripts source it, so sourcing it runs nothing."""
     scripts.write_scripts(tmp_path)
     assert defines_only_functions(tmp_path / 'database' / '_postgresql.sh')
+
+
+#: A restore script of a bare-named source, ``served``, with one table.
+_SERVED_SCRIPT = (
+    'CREATE SCHEMA served;\n'
+    'CREATE TABLE served.t (a integer);\n'
+    '-- PostgreSQL database dump complete\n'
+)
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize('awk', _AWKS)
+@pytest.mark.parametrize('owner', ['opus', 'opus owner'], ids=['owner', 'owner-with-a-space'])
+def test_the_source_is_read_from_the_archive_whatever_its_owner_is_called(
+    tmp_path: Path, awk: str, owner: str
+) -> None:
+    """pg_restore --list writes the schema's name and its owner's apart by a space alone,
+    so the name is read from the CREATE SCHEMA the archive's one schema entry restores
+    to, and the schema is renamed whatever the owner's name holds."""
+    _write_dump(tmp_path, 'served')
+    status, output, ran = _run_database_script(
+        tmp_path,
+        'load_db.sh',
+        'served',
+        _TARGET,
+        restore_script=_SERVED_SCRIPT,
+        archive_schemas=('served',),
+        archive_owner=owner,
+        awk=awk,
+    )
+    assert status == 0, output
+    assert (
+        f'BEGIN;\nCREATE SCHEMA "{_TARGET}";\nCREATE TABLE "{_TARGET}".t (a integer);\n'
+        '-- PostgreSQL database dump complete\nCOMMIT;\n'
+    ) in ran
+    assert f'pg_restore --use-list=/dev/stdin --file=- {tmp_path}/dumps/served.dump' in ran
+    assert '\nlisted 3;\n' in ran
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize(
+    ('listed', 'name'),
+    [
+        ('CREATE SCHEMA "Opus ""3""";\n', 'Opus "3"'),
+        ('SET x = 1;\nCREATE SCHEMA "001";\n', '001'),
+        ('CREATE SCHEMA served;\n', 'served'),
+    ],
+    ids=['quoted', 'digits', 'bare'],
+)
+def test_the_source_is_read_unquoted_from_its_create_schema(
+    tmp_path: Path, listed: str, name: str
+) -> None:
+    """pg_restore quotes a name as an identifier, doubling a quote in it."""
+    _write_dump(tmp_path)
+    chain = tmp_path / 'chain'
+    status, output, _ran = _run_database_script(
+        tmp_path, 'dump_db.sh', _SOURCE, listed_script=listed
+    )
+    assert status == 0, output
+    assert BASH is not None
+    finished = subprocess.run(  # nosec B603 - bash and the packaged helper
+        [
+            BASH,
+            '-c',
+            f'source {shlex.quote(str(chain / "database" / "_postgresql.sh"))}; '
+            f'dumped_postgresql_schema {shlex.quote(str(tmp_path / "dumps" / _SOURCE))}.dump',
+        ],
+        env={'PATH': f'{tmp_path}/bin:/usr/bin:/bin'},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert finished.returncode == 0, finished.stderr
+    assert finished.stdout == f'{name}\n'
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize(
+    'listed',
+    ['SET x = 1;\n', 'CREATE SCHEMA a;\nCREATE SCHEMA b;\n', 'CREATE SCHEMA "a\n";\n'],
+    ids=['none', 'two', 'over-two-lines'],
+)
+def test_an_archive_whose_schema_cannot_be_read_is_refused(tmp_path: Path, listed: str) -> None:
+    """The load names the one schema it renames, or loads nothing."""
+    _write_dump(tmp_path)
+    status, output, ran = _run_database_script(
+        tmp_path, 'load_db.sh', _SOURCE, _TARGET, listed_script=listed
+    )
+    assert status == 1
+    assert 'does not say which schema it holds' in output
+    assert '--no-owner' not in ran
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize('awk', _AWKS)
+def test_a_script_creating_no_schema_of_the_source_reaches_psql_without_a_commit(
+    tmp_path: Path, awk: str
+) -> None:
+    """Whatever names the source, the load commits only once the filter has created the
+    target in place of the source's CREATE SCHEMA: here the source read is not the
+    schema the script creates, so nothing is renamed and nothing committed."""
+    _write_dump(tmp_path, 'served')
+    status, output, ran = _run_database_script(
+        tmp_path,
+        'load_db.sh',
+        'served',
+        _TARGET,
+        restore_script=_SERVED_SCRIPT,
+        listed_script='CREATE SCHEMA other;\n',
+        archive_schemas=('other',),
+        awk=awk,
+    )
+    given = ran.split('--output=/dev/null\n', 1)[1]
+    assert status == 1
+    assert 'the restore script creates no schema other' in output
+    assert 'COMMIT;' not in given
+    assert f'the load of {_TARGET} failed, and was rolled back' in output
+    assert 'ANALYZE' not in ran
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize('awk', _AWKS)
+@pytest.mark.parametrize(
+    ('source', 'target'),
+    [('001', '1'), ('1', '1.0'), ('10', '1e1')],
+    ids=['leading-zero', 'decimal', 'exponent'],
+)
+def test_names_that_read_as_the_same_number_are_different_schemas(
+    tmp_path: Path, awk: str, source: str, target: str
+) -> None:
+    """The filter compares the two names as text, never as numbers, so it renames."""
+    script = (
+        f'CREATE SCHEMA "{source}";\n'
+        f'CREATE TABLE "{source}".t (a integer);\n'
+        '-- PostgreSQL database dump complete\n'
+    )
+    chain = tmp_path / 'chain'
+    scripts.write_scripts(chain)
+    awk_bin = tmp_path / 'awk_bin'
+    awk_bin.mkdir()
+    (awk_bin / 'awk').symlink_to(shutil.which(awk) or awk)
+    assert BASH is not None
+    finished = subprocess.run(  # nosec B603 - bash and the packaged helper
+        [
+            BASH,
+            '-c',
+            f'source {shlex.quote(str(chain / "database" / "_postgresql.sh"))}; '
+            f'rename_schema_in_restore_script {shlex.quote(source)} {shlex.quote(target)}',
+        ],
+        input=script,
+        env={'PATH': f'{awk_bin}:/usr/bin:/bin'},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert finished.returncode == 0, finished.stderr
+    assert finished.stdout == 'BEGIN;\n' + script.replace(f'"{source}"', f'"{target}"') + (
+        'COMMIT;\n'
+    )
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize(
+    'database',
+    ['opus=archive', "it's \\ a db", 'postgresql://other@elsewhere/opus', 'postgres://x'],
+    ids=['equals', 'quote-and-backslash', 'uri', 'short-uri'],
+)
+def test_every_client_reads_the_database_name_as_a_name(tmp_path: Path, database: str) -> None:
+    """A name holding ``=`` or starting as a URI would be read by the client programs as
+    a connection string; each is given it as the value of a quoted ``dbname``, with a
+    quote and a backslash in it escaped as libpq reads them."""
+    quoted = "dbname='" + database.replace('\\', '\\\\').replace("'", "\\'") + "'"
+    settings = {'OPUS_DB_DATABASE': database}
+    (tmp_path / 'dump').mkdir()
+    (tmp_path / 'load').mkdir()
+    status, output, dumped = _run_database_script(
+        tmp_path / 'dump', 'dump_db.sh', _SOURCE, settings=settings
+    )
+    assert status == 0, output
+    load = tmp_path / 'load'
+    _write_dump(load)
+    status, output, loaded = _run_database_script(
+        load, 'load_db.sh', _SOURCE, _TARGET, settings=settings
+    )
+    assert status == 0, output
+    ran = dumped + loaded
+    clients = [line for line in ran.splitlines() if line.startswith(('pg_dump ', 'psql '))]
+    assert len(clients) == 5
+    assert all(f' --dbname={quoted} --no-password' in line for line in clients)
+    assert ran.count('--dbname=') == 5
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+def test_a_dump_pg_dump_fails_fails(tmp_path: Path) -> None:
+    """pg_dump's status ends the script, which says nothing of success."""
+    status, output, _ran = _run_database_script(tmp_path, 'dump_db.sh', _SOURCE, dump_status=3)
+    assert status == 3
+    assert 'Dumping schema' in output
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+def test_a_load_whose_statistics_fail_fails_and_says_the_schema_is_loaded(
+    tmp_path: Path,
+) -> None:
+    """The schema is committed before its tables are analyzed, so the failure says it is
+    there and what is left to do."""
+    _write_dump(tmp_path)
+    status, output, ran = _run_database_script(
+        tmp_path, 'load_db.sh', _SOURCE, _TARGET, analyze_status=3
+    )
+    assert status == 1
+    assert f'{_TARGET} is loaded, and PostgreSQL could not gather its statistics.' in output
+    assert 'ANALYZE each of its tables' in output
+    assert 'rolled back' not in output
+    assert f'\n{_RENAMED}' in ran

@@ -31,7 +31,12 @@
 #     installation root of its own, and returns 1: the sessions and carts are carried
 #     over within one brand and one database, so a deploy or an update does not take the
 #     served schema's name to another brand or another PostgreSQL database. The file is
-#     read by previous_db_name's rule, with bash alone.
+#     read by previous_db_name's rule, and the database deploy.env names is compared
+#     with it escaped by toml_escape, as the file was written.
+#
+# toml_escape <text>
+#     Prints the text as _write_opus_toml.sh writes a value into a TOML basic string: a
+#     backslash and a double quote each after a backslash. Its rule is the generator's.
 #
 # carry_over_sessions <served schema>
 #     Replaces the target schema's sessions and carts with the served schema's unexpired
@@ -90,6 +95,10 @@ previous_db_name() {
     return 0
 }
 
+toml_escape() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
 check_served_database() {
     local deployed_toml=$1
     local line
@@ -105,8 +114,11 @@ check_served_database() {
             served_database=${BASH_REMATCH[1]}
         fi
     done < "${deployed_toml}"
+    # The file holds the database as the generator escaped it, so deploy.env's is
+    # compared escaped the same way.
     if [[ ${served_brand} == "${OPUS_DB_BRAND}" ]]; then
-        if [[ ${OPUS_DB_BRAND} != PostgreSQL || ${served_database} == "${OPUS_DB_DATABASE}" ]]; then
+        if [[ ${OPUS_DB_BRAND} != PostgreSQL \
+            || ${served_database} == "$(toml_escape "${OPUS_DB_DATABASE}")" ]]; then
             return 0
         fi
     fi

@@ -72,8 +72,19 @@ def _check(tmp_path: Path, deployed: str | None, brand: str, database: str) -> t
         ('schema = "served"\n', 'MySQL', ''),
         ('[database]\nbrand = "MySQL"\ndatabase = ""\nschema = "served"\n', 'MySQL', ''),
         ('[database]\nbrand = "PostgreSQL"\ndatabase = "opus"\n', 'PostgreSQL', 'opus'),
+        (
+            '[database]\nbrand = "PostgreSQL"\ndatabase = "opus \\"served\\" \\\\ db"\n',
+            'PostgreSQL',
+            'opus "served" \\ db',
+        ),
     ],
-    ids=['first-deploy', 'no-brand-is-mysql', 'mysql', 'postgresql-same-database'],
+    ids=[
+        'first-deploy',
+        'no-brand-is-mysql',
+        'mysql',
+        'postgresql-same-database',
+        'postgresql-same-escaped-database',
+    ],
 )
 def test_the_server_being_served_from_passes(
     tmp_path: Path, deployed: str | None, brand: str, database: str
@@ -103,8 +114,20 @@ def test_the_server_being_served_from_passes(
             'PostgreSQL, database opus_old',
             'PostgreSQL, database opus',
         ),
+        (
+            'brand = "PostgreSQL"\ndatabase = "opus \\"served\\" db"\n',
+            'PostgreSQL',
+            'opus \\"served\\" db',
+            'PostgreSQL, database opus \\"served\\" db',
+            'PostgreSQL, database opus \\"served\\" db',
+        ),
     ],
-    ids=['mysql-to-postgresql', 'postgresql-to-mysql', 'another-postgresql-database'],
+    ids=[
+        'mysql-to-postgresql',
+        'postgresql-to-mysql',
+        'another-postgresql-database',
+        'a-database-spelled-as-the-file-escapes-it',
+    ],
 )
 def test_another_server_or_database_is_refused(
     tmp_path: Path, deployed: str, brand: str, database: str, served: str, named: str

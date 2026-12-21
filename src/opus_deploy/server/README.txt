@@ -405,7 +405,8 @@ for a while.
                                       run scripts end with them when deploy.env
                                       sets those; load_db.sh can give the copy
                                       a name of its own, and refuses one the
-                                      server already has. _postgresql.sh is
+                                      server already has, or on PostgreSQL one
+                                      the import cannot open. _postgresql.sh is
                                       what the two share on PostgreSQL.
   log_analyzer/                       Cron templates for the log-analyzer
                                       reports. Fill in the placeholders.
