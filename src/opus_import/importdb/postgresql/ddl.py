@@ -24,7 +24,10 @@ name and the definition the layout gives it:
   gives it, and a table that differs -- one not built from these table schemas -- is
   refused, naming what differs.
 - ``obs_general`` is the view the layout gives, replaced in place, with the served
-  generation's condition when one is given.
+  generation's condition when one is given. Its statement first takes the lock that
+  serializes the creation of tables, so two processes creating the view in a schema
+  that lacks it never race: PostgreSQL's ``CREATE OR REPLACE VIEW`` creates the
+  view's row type, and of two creating one view at once, one fails.
 
 Every statement runs in a transaction of its own, which PostgreSQL's DDL is part of.
 The session's ``lock_timeout`` bounds a wait for a row lock as InnoDB's lock wait does,
@@ -83,7 +86,7 @@ LIFT_LOCK_TIMEOUT = 'SET LOCAL lock_timeout = 0'
 RESTORE_LOCK_TIMEOUT = 'SET LOCAL lock_timeout TO DEFAULT'
 
 #: What `opus_import.importdb.lock_name` is given, beside the schema, for the lock that
-#: serializes the creation of tables in a schema.
+#: serializes the creation of tables, and of the ``obs_general`` view, in a schema.
 CREATE_TABLE_LOCK = 'create_table'
 
 #: What ``information_schema.tables`` calls a view.
@@ -181,6 +184,16 @@ class PostgreSQLDDL(PostgreSQLLocks):
         self.quote_identifier(table_name)
         return qualified(self.db_schema, generations.physical_table_name(table_name))
 
+    def _creation_lock_statement(self) -> str:
+        """Return the statement that takes the lock serializing creations in the schema.
+
+        Returns:
+            ``pg_advisory_xact_lock`` of the key of `CREATE_TABLE_LOCK`'s name for the
+            schema, which holds the lock until the transaction ends.
+        """
+        lock = advisory_lock_key(importdb.lock_name(self.db_schema, CREATE_TABLE_LOCK))
+        return f'SELECT pg_advisory_xact_lock({lock})'
+
     def _table_layout(self, definition: TableDefinition) -> TableLayout:
         """Return a table's layout, having refused a name the server would cut.
 
@@ -224,7 +237,6 @@ class PostgreSQLDDL(PostgreSQLLocks):
         """
         schema = self.db_schema
         layout = created_layout(self._table_layout(definition), definition, keys)
-        lock = advisory_lock_key(importdb.lock_name(schema, CREATE_TABLE_LOCK))
         collations = sorted(
             {
                 column.collation
@@ -252,7 +264,7 @@ class PostgreSQLDDL(PostgreSQLLocks):
             ]
         return lock_wait_lifted(
             [
-                f'SELECT pg_advisory_xact_lock({lock})',
+                self._creation_lock_statement(),
                 *(
                     collation.create_statement(schema, if_not_exists=True)
                     for collation in collations
@@ -443,17 +455,20 @@ class PostgreSQLDDL(PostgreSQLLocks):
         replaced in place: while a generation is pending, or retired rows wait for the
         purge, it selects the rows in the served generation, which it names as a number
         (`opus_import.generations.in_generation_condition` with the number in place of
-        each placeholder); otherwise every row. Replacing the view takes its lock, which
-        waits for every transaction that has read it to end; ``lock_wait_timeout_s``
-        bounds each wait, as a swap's rename does (`_execute_waiting_for_locks`).
+        each placeholder); otherwise every row. The statement's transaction first takes
+        the lock that serializes creations in the schema (`_creation_lock_statement`), so
+        that of several connections creating the view at once each creates or replaces
+        it in turn. Replacing the view then takes its own lock, which waits for every
+        transaction that has read it to end; ``lock_wait_timeout_s`` bounds each wait, as
+        a swap's rename does (`_execute_waiting_for_locks`).
 
         Parameters:
             schema: ``obs_general``'s table schema, whose columns, less the generation
                 columns, the view lists.
             served: The served generation, when the view must hide the rows of others;
                 None for a view of every row.
-            lock_wait_timeout_s: How long one attempt waits for the view's lock, or None
-                for no limit, as for a view no request reads yet.
+            lock_wait_timeout_s: How long one attempt waits for each of the two locks, or
+                None for no limit, as for a view no request reads yet.
             attempts: How many times to try before a bounded wait is a failure.
 
         Raises:
@@ -473,20 +488,23 @@ class PostgreSQLDDL(PostgreSQLLocks):
                 condition = generations.in_generation_condition(
                     self.quote_identifier, generations.OBS_GENERAL_ROWS
                 ).replace('%s', str(int(served)))
-            cmd = view_statement(
-                self.db_schema, view_layout(view), replace=True, condition=condition
-            )
+            statements = [
+                self._creation_lock_statement(),
+                view_statement(
+                    self.db_schema, view_layout(view), replace=True, condition=condition
+                ),
+            ]
             try:
                 if lock_wait_timeout_s is not None and not self.read_only:
                     self._execute_waiting_for_locks(
-                        cmd,
+                        ';\n'.join(statements),
                         'CREATE VIEW obs_general',
                         lock_wait_timeout_s=lock_wait_timeout_s,
                         attempts=attempts,
                     )
                     return
                 self._run(
-                    lock_wait_lifted([cmd]),
+                    lock_wait_lifted(statements),
                     failure='Failed to create the view "obs_general"',
                     mutates=True,
                 )

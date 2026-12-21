@@ -11,8 +11,9 @@ produce in a schema beside it, object for object: relations, columns, indexes,
 constraints, sequences and their owners, enum types, the collation and the view. A swap
 under a reader's open transaction and a writer's held lock waits, retries and leaves
 every object under the name the layout gives it; the view is replaced under a reader and
-dropped; an identity's next id is set; a table is analyzed; and two connections creating
-one table at once both succeed.
+dropped; an identity's next id is set; a table is analyzed; two connections creating
+one table at once both succeed; several creating the view at once in a schema without it
+all succeed, as do several connections opened at once on a schema that does not exist.
 
 Every test works in schemas of its own, created by the connections it opens and dropped
 on the way out.
@@ -32,7 +33,7 @@ import pdslogger
 import pytest
 
 from import_tests.tools import fixture_layout
-from opus_import import import_util, surface_geometry, table_swap
+from opus_import import import_util, importdb, surface_geometry, table_swap
 from opus_import.cli import _create_argument_parser
 from opus_import.context import ImportContext
 from opus_import.importdb.definition import TABLE_SCHEMA_DIR
@@ -122,6 +123,21 @@ _SYNTHETIC: dict[str, list[dict[str, Any]]] = {
 #: How long a holder keeps its lock while a swap or the view waits for it, in seconds:
 #: past one attempt's bound, so that the waiter retries.
 _HELD_S = table_swap.SWAP_LOCK_WAIT_TIMEOUT_S + 1.5
+
+#: How many connections create the ``obs_general`` view at once.
+_VIEW_CREATORS = 4
+
+#: How many connections are opened at once on a schema that does not exist.
+_SCHEMA_OPENERS = 6
+
+#: How long a test waits for every creator to wait behind the lock it holds, in seconds.
+_GATE_TIMEOUT_S = 30.0
+
+#: The query for how many connections to this database wait for a lock another holds.
+_BLOCKED_QUERY = (
+    'SELECT count(*) FROM pg_stat_activity '
+    'WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0'
+)
 
 #: The catalog queries a schema is compared by, each with the schema's name as its
 #: parameters; every row is text with the schema's name written as ``S``. A ``NOT NULL``
@@ -239,8 +255,6 @@ def schemas(credentials: DatabaseCredentials) -> Iterator[tuple[str, str]]:
 @pytest.fixture
 def db(credentials: DatabaseCredentials, schemas: tuple[str, str]) -> Iterator[ImportDBSuper]:
     """Yield the brand connected to this test's schema, which it creates."""
-    from opus_import import importdb
-
     connection = importdb.get_db(
         credentials.brand,
         credentials.host,
@@ -691,6 +705,114 @@ def test_two_connections_creating_one_table_both_succeed(
     assert errors == []
     db.forget_table_names()
     assert db.table_exists('import_bundle')
+
+
+def _wait_until_blocked(credentials: DatabaseCredentials, count: int) -> None:
+    """Wait until `count` connections to the database wait for a lock another holds.
+
+    Raises:
+        AssertionError: If fewer are waiting after `_GATE_TIMEOUT_S` seconds.
+    """
+    deadline = time.monotonic() + _GATE_TIMEOUT_S
+    blocked = 0
+    while time.monotonic() < deadline:
+        blocked = int(_admin(credentials, _BLOCKED_QUERY)[0][0])
+        if blocked >= count:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f'{blocked} of {count} creators waited behind the gate')
+
+
+@pytest.mark.parametrize('entry', ['create_obs_general_view', 'create_table'])
+def test_connections_creating_the_view_at_once_all_succeed(
+    credentials: DatabaseCredentials, db: ImportDBSuper, schemas: tuple[str, str], entry: str
+) -> None:
+    """Creators let go at once on a schema without the view each succeed, and one view is left.
+
+    The schema has ``obs_general_rows`` and no view. Each creator, on a connection of its
+    own, sends the view's statement while another transaction holds ``obs_general_rows``
+    exclusively, and all of them are waiting when that transaction ends. With
+    ``create_table`` each is a connection that has not seen the table, which finds it
+    without its view and creates the view.
+    """
+    schema = _schema('obs_general')
+    db.create_table('obs_general', schema, ignore_if_exists=False)
+    db.drop_obs_general_view()
+    creators = [db.open_sibling_connection() for _ in range(_VIEW_CREATORS)]
+    errors: list[BaseException] = []
+
+    def create(connection: ImportDBSuper) -> None:
+        try:
+            if entry == 'create_table':
+                connection.create_table('obs_general', schema)
+            else:
+                connection.create_obs_general_view(schema)
+        except Exception as error:
+            errors.append(error.__cause__ or error)
+
+    threads = [threading.Thread(target=create, args=(c,)) for c in creators]
+    with _connect(credentials, autocommit=False) as gate:
+        gate.execute(f'LOCK TABLE "{schemas[0]}"."obs_general_rows" IN ACCESS EXCLUSIVE MODE')
+        for thread in threads:
+            thread.start()
+        try:
+            _wait_until_blocked(credentials, _VIEW_CREATORS)
+        finally:
+            gate.commit()
+    for thread in threads:
+        thread.join()
+    for creator in creators:
+        creator.close()
+    assert [repr(error) for error in errors] == []
+    kind = _admin(
+        credentials,
+        'SELECT relkind FROM pg_class WHERE oid = to_regclass(%s)',
+        [f'"{schemas[0]}"."obs_general"'],
+    )
+    assert kind == [('v',)]
+
+
+def test_connections_opened_at_once_on_an_absent_schema_all_succeed(
+    credentials: DatabaseCredentials,
+) -> None:
+    """Of several connections let go at once on a schema that does not exist, none fails."""
+    schema = fixture_layout.schema_name(os.getpid(), f'{_CASE}_absent')
+    _admin(credentials, f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+    barrier = threading.Barrier(_SCHEMA_OPENERS)
+    opened: list[ImportDBSuper] = []
+    errors: list[BaseException] = []
+
+    def open_connection() -> None:
+        barrier.wait()
+        try:
+            opened.append(
+                importdb.get_db(
+                    credentials.brand,
+                    credentials.host,
+                    credentials.database,
+                    schema,
+                    credentials.user,
+                    credentials.password,
+                )
+            )
+        except Exception as error:
+            errors.append(error.__cause__ or error)
+
+    threads = [threading.Thread(target=open_connection) for _ in range(_SCHEMA_OPENERS)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for connection in opened:
+            connection.close()
+        assert [repr(error) for error in errors] == []
+        found = _admin(
+            credentials, 'SELECT count(*) FROM pg_namespace WHERE nspname = %s', [schema]
+        )
+        assert found == [(1,)]
+    finally:
+        _admin(credentials, f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
 
 
 def test_this_server_names_no_not_null_constraint(

@@ -43,7 +43,7 @@ except ImportError:
     PSYCOPG_AVAILABLE = False
 
 from opus_config.config import DEFAULT_TRANSACTION_ROWS
-from opus_import import generations
+from opus_import import generations, importdb
 from opus_import.importdb.errors import ImportDBError
 from opus_import.importdb.pg_layout.names import PG_NAME_BYTES
 from opus_import.importdb.pg_layout.names import quote_identifier as quoted_name
@@ -86,6 +86,13 @@ LOCK_TIMEOUT_MS = 50_000
 #: there to bound the web application's searches does not stop an index build or a
 #: ``COPY`` that takes longer.
 STATEMENT_TIMEOUT_MS = 0
+
+#: The query for whether the database has a schema; the parameter is the schema's name.
+SCHEMA_EXISTS_QUERY = 'SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = %s)'
+
+#: What `opus_import.importdb.lock_name` is given, beside the schema, for the named lock
+#: that serializes the schema's creation.
+CREATE_SCHEMA_LOCK = 'create_schema'
 
 #: The text encoding the client sends and reads.
 CLIENT_ENCODING = 'UTF8'
@@ -378,29 +385,37 @@ class PostgreSQLConnection(ImportDBSuper):
     def _use_schema(self) -> None:
         """Create the schema if the database lacks it; the ``search_path`` already names it.
 
-        A read-only connection never creates it: an absent schema is an error.
+        A read-only connection never creates it: an absent schema is an error. A schema
+        found absent is looked for again, and created only if still absent, while the
+        connection holds `CREATE_SCHEMA_LOCK`'s named lock for the schema, so that of
+        several connections finding it absent at once one creates it and the others find
+        it there.
 
         Raises:
             ImportDBError: If the schema can be neither found nor created, or is absent
                 on a read-only connection.
         """
         schema = self.db_schema
-        found = self._execute_and_fetchall(
-            'SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = %s)', '__init__', [schema]
-        )
-        if not found[0][0]:
+        if not self._schema_exists():
             if self.read_only:
                 message = (
                     f'Schema "{schema}" does not exist, and a read-only run does not create it'
                 )
                 self._log_failure(message)
                 raise ImportDBError(message)
-            self._run(
-                f'CREATE SCHEMA {self.quote_identifier(schema)}',
-                failure=f'Unable to create new schema "{schema}"',
-            )
-            self.logger.log('warning', f'  Created new schema "{schema}"')
+            with self.named_lock(importdb.lock_name(schema, CREATE_SCHEMA_LOCK)):
+                if not self._schema_exists():
+                    self._run(
+                        f'CREATE SCHEMA {self.quote_identifier(schema)}',
+                        failure=f'Unable to create new schema "{schema}"',
+                    )
+                    self.logger.log('warning', f'  Created new schema "{schema}"')
         self.logger.log('info', f'  Using database "{self.settings.name}", schema "{schema}"')
+
+    def _schema_exists(self) -> bool:
+        """Return whether the database has the connection's schema (`SCHEMA_EXISTS_QUERY`)."""
+        found = self._execute_and_fetchall(SCHEMA_EXISTS_QUERY, '__init__', [self.db_schema])
+        return bool(found[0][0])
 
     def _run_statement(self, cur: Any, cmd: str, param_list: Sequence[Any] | None) -> None:
         """Run one statement on a psycopg cursor, rolling a failed one back outside a transaction.

@@ -1070,7 +1070,53 @@ Fixes from the reviews of the import itself, with evidence in
   leave-importing waits are polls; which of `test_a_deadlock_is_retryable`'s two
   transactions is rolled back is not compared (`VICTIM_UNITS`); a session expiry given
   as a `datetime` is masked, naive kept apart from aware.
-- **Not fixed: concurrent view creation on PostgreSQL.** Several `--join` importers can
-  each run `CREATE OR REPLACE VIEW obs_general` on a schema without the view; one fails
-  on `pg_type_typname_nsp_index`. Seen once in two 16.16 runs of the finished tree;
-  the view's creation is not under the `create_table` advisory lock.
+- **Concurrent view creation on PostgreSQL.** Several `--join` importers can each run
+  `CREATE OR REPLACE VIEW obs_general` on a schema without the view; one fails on
+  `pg_type_typname_nsp_index`. Seen once in two 16.16 runs of the finished tree; the
+  view's creation was not under the `create_table` advisory lock. Fixed below.
+
+Concurrent creation, with evidence in `port_evidence/import_i12/race/` (its README).
+
+- **The view race.** `CREATE OR REPLACE VIEW` of a view the schema lacks inserts the
+  view's row type into `pg_type`; of two sessions doing it at once the second fails on
+  the duplicate. `create_obs_general_view` took no lock, and with `ignore_if_exists`
+  `create_table` reaches it on every connection whose table-name cache lacked
+  `obs_general`, so every `--join` importer starting at once on a new schema creates
+  the view. The repair branch (table there, view absent) raced the same way. A
+  generation command's re-creation runs under the generation lock and cannot meet
+  another creator, and takes the same lock anyway.
+- **The schema race.** `_use_schema` checked `pg_namespace` and then sent
+  `CREATE SCHEMA` with no lock; connections opened at once on an absent schema failed
+  on `pg_namespace_nspname_index`.
+- **Other DDL of concurrent importers.** Enum types, the collation, identity sequences
+  and tables with their indexes and foreign keys were already in one transaction behind
+  `pg_advisory_xact_lock` of the `create_table` key. Finalization's `CREATE INDEX` and
+  `ADD CONSTRAINT` take no lock: one finalizing invocation runs them, and the index
+  workers build different tables. MySQL's `_use_schema` has the same check-then-create
+  shape and is left as it is.
+- **The fix, in the PostgreSQL brand alone.** `_creation_lock_statement` gives the
+  advisory statement; the view's transaction sends it first on both paths (unbounded
+  through `lock_wait_lifted`, bounded through `_execute_waiting_for_locks`, where
+  `lock_timeout` bounds the advisory wait as well: SQLSTATE 55P03 after the bound on
+  16.16 and 19.0). `_use_schema` takes the session named lock `create_schema` when the
+  schema is absent, looks again, and creates it only if still absent; a schema that
+  exists takes no lock.
+- **Lock order.** A generation command's named lock, then the creation lock (one
+  statement's transaction), then the view's own lock; registration takes `register`
+  before the creation lock. A transaction holding the creation lock waits only for
+  relation locks, and no table or view is created inside a caller's transaction.
+  `create_schema` is taken only in the constructor, on a connection holding nothing.
+- **Test tool.** `uncommitted_writes_query` on PostgreSQL counted any session holding a
+  transaction id, which a table's creation or an automatic `ANALYZE` also holds, so
+  `test_no_reader_sees_an_importer_before_it_holds_its_lock` once read
+  `import_process` before it existed. It now also requires a granted
+  `RowExclusiveLock` on a table of the schema.
+- **Proof.** The new live tests fail on the tree before the fix in every run (five on
+  16.16, three on 19.0) and pass in five runs on each after it. The concurrent,
+  coordinator and generations tests together pass ten runs in a row on 16.16. The
+  whole import suite: 415 passed, 9 skipped on 16.16; 419 passed, 5 skipped on 19.0.
+- **MySQL capture.** Two captures of the fixed tree compare equal with each other and
+  with a second capture of the tree before the fix. The first capture of the tree
+  before the fix differs from all three in two timing-dependent places the comparer
+  does not mask: one more `IS_USED_LOCK` poll sent by a test, and one more connection
+  opened by a `--join` importer before the test killed it.

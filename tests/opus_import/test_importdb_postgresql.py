@@ -108,21 +108,74 @@ def test_a_connection_reads_the_schema_and_its_table_names(monkeypatch: pytest.M
     ]
 
 
-def test_an_absent_schema_is_created(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``CREATE SCHEMA`` runs as a unit of its own, committed, before the names are read."""
-    conn = Connection({SCHEMA_QUERY: [(False,)]})
+#: The name of the lock that serializes the creation of the schema ``opus_test``.
+_SCHEMA_LOCK = importdb.lock_name('opus_test', connection.CREATE_SCHEMA_LOCK)
+
+
+def _lock_wait_events(key: int) -> list[str]:
+    """Return the events of a named lock's wait, lifting a ``lock_timeout`` of 50 s."""
+    return [
+        'open',
+        f'execute {locks.LOCK_TIMEOUT_QUERY} None',
+        'fetchall',
+        f"execute {locks.LOCAL_LOCK_TIMEOUT_STATEMENT} ['0']",
+        f'execute SELECT pg_advisory_lock(%s::bigint) [{key}]',
+        f"execute {locks.LOCAL_LOCK_TIMEOUT_STATEMENT} ['50s']",
+        'close',
+        'commit',
+    ]
+
+
+class _CreatedWhileWaiting(Connection):
+    """A connection whose schema another connection creates while it waits for the lock."""
+
+    def cursor(self, name: str | None = None) -> Any:
+        if any(event.startswith('execute SELECT pg_advisory_lock(') for event in self.events):
+            self.answers[SCHEMA_QUERY] = [(True,)]
+        return super().cursor(name)
+
+
+def test_an_absent_schema_is_created_under_its_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Looked for again holding the lock, still absent, it is created, then the lock freed."""
+    conn = Connection({SCHEMA_QUERY: [(False,)], locks.LOCK_TIMEOUT_QUERY: [('50s',)]})
     logger = Logger()
     monkeypatch.setattr(psycopg, 'connect', Server(conn).connect)
     ImportDBPostgreSQL(
         ConnectionSettings('host', 'opus_db', 'opus_test', 'user', 'secret'),
         logger=logger,
     )
+    key = locks.advisory_lock_key(_SCHEMA_LOCK)
     assert conn.events == [
         *query_events(SCHEMA_QUERY, ['opus_test']),
+        *_lock_wait_events(key),
+        *query_events(SCHEMA_QUERY, ['opus_test']),
         *statement_events('CREATE SCHEMA "opus_test"'),
+        *query_events('SELECT pg_advisory_unlock(%s::bigint)', [key]),
         *query_events(catalog.TABLE_NAMES_QUERY, ['opus_test']),
     ]
     assert ('warning', '  Created new schema "opus_test"') in logger.messages
+
+
+def test_a_schema_created_while_waiting_for_its_lock_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Found there once the lock is held, it is not created, and no creation is logged."""
+    conn = _CreatedWhileWaiting({SCHEMA_QUERY: [(False,)], locks.LOCK_TIMEOUT_QUERY: [('50s',)]})
+    logger = Logger()
+    monkeypatch.setattr(psycopg, 'connect', Server(conn).connect)
+    ImportDBPostgreSQL(
+        ConnectionSettings('host', 'opus_db', 'opus_test', 'user', 'secret'),
+        logger=logger,
+    )
+    key = locks.advisory_lock_key(_SCHEMA_LOCK)
+    assert conn.events == [
+        *query_events(SCHEMA_QUERY, ['opus_test']),
+        *_lock_wait_events(key),
+        *query_events(SCHEMA_QUERY, ['opus_test']),
+        *query_events('SELECT pg_advisory_unlock(%s::bigint)', [key]),
+        *query_events(catalog.TABLE_NAMES_QUERY, ['opus_test']),
+    ]
+    assert [message for level, message in logger.messages if level == 'warning'] == []
 
 
 def test_a_read_only_connection_refuses_an_absent_schema_and_closes(

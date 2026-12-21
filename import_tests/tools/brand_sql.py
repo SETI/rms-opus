@@ -512,15 +512,24 @@ def uncommitted_writes_query(
 
     Returns:
         The query and its parameters: on MySQL the InnoDB transactions of sessions using
-        the schema that modified a row; on PostgreSQL the other sessions of this database
-        whose transaction holds a transaction id, which a write assigns, since a
-        session's schema is not in its activity.
+        the schema that modified a row; on PostgreSQL the other sessions whose
+        transaction holds a transaction id, which a write assigns, and the lock a row's
+        write takes on a table of the schema. A session's schema is not in its activity,
+        and a transaction id alone is also held by a table's creation or by an
+        automatic ``ANALYZE`` of any schema, neither of which has written a row.
     """
     if is_postgresql(credentials):
         return (
-            'SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() '
-            'AND backend_xid IS NOT NULL AND pid <> pg_backend_pid()',
-            [],
+            'SELECT COUNT(DISTINCT a.pid) FROM pg_stat_activity a '
+            'JOIN pg_locks l ON l.pid = a.pid '
+            'JOIN pg_class c ON c.oid = l.relation '
+            'JOIN pg_namespace n ON n.oid = c.relnamespace '
+            'WHERE a.datname = current_database() AND a.backend_xid IS NOT NULL '
+            'AND a.pid <> pg_backend_pid() '
+            "AND l.locktype = 'relation' AND l.mode = 'RowExclusiveLock' AND l.granted "
+            'AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) '
+            'AND n.nspname = %s',
+            [schema],
         )
     return (
         'SELECT COUNT(*) FROM information_schema.innodb_trx t JOIN '

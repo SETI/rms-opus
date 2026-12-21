@@ -251,14 +251,16 @@ def test_every_packaged_table_is_created_and_keyed_with_the_layouts_statements(
 def test_obs_general_is_created_as_its_table_and_then_its_view(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The table is ``obs_general_rows``; the view replaces any of its name, with no limit."""
+    """The table is ``obs_general_rows``; the view replaces any of its name, with no limit,
+    under the lock that serializes creations in the schema."""
     db, conn = open_brand(monkeypatch)
     db.create_table('obs_general', _schema('obs_general'), ignore_if_exists=False)
     commands = conn.statements()
     assert len(commands) == 2
     assert 'CREATE TABLE "opus_test"."obs_general_rows" (' in commands[0]
     assert commands[1].startswith(
-        f'{_LIFT};\nCREATE OR REPLACE VIEW "opus_test"."obs_general" '
+        f'{_LIFT};\nSELECT pg_advisory_xact_lock({_CREATE_LOCK});\n'
+        'CREATE OR REPLACE VIEW "opus_test"."obs_general" '
         'WITH (security_invoker = true) AS select "opus_test"."obs_general_rows"."id" AS "id", '
     )
     assert commands[1].endswith(f' from "opus_test"."obs_general_rows";\n{_RESTORE}')
@@ -652,12 +654,14 @@ def test_a_body_table_is_created_and_swapped_by_the_layout(
 def test_the_view_is_replaced_for_the_served_generation_within_a_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The generation is written as a number into the condition; each attempt is bounded."""
+    """The generation is written as a number into the condition; each attempt is bounded,
+    the wait for the creation lock as well as the view's."""
     db, conn = open_brand(monkeypatch)
     db.create_obs_general_view(_schema('obs_general'), 7, lock_wait_timeout_s=5, attempts=2)
     (cmd,) = conn.statements()
     assert cmd.startswith(
-        'SET LOCAL lock_timeout = 5000;\nCREATE OR REPLACE VIEW "opus_test"."obs_general" '
+        f'SET LOCAL lock_timeout = 5000;\nSELECT pg_advisory_xact_lock({_CREATE_LOCK});\n'
+        'CREATE OR REPLACE VIEW "opus_test"."obs_general" '
     )
     assert cmd.endswith(
         ' from "opus_test"."obs_general_rows" where '

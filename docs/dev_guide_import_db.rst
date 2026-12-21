@@ -1044,10 +1044,14 @@ host does not name one. Everything the session needs is given in the connection'
 
 The client encoding is UTF-8 and the application name ``opus_import``, which
 ``pg_stat_activity`` shows. A server older than PostgreSQL 16 is refused. The
-constructor then looks for the schema in ``pg_namespace`` and, if it is absent, creates
-it with ``CREATE SCHEMA``, logging a warning; a read-only connection never creates it,
-and an absent schema fails the run. The database itself is never created. Last, it
-fills the cache of the schema's table names.
+constructor then looks for the schema in ``pg_namespace`` and, if it is absent, takes
+the named lock ``create_schema`` for the schema, looks again, and creates it with
+``CREATE SCHEMA`` if it is still absent, logging a warning, before it frees the lock: of
+several connections opened at once on a schema that does not exist, one creates it and
+the others find it, where of two ``CREATE SCHEMA`` statements of one name sent at once
+PostgreSQL fails the second on the duplicate name. A read-only connection never
+creates the schema, and an absent schema fails the run. The database itself is never
+created. Last, it fills the cache of the schema's table names.
 
 **Values read as MySQL's driver gives them.** Loaders registered on the connection alone
 read a ``real`` to six significant digits (:func:`opus_support.postgresql.mysql_float`),
@@ -1223,10 +1227,21 @@ next statement finds the new table under the name.
 **The view.** ``create_obs_general_view`` replaces ``obs_general`` with the layout's view
 of ``obs_general_rows`` (``CREATE OR REPLACE VIEW`` run as its invoker), with the served
 generation's condition when one is given; ``drop_obs_general_view`` drops it when the
-schema has it. PostgreSQL replaces a view in place only when the new one keeps each
-column of the old, in its place and with its type; when it refuses, the failure says
-that the view in the schema was not made from this release's ``obs_general`` table
-schema.
+schema has it. The view's transaction first takes the advisory lock that serializes the
+creation of tables in the schema, on every path that creates or replaces it: after
+``create_table`` creates ``obs_general_rows`` or finds it without its view, and in a
+generation command's re-creation. ``CREATE OR REPLACE VIEW`` of a view the schema lacks
+inserts the view's row type, and of two connections doing so at once the second would
+fail on the duplicate, so under the lock one creates the view and the others replace it
+in turn. A bounded re-creation's bound covers the wait for that lock too. The locks are
+always taken in one order: a generation command's named lock, held for the command;
+then the creation lock, held to the end of one statement's transaction; then the view's
+own lock. A transaction holding the creation lock is one statement's, which waits for
+locks on tables and on the view but never for a named lock, and no table or view is
+created inside a caller's transaction, so a wait for the creation lock closes no cycle.
+PostgreSQL replaces a view in place only when the new one keeps each column of the old,
+in its place and with its type; when it refuses, the failure says that the view in the
+schema was not made from this release's ``obs_general`` table schema.
 
 **Keys.** ``read_table_keys`` reads ``pg_index`` and ``pg_constraint``: an index whose
 every part is a column is a primary, unique or plain key, and an ``upper()`` twin, whose
