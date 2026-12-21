@@ -26,7 +26,7 @@ def _result(brand: str, values: list[float], **changes: Any) -> dict[str, Any]:
         'importers': None,
         'coordinator_importers': None,
         'server_memory_budget_bytes': 100,
-        'server_scope_memory_max_bytes': 100,
+        'import_measurement': {'server_scope_memory_max_bytes': 100},
         'server_version': '8.0.46' if brand == 'mysql' else '16.16 (Ubuntu)',
     }
     environment.update(changes)
@@ -148,16 +148,64 @@ def test_another_scale_is_refused() -> None:
         _render(results)
 
 
-def test_a_mysql_session_outside_its_scope_is_refused() -> None:
+@pytest.mark.parametrize(
+    ('measurement', 'refusal'),
+    [
+        (None, 'records no import_measurement'),
+        ({'server_scope_memory_max_bytes': None}, 'holds imports held to no memory scope'),
+    ],
+)
+def test_a_mysql_session_outside_its_scope_is_refused(
+    measurement: dict[str, Any] | None, refusal: str
+) -> None:
     """MySQL is compared only as timed with --memory-scope."""
     mysql = _result('mysql', [10.0])
-    del mysql['environment']['server_scope_memory_max_bytes']
+    if measurement is None:
+        del mysql['environment']['import_measurement']
+    else:
+        mysql['environment']['import_measurement'] = measurement
     results = [
         (_path('mysql', 'm1'), mysql),
         (_path('postgresql', 'p1'), _result('postgresql', [20.0])),
     ]
-    with pytest.raises(ResultError, match='bench_import --memory-scope'):
+    with pytest.raises(ResultError, match=f'{refusal}.*bench_import --memory-scope'):
         _render(results)
+
+
+def test_a_scope_recorded_by_web_runs_alone_is_not_an_imports() -> None:
+    """A file whose web runs record the scope, and whose imports record none, is refused."""
+    mysql = _result('mysql', [10.0])
+    del mysql['environment']['import_measurement']
+    mysql['environment']['server_scope_memory_max_bytes'] = 100
+    results = [
+        (_path('mysql', 'm1'), mysql),
+        (_path('postgresql', 'p1'), _result('postgresql', [20.0])),
+    ]
+    with pytest.raises(ResultError, match='records no import_measurement'):
+        _render(results)
+
+
+@pytest.mark.parametrize('kind', ['import_unfinalized', 'finalize'])
+def test_only_full_imports_are_summarized(kind: str) -> None:
+    """A session's unfinalized or finalize-only runs enter no figure, nor its run count."""
+    results = _alternating()
+    for _, content in results:
+        content['runs'].append(
+            {
+                'kind': kind,
+                'index': 9,
+                'load_average_1m': 1.0,
+                'metrics': {_WALL: 1000.0, _PHASE: 1000.0},
+                'samples': {},
+                'details': {'load_average_1m_at_end': 1.5},
+            }
+        )
+    table = _render(results)
+    assert f'| `{_WALL}` | 11 | 2 | 18.2% | 22 | 2 | 18.2% | 2 | yes |' in table
+    assert f'| `{_PHASE}` | 5.5 | 2 | 18.2% | 11 | 2 | 18.2% | 2 | yes |' in table
+    assert '| 2026-12-19_PR-PGimport_after_test_postgresql_p1.json | postgresql 16.16 | 1 |' in (
+        table
+    )
 
 
 def test_files_holding_neither_kind_throughout_are_refused() -> None:

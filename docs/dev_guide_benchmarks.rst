@@ -730,7 +730,14 @@ groups, holdings, workers, warm-up, extra groups and metrics against the harness
 PostgreSQL server (``--server-file`` names another, as for ``bench_web``), each run
 importing into a schema of that database named as a MySQL run's schema is. The database
 must exist; the command neither creates nor drops it, and refuses, naming it, a database
-the server does not have. The result file is the label's with the brand ``postgresql``.
+the server does not have. PostgreSQL cuts a name longer than 63 bytes to that length, so
+before anything is dropped the command refuses a database name, or a schema name any of
+its runs would make, that is longer. A copy ``brand_copy`` loaded keeps the MySQL schema's
+name, which is the name a run of the same scale, side and session gives its schema, so a
+run never drops, or copies into, a schema whose comment is a copy's completion record:
+the command refuses, naming the schema, before its first run. Import into another
+database, or drop the copy deliberately. The result file is the label's with the brand
+``postgresql``.
 Each run's configuration names the
 PostgreSQL brand, the server's socket directory as its host, the database and the account
 running the harness, which the server admits by ``peer``; every ``PG`` variable is
@@ -765,10 +772,14 @@ server always runs in its memory scope; ``--memory-scope`` makes a MySQL command
 the same, as it does ``bench_web``'s: the MySQL server is started in its own scope, a
 server already running outside it is refused with how to start it in it, the command
 refuses to run while a PostgreSQL server runs, and the environment records the scope's
-``memory.max`` as ``server_scope_memory_max_bytes``, which a comparison of the brands
-requires. Each command starts its server if it is down and stops it when it finishes, so
-with both servers stopped the brands can be timed one session after the other, the
-PostgreSQL server file's budget equal to MySQL's::
+``memory.max`` as ``server_scope_memory_max_bytes``. Every import command, on either
+brand, records ``import_measurement``, the ``memory.max`` of the scope its server was
+held to, null for none, which a comparison of the brands requires; a result file refuses
+imports whose ``import_measurement`` differs from its earlier imports', or that add one to
+a file whose earlier imports record none, so imports with and without the scope never
+share a file. Each command starts its server if it is down and stops it when it
+finishes, so with both servers stopped the brands can be timed one session after the
+other, the PostgreSQL server file's budget equal to MySQL's::
 
     python -m benchmarks.bench_import --scale test --side after --pr <tag> \
         --session m1 --python venv/bin/python --repo-root . --memory-scope --runs 1
@@ -1540,20 +1551,22 @@ they share the commit, the scenarios, the cold and warm states, the server model
 cache and its size, the memory budget and limit and the schema served, and the
 PostgreSQL sessions served one copy; it names what differs and refuses.
 
-For import sessions it prints a table of the sessions -- each file's import runs (the
-warm-up is not one), the range of their load averages at their start and at their end,
-the scope's ``memory.max`` and the most pages a PostgreSQL cold start left cached -- then
-a headline table of the run's wall time, its bundle imports and finalization, the rows
-per second, the largest bundle alone, the incremental group and its copy, the import's
-peak memory, the server scope's peak and the schema's bytes on disk after the import,
-then a table of every phase, step and invocation both brands timed, each line as a web
-metric's is, and under them the import metrics only one brand recorded, counted by kind.
-It judges nothing. It accepts the files only when each is given once, they are of one
-change, side and scale, there is a session of each of two servers, each holds import runs
-and records ``server_scope_memory_max_bytes`` (a MySQL session timed without
-``bench_import --memory-scope`` records none), and they share the commit, the import
-scenario and holdings, the ``[import]`` keys, the skipped steps, the importer and
-coordinator counts, and the memory budget and limit; it names what differs and refuses.
+For import sessions it prints a table of the sessions -- each file's full import runs
+(the warm-up, an unfinalized import and a finalize-only run are not ones, and none of
+their metrics enters a figure), the range of their load averages at their start and at
+their end, the scope's ``memory.max`` and the most pages a PostgreSQL cold start left
+cached -- then a headline table of the run's wall time, its bundle imports and
+finalization, the rows per second, the largest bundle alone, the incremental group and
+its copy, the import's peak memory, the server scope's peak and the schema's bytes on
+disk after the import, then a table of every phase, step and invocation both brands
+timed, each line as a web metric's is, and under them the import metrics only one brand
+recorded, counted by kind. It judges nothing. It accepts the files only when each is
+given once, they are of one change, side and scale, there is a session of each of two
+servers, each holds import runs and records an ``import_measurement`` naming a scope's
+``memory.max`` (a MySQL session timed without ``bench_import --memory-scope`` names
+none), and they share the commit, the import scenario and holdings, the ``[import]``
+keys, the skipped steps, the importer and coordinator counts, and the memory budget and
+limit; it names what differs and refuses.
 A test-scale import is a few minutes of mostly fixed costs, so its figures show where the
 brands differ rather than what a complete import would take.
 
@@ -2299,14 +2312,14 @@ Comparing two PostgreSQL schemas
 ``python -m benchmarks.pg_compare DATABASE:SCHEMA DATABASE:SCHEMA`` compares two schemas
 of the harness's PostgreSQL server (``--server-file`` names another) and prints every
 difference between them, exiting 1 when there is one, 0 when there is none and 2 when
-the comparison could not be made. The two may be in one database or in two databases of
-the server: each is read on a connection of its own and reduced on the server to the
-figures compared, so nothing is read across them, and two servers are not compared,
-since one would have to read the other's rows. The command needs the server running,
-holds its lock while it reads, so no harness load or import changes either schema
-meanwhile, and changes nothing. ``--structure-only`` leaves the rows out, and
-``--report FILE`` writes both schemas' snapshots, the differences and the classes below
-as JSON.
+the comparison could not be made or its report could not be written. The two may be in
+one database or in two databases of the server: each is read on a connection of its own
+and reduced on the server to the figures compared, so nothing is read across them, and
+two servers are not compared, since one would have to read the other's rows. The command
+needs the server running, holds its lock while it reads, so no harness load or import
+changes either schema meanwhile, and changes nothing. ``--structure-only`` leaves the
+rows out, and ``--report FILE`` writes both schemas' snapshots, the differences and the
+classes below as JSON.
 
 It compares:
 
@@ -2330,7 +2343,8 @@ It compares:
 - each view's definition and options, such as ``security_invoker``;
 - the enum types with their labels in order, the collations the schema defines, and each
   sequence's type, start, increment, bounds, cycling, cache, persistence, owning column
-  and next value;
+  and next value, the value its next draw gives (a cycling sequence's past its bound is
+  the other bound);
 - the comment and the security label on the schema and on every object in it, the
   schema's own comment left out where it is a copy's completion record, as below;
 - every other object of the schema or of something in it, by its kind and identity,
@@ -2349,8 +2363,10 @@ roles, other schemas, languages, access methods, foreign servers, subscriptions,
 triggers, and a publication's own settings beyond what it publishes.
 
 Each definition is the server's own text read with the schema alone on the search path
-and the schema's own qualification taken out, so two schemas of different names that hold
-the same objects read the same. The rows are compared per table by their count, a digest
+and the schema's own qualification taken out wherever it qualifies a name, so two
+schemas of different names that hold the same objects read the same; a string literal, a
+quoted identifier and a dollar-quoted body keep their text, so a literal naming either
+schema is compared as written. The rows are compared per table by their count, a digest
 of the rows and, per column, the count of NULLs and a digest of the values. Each value is
 rendered as text by its type, so that two values render alike exactly when the type's
 own equality holds between them, but for the floating-point types and ``json``: an
@@ -2380,7 +2396,9 @@ left out or compared by a rule of its own, and the report lists what each class 
     An identity's next value is compared as at least one past the largest id its column
     holds, on each side, rather than by equality: a copy restarts it past MySQL's
     ``AUTO_INCREMENT`` counter, which rows carrying their own ids advanced, and the import
-    restarts it past the largest id it wrote.
+    restarts it past the largest id it wrote. The rule applies where the sequence is an
+    identity column's on both sides; every other sequence, one a ``serial`` column owns
+    among them, is compared whole.
 ``not_null_names``
     The NOT NULL constraints PostgreSQL 18 and later record are compared by the column
     each is of, with everything the catalog holds of them but their names -- definition,

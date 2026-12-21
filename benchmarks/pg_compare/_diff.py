@@ -264,7 +264,7 @@ def _restart_problem(sequence: SequenceShape, data: Mapping[str, TableData]) -> 
     """Say why an identity's next value is not past the largest id, or None when it is.
 
     Parameters:
-        sequence: The identity's sequence, with its owner.
+        sequence: The identity's sequence (`_draws_identity`), with its owner.
         data: The schema's table figures.
 
     Returns:
@@ -280,8 +280,34 @@ def _restart_problem(sequence: SequenceShape, data: Mapping[str, TableData]) -> 
     return f'next value {sequence.next_value} is not past the largest id, {largest}'
 
 
+def _draws_identity(name: str, sequence: SequenceShape, snapshot: SchemaSnapshot) -> bool:
+    """Return whether a sequence is the one an identity column of its owner draws from.
+
+    A sequence a column owns by ``OWNED BY``, as a ``serial`` column's is, is no identity's.
+
+    Parameters:
+        name: The sequence's name.
+        sequence: The sequence.
+        snapshot: The schema's snapshot.
+
+    Returns:
+        True when the column that owns it is an identity whose sequence it is.
+    """
+    if sequence.owner is None:
+        return False
+    table, column = sequence.owner.split('.', 1)
+    shape = snapshot.tables.get(table)
+    return shape is not None and any(
+        item.name == column and item.identity_sequence == name for item in shape.columns
+    )
+
+
 def _sequences(comparison: Comparison, first: SchemaSnapshot, second: SchemaSnapshot) -> None:
-    """Compare the sequences: their definitions, and an identity's next value by its rule."""
+    """Compare the sequences: their definitions, and an identity's next value by its rule.
+
+    The rule (`IDENTITY_RESTART`) applies where the sequence is an identity's on both
+    sides; every other sequence, its next value included, is compared by equality.
+    """
     mine, theirs = (
         {
             name: sequence
@@ -292,7 +318,7 @@ def _sequences(comparison: Comparison, first: SchemaSnapshot, second: SchemaSnap
     )
     for name in _keyed(comparison, 'sequence', '', mine, theirs):
         left, right = mine[name], theirs[name]
-        if left.owner is None:
+        if not (_draws_identity(name, left, first) and _draws_identity(name, right, second)):
             if left != right:
                 comparison.differences.append(
                     Difference(

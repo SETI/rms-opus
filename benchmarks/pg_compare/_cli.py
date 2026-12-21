@@ -207,8 +207,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return REFUSED_EXIT
     sys.stdout.write(render_report(first, second, comparison))
     if args.report is not None:
-        args.report.write_text(
-            json.dumps(report_json(first, second, plans, comparison), indent=1, default=str) + '\n',
-            encoding='utf-8',
-        )
+        try:
+            args.report.write_text(
+                json.dumps(report_json(first, second, plans, comparison), indent=1, default=str)
+                + '\n',
+                encoding='utf-8',
+            )
+        except OSError as error:
+            sys.stderr.write(f'{parser.prog}: cannot write the report {args.report}: {error}\n')
+            return REFUSED_EXIT
     return 0 if comparison.equal else DIFFERENT_EXIT

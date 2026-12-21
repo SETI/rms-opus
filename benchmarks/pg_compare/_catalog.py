@@ -3,9 +3,10 @@
 Each definition is the server's own text, read on a connection whose search path is the
 schema alone, so that the server writes the schema's own types, collations and tables
 without it; the text a function always qualifies (``pg_get_indexdef`` names its table
-with the schema) has the schema's quoted name and the dot after it taken out
-(`unqualified`). Two schemas of different names that hold the same objects therefore
-read the same.
+with the schema) has the schema's quoted name and the dot after it taken out wherever
+they qualify an identifier (`benchmarks.pg_compare._sql_text.unqualified`); string
+literals, quoted identifiers and dollar-quoted bodies are left as written. Two schemas of
+different names that hold the same objects therefore read the same.
 
 This module reads the schema's tables, views and sequences, everything that hangs off
 them, its enum types and collations, and the schema's own owner and privileges; what else
@@ -28,6 +29,7 @@ from benchmarks.pg_compare._model import (
     ViewShape,
 )
 from benchmarks.pg_compare._objects import read_objects
+from benchmarks.pg_compare._sql_text import unqualified
 from benchmarks.pg_dialect import quote_identifier
 
 if TYPE_CHECKING:
@@ -203,19 +205,6 @@ def rows(connection: psycopg.Connection[Any], statement: str, parameters: Any = 
         Every row.
     """
     return list(connection.execute(statement, parameters).fetchall())
-
-
-def unqualified(text: str, quoted_schema: str) -> str:
-    """Take a schema's own qualification out of a definition.
-
-    Parameters:
-        text: The definition, as the server wrote it.
-        quoted_schema: The schema's name as ``quote_ident`` writes it.
-
-    Returns:
-        The text with every ``<quoted schema>.`` removed.
-    """
-    return text.replace(f'{quoted_schema}.', '')
 
 
 def texts(values: Any) -> tuple[str, ...]:
@@ -469,6 +458,34 @@ def _collations(connection: psycopg.Connection[Any], oid: int) -> dict[str, dict
     return collations
 
 
+def next_value(
+    last: int, *, called: bool, increment: int, minimum: int, maximum: int, cycle: bool
+) -> int:
+    """Return the value a sequence's next draw gives, as ``nextval`` computes it.
+
+    Parameters:
+        last: Its ``last_value``.
+        called: Its ``is_called``: whether `last` has been drawn.
+        increment: Its increment.
+        minimum: Its least value.
+        maximum: Its largest value.
+        cycle: Whether it cycles.
+
+    Returns:
+        `last` when it has not been drawn; otherwise `last` advanced by `increment`, a
+        cycling sequence past a bound starting again at the other. A sequence that does
+        not cycle and is past its bound gives the advanced value, which no draw can give.
+    """
+    if not called:
+        return last
+    advanced = last + increment
+    if cycle and advanced > maximum:
+        return minimum
+    if cycle and advanced < minimum:
+        return maximum
+    return advanced
+
+
 def _sequences(
     connection: psycopg.Connection[Any],
     oid: int,
@@ -496,7 +513,14 @@ def _sequences(
             minimum=int(minimum),
             maximum=int(maximum),
             cycle=bool(cycle),
-            next_value=int(last) + int(increment) if called else int(last),
+            next_value=next_value(
+                int(last),
+                called=bool(called),
+                increment=int(increment),
+                minimum=int(minimum),
+                maximum=int(maximum),
+                cycle=bool(cycle),
+            ),
             owner=None if owner is None else f'{owner[0]}.{owner[1]}',
             cache=int(cache),
             persistence=str(relation[3]),

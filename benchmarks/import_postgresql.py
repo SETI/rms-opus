@@ -28,6 +28,11 @@ What differs from a MySQL run, and why:
   environment and ``PGPORT`` set to the owned server's port before any program runs
   (`set_client_environment`), so the import's connections reach that server and no other.
 - **Modes.** The modes in `NOT_MEASURED` are refused, each with its reason.
+- **What is dropped.** PostgreSQL cuts a name longer than `NAME_BYTES` bytes to that
+  length, so a longer database name, or a schema name any run of the command would make,
+  is refused before anything is dropped; so is a schema of the command's that holds a copy
+  ``benchmarks.brand_copy`` loaded, which keeps the MySQL schema's name
+  (`PostgresImportBench.check_session`).
 
 Every run records ``import.server.schema_bytes``, the bytes of the schema's relations
 (`PostgresImportBench.schema_bytes`), and ``import.server.scope_peak_bytes``, the server
@@ -49,6 +54,7 @@ from benchmarks.app_servers import ServerError
 from benchmarks.bench_import import CLOCK_POLL_S, CLOCK_WAIT_LIMIT_S, ImportBench
 from benchmarks.bench_server import ADDED_GENERATION_COLUMN, obs_general_table
 from benchmarks.bench_server import server_environment as mysql_environment
+from benchmarks.brand_copy._record import read_completion
 from benchmarks.brand_probe import load_cold_start_limits
 from benchmarks.monitor import InvocationMonitor, RunFailedError
 from benchmarks.opus_config_file import DatabaseSection
@@ -75,8 +81,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     'BRAND',
+    'NAME_BYTES',
     'NOT_MEASURED',
     'NOT_RECORDED',
+    'SECOND_CLOCK',
     'PostgresImportBench',
     'PostgresInvocationMonitor',
     'PostgresTarget',
@@ -84,6 +92,7 @@ __all__ = [
     'hold_import_server',
     'import_server_facts',
     'postgres_target',
+    'require_whole_names',
     'set_client_environment',
 ]
 
@@ -91,6 +100,14 @@ __all__ = [
 #: log's current position in bytes, whose movement over a run is the log written.
 WAL_COUNTER = 'wal_bytes'
 WAL_POSITION = "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')"
+
+#: The most bytes of a name PostgreSQL keeps (``NAMEDATALEN`` less one); it cuts a longer
+#: name to this length.
+NAME_BYTES = 63
+
+#: The server's clock in UTC (the harness's connections are in UTC) to the second, as the
+#: bundle registry records the time an import of a bundle began.
+SECOND_CLOCK = "date_trunc('second', localtimestamp)"
 
 #: The modes a PostgreSQL run refuses, by option, and why.
 NOT_MEASURED = {
@@ -286,9 +303,10 @@ def postgres_target(server_file: Path, database: str) -> PostgresTarget:
         The target.
 
     Raises:
-        ServerError: If the server file cannot be read or used, or names no cold-start
-            limit.
+        ServerError: If the database's name is longer than `NAME_BYTES` bytes, or the
+            server file cannot be read or used, or names no cold-start limit.
     """
+    require_whole_names('database', [database])
     try:
         config = load_postgres_config(path=server_file)
     except OSError as err:
@@ -298,6 +316,24 @@ def postgres_target(server_file: Path, database: str) -> PostgresTarget:
         database=database,
         cold_start_limit=cold_start_limit(load_cold_start_limits()),
     )
+
+
+def require_whole_names(kind: str, names: Sequence[str]) -> None:
+    """Refuse names PostgreSQL would cut to `NAME_BYTES` bytes.
+
+    Parameters:
+        kind: What the names name, for the message.
+        names: The names.
+
+    Raises:
+        ServerError: Naming each name longer than `NAME_BYTES` bytes.
+    """
+    long = [name for name in names if len(name.encode()) > NAME_BYTES]
+    if len(long) > 0:
+        raise ServerError(
+            f'PostgreSQL cuts a name to {NAME_BYTES} bytes, so it would take each {kind} '
+            f'name {long} for another: shorten the session label or the database name'
+        )
 
 
 def hold_import_server(mysql: MysqlServer, target: PostgresTarget | None) -> contextlib.ExitStack:
@@ -342,16 +378,23 @@ def import_server_facts(mysql: MysqlServer, target: PostgresTarget | None) -> di
         What `benchmarks.pg_server.server_environment` records, with the ``database`` and
         `NOT_RECORDED`, on PostgreSQL; what `benchmarks.bench_server.server_environment`
         records on MySQL, with the scope's ``memory.max`` for a server held to its scope.
+        Either way ``import_measurement`` names the scope's ``memory.max``, None for a
+        server held to no scope, so that imports held to another scope or to none are
+        refused a place in the same file (`benchmarks.results.PINNED_ENVIRONMENT_KEYS`).
     """
     if target is not None:
-        return {
+        facts = {
             **postgres_environment(target.server),
             'database': target.database,
             'not_recorded': dict(NOT_RECORDED),
         }
-    facts = mysql_environment(mysql)
-    if mysql.memory_scope:
-        facts['server_scope_memory_max_bytes'] = mysql.held_to_budget().memory_max
+    else:
+        facts = mysql_environment(mysql)
+        if mysql.memory_scope:
+            facts['server_scope_memory_max_bytes'] = mysql.held_to_budget().memory_max
+    facts['import_measurement'] = {
+        'server_scope_memory_max_bytes': facts.get('server_scope_memory_max_bytes')
+    }
     return facts
 
 
@@ -462,8 +505,63 @@ class PostgresImportBench(ImportBench):
             excluded_pids=lambda: {pid for pid in (self.target.server.pid(),) if pid is not None},
         )
 
+    def check_session(self, indices: Sequence[int]) -> None:
+        """Refuse a command whose runs would drop what they must not.
+
+        Every schema the runs may drop or copy into is named here: the warm-up's, and
+        each index's with each suffix of a finalized run's extra schemas (``_largest``,
+        ``_incremental``).
+
+        Parameters:
+            indices: The indices of the schemas the command's runs make or drop.
+
+        Raises:
+            ServerError: If a schema's name is longer than `NAME_BYTES` bytes, or a schema
+                holds a copy (`require_no_copy`).
+        """
+        schemas = [
+            self.schema_name('warmup'),
+            *(
+                self.schema_name(index, suffix)
+                for index in indices
+                for suffix in ('', '_largest', '_incremental')
+            ),
+        ]
+        self.require_no_copy(schemas)
+
+    def require_no_copy(self, schemas: Sequence[str]) -> None:
+        """Refuse to drop a schema that holds a copy ``benchmarks.brand_copy`` loaded.
+
+        A copy keeps the MySQL schema's name, which is the name a run of the same scale,
+        side and session gives its schema; a copy is known by the completion record its
+        load left as the schema's comment (`benchmarks.brand_copy._record.read_completion`).
+
+        Parameters:
+            schemas: The schemas about to be dropped, or copied into.
+
+        Raises:
+            ServerError: If a schema of them exists and holds a copy, or a name is longer
+                than `NAME_BYTES` bytes.
+        """
+        require_whole_names('schema', schemas)
+        with contextlib.closing(self.target.connect()) as connection:
+            found = connection.execute(
+                "SELECT nspname, obj_description(oid, 'pg_namespace') FROM pg_namespace "
+                'WHERE nspname = ANY(%s) ORDER BY nspname',
+                [list(schemas)],
+            ).fetchall()
+        copies = [str(name) for name, comment in found if read_completion(comment) is not None]
+        if len(copies) > 0:
+            raise ServerError(
+                f'schema {copies[0]} of database {self.target.database} holds a copy that '
+                'brand_copy loaded, and an import run would drop it: import into another '
+                f'database, or drop the copy deliberately (`DROP SCHEMA '
+                f'{quote_identifier(copies[0])} CASCADE`) and run again'
+            )
+
     def drop(self, schema: str) -> None:
-        """Drop a schema of the database if it exists."""
+        """Drop a schema of the database if it exists, unless it holds a copy."""
+        self.require_no_copy([schema])
         build_run.drop_schema(self.target.credentials(), schema)
 
     def credentials(self) -> DatabaseCredentials:
@@ -475,7 +573,11 @@ class PostgresImportBench(ImportBench):
         return self.target.database_section()
 
     def clone(self, source: str, target: str) -> float:
-        """Copy a schema of the database into a new one, and return the seconds it took."""
+        """Copy a schema of the database into a new one, and return the seconds it took.
+
+        The new one is dropped first if it exists, unless it holds a copy.
+        """
+        self.require_no_copy([target])
         started = time.perf_counter()
         schema_copy.clone_schema(self.target.credentials(), source, target)
         return time.perf_counter() - started
@@ -527,7 +629,9 @@ class PostgresImportBench(ImportBench):
     def _wait_past_registered_start(self, schema: str, bundle: str) -> None:
         """Wait until the server's UTC clock is later than a bundle's registered start.
 
-        As `benchmarks.bench_import.ImportBench._wait_past_registered_start` does.
+        As `benchmarks.bench_import.ImportBench._wait_past_registered_start` does, with the
+        clock to the second (`SECOND_CLOCK`), so that the wait ends once the second of the
+        registered start has passed whole.
         """
         deadline = time.monotonic() + CLOCK_WAIT_LIMIT_S
         with contextlib.closing(self.target.connect()) as connection:
@@ -539,7 +643,7 @@ class PostgresImportBench(ImportBench):
             if found is None or int(found[0]) == 0:
                 return
             statement = (
-                'SELECT localtimestamp > started_at::timestamp '  # nosec B608 - quoted identifier
+                f'SELECT {SECOND_CLOCK} > started_at::timestamp '  # nosec B608 - quoted identifier
                 f'FROM {quote_identifier(schema)}.import_bundle '
                 'WHERE bundle_id = %s AND started_at IS NOT NULL'
             )
@@ -555,9 +659,14 @@ class PostgresImportBench(ImportBench):
                 time.sleep(CLOCK_POLL_S)
 
     def _server_now(self) -> tuple[Any, Any]:
-        """Return the server's clock, in UTC, as a time column compares it and as recorded."""
+        """Return the server's clock, in UTC, as a time column compares it and as recorded.
+
+        Both are to the second (`SECOND_CLOCK`), as the bundle registry records a start and
+        as MySQL's clock reads, so that an import that begins in the same second as this
+        reading counts as begun no earlier.
+        """
         with contextlib.closing(self.target.connect()) as connection:
-            row = connection.execute('SELECT localtimestamp, localtimestamp').fetchone()
+            row = connection.execute(f'SELECT {SECOND_CLOCK}, {SECOND_CLOCK}').fetchone()
         assert row is not None
         return row[0], row[1]
 

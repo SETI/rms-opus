@@ -1,14 +1,17 @@
 """The PostgreSQL schema comparer on stand-in snapshots: what it finds and what it rules on."""
 
+from __future__ import annotations
+
+import contextlib
 import dataclasses
 import json
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from benchmarks.brand_copy._record import completion_record
-from benchmarks.pg_compare import compare_snapshots
+from benchmarks.pg_compare import _cli, compare_snapshots
 from benchmarks.pg_compare._cli import parse_side, render_report, report_json
 from benchmarks.pg_compare._model import (
     ColumnDigest,
@@ -26,6 +29,10 @@ from benchmarks.pg_compare._model import (
 )
 from benchmarks.pg_compare._objects import _DEFINITIONS, COMPARED_ELSEWHERE, SCHEMA_OBJECTS
 from benchmarks.pg_compare._read import digest_plan
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
 
 _ID = ColumnShape(
     name='id',
@@ -507,6 +514,47 @@ def test_an_identity_of_another_type_is_found() -> None:
     assert _kinds(_snapshot(), second) == [('sequence', 'obs_pds__id__seq')]
 
 
+def _serial(snapshot: SchemaSnapshot, sequence: SequenceShape) -> SchemaSnapshot:
+    """Return a snapshot whose ``id`` is no identity, its sequence owned by it as a serial's."""
+    plain = dataclasses.replace(_ID, identity='', identity_sequence=None)
+    return dataclasses.replace(
+        snapshot,
+        tables=_table(snapshot, columns=(plain, _NAME)),
+        sequences={'obs_pds__id__seq': sequence},
+    )
+
+
+def test_an_owned_sequence_of_no_identity_is_compared_whole() -> None:
+    """A serial's sequence apart in its next value alone differs, with no rule applied."""
+    later = dataclasses.replace(_SEQUENCE, next_value=4000)
+    comparison = compare_snapshots(_serial(_snapshot(), _SEQUENCE), _serial(_snapshot(), later))
+    assert [(item.kind, item.where) for item in comparison.differences] == [
+        ('sequence', 'obs_pds__id__seq')
+    ]
+    assert 'identity_restart' not in comparison.expected
+
+
+def test_an_identity_against_a_serial_is_compared_whole() -> None:
+    """The rule applies only where both sides' sequences are an identity's."""
+    later = dataclasses.replace(_SEQUENCE, next_value=4000)
+    comparison = compare_snapshots(_snapshot(), _serial(_snapshot(), later))
+    assert ('sequence', 'obs_pds__id__seq') in [
+        (item.kind, item.where) for item in comparison.differences
+    ]
+    assert 'identity_restart' not in comparison.expected
+
+
+@pytest.mark.parametrize('unowned_side', [0, 1])
+def test_an_owned_sequence_against_an_unowned_one_is_a_difference(unowned_side: int) -> None:
+    """A sequence a column owns on one side alone is reported, and the report completes."""
+    unowned = dataclasses.replace(_SEQUENCE, owner=None)
+    sides = [_snapshot(), _snapshot()]
+    sides[unowned_side] = _snapshot(sequences={'obs_pds__id__seq': unowned})
+    found = compare_snapshots(*sides).differences
+    assert [(item.kind, item.where) for item in found] == [('sequence', 'obs_pds__id__seq')]
+    assert [found[0].first['owner'], found[0].second['owner']][unowned_side] is None
+
+
 def test_djangos_tables_are_left_out_and_said_to_be() -> None:
     """A table Django creates is in neither comparison, and the classes record it."""
     first = _snapshot()
@@ -586,3 +634,49 @@ def test_every_catalog_the_schema_objects_are_found_in_is_read() -> None:
 def test_a_side_reads_as_its_two_names() -> None:
     """``DATABASE:SCHEMA`` reads as the pair."""
     assert parse_side('opus_import_x:bench_test') == ('opus_import_x', 'bench_test')
+
+
+class _Server:
+    """A running server that is never connected to."""
+
+    def __init__(self, config: Any) -> None:
+        """Keep nothing."""
+
+    def pid(self) -> int:
+        """Run."""
+        return 1
+
+    @contextlib.contextmanager
+    def held(self) -> Iterator[None]:
+        """Hold nothing."""
+        yield
+
+
+@pytest.mark.parametrize('writable', [True, False])
+def test_a_report_that_cannot_be_written_is_the_refused_exit(
+    writable: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The comparison is printed either way; a report it cannot write refuses the command."""
+    first, second = _snapshot(), _snapshot('direct')
+    monkeypatch.setattr(_cli, 'load_postgres_config', lambda path: None)
+    monkeypatch.setattr(_cli, 'PostgresServer', _Server)
+    monkeypatch.setattr(
+        _cli,
+        'compare_schemas',
+        lambda *args, **options: ([first, second, [{}, {}], compare_snapshots(first, second)]),
+    )
+    report = tmp_path / ('report.json' if writable else 'missing/report.json')
+    status = _cli.main(['opus:copy', 'opus:direct', '--report', str(report)])
+    captured = capsys.readouterr()
+    assert 'no difference outside the classes' in captured.out
+    if writable:
+        assert (status, captured.err) == (0, '')
+        assert json.loads(report.read_text(encoding='utf-8'))['equal'] is True
+    else:
+        assert status == _cli.REFUSED_EXIT
+        assert captured.err.startswith(
+            f'python -m benchmarks.pg_compare: cannot write the report {report}: '
+        )
