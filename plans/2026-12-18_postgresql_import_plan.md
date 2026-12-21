@@ -1120,3 +1120,189 @@ Concurrent creation, with evidence in `port_evidence/import_i12/race/` (its READ
   before the fix differs from all three in two timing-dependent places the comparer
   does not mask: one more `IS_USED_LOCK` poll sent by a test, and one more connection
   opened by a `--join` importer before the test killed it.
+
+**External reviews.** The stage was reviewed locally by the CodeRabbit CLI and by astra
+in three batches of at most 100 changed files each: the import code, the tests and the
+harness, and the deploy chain with the guides. CodeRabbit reported 0, 17 and 9 findings
+and astra 12, 9 and 7. Each finding was reproduced before it was fixed, by three agents
+working by area, and what was not real or was declined is said below with its reason.
+Six of astra's findings on the first batch were artifacts of the split, a caller in
+another batch read as not updated, and each was confirmed against the whole tree.
+
+*The import code, its tests and guides.*
+
+Fixes from the external reviews of the import code, its tests and guides, with evidence
+in `port_evidence/import_i12/ext_x/` (its README).
+
+- **Packets within PostgreSQL's parameter limit.** A statement binds at most 65,535
+  parameters (`MAX_BOUND_PARAMETERS`, PostgreSQL connection module). `ImportDBRows` asks
+  `_packet_rows(column_count)` for a packet's rows; the base gives `INSERT_PACKET_ROWS`
+  whatever the width (MySQL unchanged), PostgreSQL's gives
+  `min(INSERT_PACKET_ROWS, 65,535 // columns)`. Covers `insert_rows`, `upsert_rows` and
+  PostgreSQL's `insert_rows_keeping_existing` (now in packets too). At 1000 rows a
+  packet, `obs_ring_geometry` and `obs_surface_geometry_target` (and the body tables its
+  template makes) passed the limit (`wide_tables.py`); they mattered on the INSERT path
+  (`bulk_load = false`, read-only, a refused chunk) and upserts.
+- **Id lists as one array.** `ImportDBSuper.in_values_condition(column, values)`: base
+  `<c> IN (%s,...)` with a placeholder per value (MySQL's text and parameters exactly as
+  before); PostgreSQL `<c> = ANY(%s)` with the list as one parameter. Used by
+  `restore_retired_rows`, `delete_observations` and the duplicate step's retirement,
+  whose chunks are `transaction_rows` (default 100,000). Other placeholder lists are
+  bounded far below the limit and left: a 1000-id constant chunk in finalize-mult, the
+  mult field ids, the bundles an invocation names, the states.
+- **Cart repointing ignores case on PostgreSQL**, as MySQL's collation does and as
+  duplicate detection and session carry-over already did: both sides of the `opus_id`
+  join are `folded_text`.
+- **Declined:** `quote_identifier` mapping a schema named `obs_general` to
+  `obs_general_rows` -- MySQL's does the same, and both docstrings say no column or
+  schema has that name.
+- **The suite removes only what it made.** The comparer tests record which of their
+  database objects (publication, foreign-data wrapper, server, extension `citext`)
+  existed before; a test that would make one that exists skips, and teardown drops only
+  what the test made, CASCADE only for the server (its foreign tables are the test's).
+  The `statement_timeout` test puts back the database's own setting, or none.
+- **Session-leak query** left counting the database's `opus_import` sessions: no sound
+  way to scope it (another session's schema is not visible; the import names its
+  `application_name`; a socket client's pid is not shown). The testing guide now asks
+  for a database of its own and says why.
+- **Unit tests** strengthened: the stand-in keeps each statement apart from its
+  parameters; the live-transaction unlock and `commit=False` tests assert the events and
+  a failure; the credentials default test unsets the brand and database variables.
+- **Guides:** foreign-key checks during a bundle's load by brand (steps guide, two
+  places); the type mapping's reverse need not give the schema's `field_type`
+  (extending guide); all three MySQL type references (table schemas guide); the new
+  hooks in the database guide.
+- **MySQL unchanged:** captures of `b72600d4` and the tree differ only in the three new
+  live tests (only in the second capture).
+- **Gates:** every gate passed, 6705 unit tests.
+- **Live (16.16 and 19.0):** 65,535 bound values accepted, 65,536 refused; the three new
+  rows-layer tests fail on the head and pass on the tree; the comparer and timeout tests
+  leave planted database objects and settings as they were (the head removed them all).
+  EXPLAIN at 1.5M observations: `= ANY` with 70,000 ids uses `obs_general_rows__pkey`
+  (and `obs_ring_geometry__pkey`, by the planner's choice on 19.0, with sequential scans
+  off on 16.16); the folded repoint uses the `upper()` twin index. Whole suite: 16.16
+  418 passed, 9 skipped; 19.0 422 passed, 5 skipped.
+- **Privileges measured** as a role bound to the database: CREATE on the database and SET
+  on `session_replication_role` suffice but for tests that now skip naming the privilege
+  (the timeout test: owner or superuser; the comparer's every-kind test and planted
+  foreign table and operator family: superuser). Without the SET grant ten tests fail.
+  The testing guide says so; the CI job's comment now gives the real reasons it runs as
+  a superuser. The comparer test's `{role}` is the server's `current_user`.
+
+*The benchmark harness and the schema comparer.*
+
+Fixes from the external reviews, the harness's part, with evidence in
+`port_evidence/import_i12/ext_y/` (its README).
+
+- **The PostgreSQL import bench drops only what it may.**
+  - A copy `brand_copy` loaded keeps the MySQL schema's name, which is a direct run's
+    name for the same scale, side and session. A run now refuses to drop, or clone into,
+    a schema whose comment is a copy's completion record (`read_completion`). The message
+    names the schema and says to import into another database or drop the copy
+    deliberately. Any other schema of the name is dropped as before.
+  - PostgreSQL cuts a name longer than 63 bytes. The database name is refused before
+    anything is read. Every schema name the command would make is refused before the
+    first run: the warm-up's, and each index's with `_largest` and `_incremental`. The
+    check is `check_session`, a hook that does nothing on MySQL. `drop` and `clone`
+    check again for each schema.
+- **Whole seconds for the append's clock.** `_server_now` and the wait before an
+  append read the PostgreSQL clock to the second, as the registry records a start.
+  Before, an append claimed in the same second as the reading was taken for stale rows.
+- **`import_measurement`.** Every import command records the `memory.max` of its
+  server's scope, null for none. It is pinned in the result file, as `web_measurement`
+  is. `compare --brands` requires it, with a limit, on each file. A file whose import
+  runs predate it is refused there.
+- **`compare --brands` summarizes full imports alone.** Unfinalized and finalize-only
+  runs no longer enter the figures.
+- **The comparer.**
+  - The `identity_restart` rule applies only where both sides' sequences belong to
+    identity columns. Any other sequence, a serial's among them, is compared whole. A
+    sequence owned on one side alone is reported, and the report completes.
+  - Schema qualifiers are removed token by token (`benchmarks/pg_compare/_sql_text.py`).
+    String literals, quoted identifiers and dollar-quoted bodies keep their text.
+  - The digest query's aliases are all generated (`r<n>`, `i<n>`, `row_text`), so a
+    column cannot collide with them.
+  - `numeric(p,-s)` is digested.
+  - A cycling sequence's next value wraps at its bound.
+  - A report file that cannot be written gives exit 2, with a message.
+  - Live tests: one case for each of these (`_READ_CASES`). 16.16: 121 passed, 4
+    skipped; 19.0: 125 passed. Against `b72600d4`'s code the seven new cases fail on
+    both, the rest pass (114 + 4, 118).
+  - The i10 copy against the i10 direct import of session p3, on 16.16: exit 0 with
+    the comparer of `b72600d4` and with this one, the reports identical.
+- Live checks of the bench, without an import: `_server_now` took 0 of 20 appends
+  claimed in its second for reloads before the fix and 20 of 20 after. The copy guard
+  refuses `drop`, `clone` and `check_session` on a schema carrying a completion record.
+- Unit tests: 6765 pass with every gate green. On the base code, 37 of the new and
+  changed tests fail, and two new files cannot be imported.
+
+*The deploy chain.*
+
+Fixes from the external reviews of the deploy chain, with evidence in
+`port_evidence/import_i12/ext_z/` (its README).
+
+- **The source schema is read from the archive's CREATE SCHEMA, not from `pg_restore
+  --list`.** The list writes `SCHEMA - <name> <owner>` with neither quoted, so an owner
+  such as `opus owner` made the old parse read `served opus`, the filter renamed
+  nothing, and the load committed `served` on the peer and reported success.
+  `dumped_postgresql_schema` now takes the schema entry's id from the list and has
+  `pg_restore --use-list=/dev/stdin --file=-` restore that entry alone, reading the
+  identifier from its `CREATE SCHEMA` (bare, or quoted with `""` undoubled). The filter
+  also writes `COMMIT` only once it has replaced the source's `CREATE SCHEMA` with the
+  target's, so any wrong source name now rolls back and fails ("creates no schema").
+- **The filter compares the two names as text.** `renaming = (source "") != (target "")`;
+  both gawk and mawk had read `001`/`1`, `1`/`1.0`, `10`/`1e1` as equal. The filter's
+  other comparisons each have a string constant or a substr/concatenation on one side,
+  so none is numeric. The `CREATE SCHEMA` line is now written as the target's whether
+  renaming or not.
+- **Every client gets `--dbname="dbname='<name>'"`** (`postgresql_dbname`, a backslash
+  and a quote escaped), at all five pg_dump/psql calls; a bare `--dbname` holding `=` or
+  starting `postgresql://`/`postgres://` is a connection string to libpq (shown with the
+  16.16 clients: `invalid connection option`, or the URI's host replacing `--host`).
+  Chosen over refusing such names because it is literal for every name, and the web
+  application and the import already accept them.
+- **One rule for a load's target**, `postgresql_schema_name_is_usable`: 1 to 63 ASCII
+  letters, digits and underscores, the import's `quote_identifier` rule (which also
+  keeps a name out of `$user`). It replaces load_db.sh's byte-length check.
+- **The deploy reader refuses an `OPUS_DB_DATABASE` over 63 bytes** on PostgreSQL, as
+  the configuration loader does.
+- **`check_served_database` compares like with like**: deploy.env's database escaped by
+  `toml_escape` (the generator's rule, now also in `_promote_steps.sh`), evaluated only
+  on PostgreSQL. The generator's round-trip name `opus "served" \ db` was refused on the
+  second deploy before.
+- **Not real**: a failed `pg_dump`, a rolled-back load and a failed `ANALYZE` all exit
+  non-zero already (`set -e`); tests now pin each, the last with its "is loaded" text.
+- **Declined under the ruling**: the host is not compared by `check_served_database`.
+  Before this work the MySQL chain had no served-database check at all and always
+  wrote deploy.env's `OPUS_DB_HOST`; the guide says "The host is not compared."
+- **Live (after the servers came back), on 16.16 and 19.0, through the chain's own
+  scripts, b72600d4 against the fix**: owner with a space (b72600d4 committed `served`),
+  `001`→`1` (b72600d4 created `"001"`), a database `opus_import_i12z_a=b'c\d` (b72600d4:
+  `invalid connection option`), a `postgresql://127.0.0.9:1/...` name (b72600d4 went to
+  127.0.0.9; the fix asks the configured socket for that literal name), `opus-copy`
+  (refused before any client), a 66-byte name over an existing 63-byte one (b72600d4
+  dumped the truncated database). pg_compare: plain, number and dbname copies exit 0;
+  the owner copy differs only in the schema's owner and privileges, by design, and is
+  exit 0 with the source's owner set to the loading account. Test-scale filter parity
+  remade: gawk = mawk = b72600d4.
+
+*The merged tree* (`50f4618a`: the web-app branch and the three fix branches merged),
+with evidence in `port_evidence/import_i12/merged/` (its README):
+
+- Every gate passed, 6811 unit tests. One gate run of the import fixes' tree failed six
+  tests of `tests/opus_import/test_import_pool.py` with a pool worker ended abruptly,
+  under a machine load of about 11; the tests alone and the unit suite again passed.
+- The whole import suite: 425 passed, 9 skipped on 16.16; 429 passed, 5 skipped on 19.0.
+  One test, which sends SIGINT to its own process, was run again in the foreground on
+  both: the driver had started the suites as background commands of a shell without job
+  control, which start with SIGINT ignored.
+- MySQL: the capture of the merged tree equals the capture of the import fixes' tree,
+  and differs from `b72600d4`'s only in the three new rows-layer tests, which only the
+  later capture holds.
+
+*Owed.* The test-scale acceptance of the merged tree: a MySQL import, its copy to
+PostgreSQL, a direct PostgreSQL import, the comparison of the two and the golden suite
+on each. A first attempt on `b72600d4` was stopped during the MySQL import's warm-up:
+every invocation of the import waited about 618 s before it connected to the database,
+the holdings' file server taking about a second to list a directory, where a whole
+test-scale import had taken about 407 s. Nothing of it was kept.
