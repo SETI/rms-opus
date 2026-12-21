@@ -281,7 +281,11 @@ large search, the application has PostgreSQL refresh the planner's statistics of
 ``search_results``, which PostgreSQL 16 lets only the table's owner, the database's owner
 or a superuser do. For any other account the server answers with a warning and skips the
 refresh, and the requests that follow a large search are planned badly and answered
-slowly.
+slowly. An installation whose web application connects as another account gives
+that account ``USAGE`` on each schema it serves (``GRANT USAGE ON SCHEMA <schema> TO
+<user>``), without which it reaches no table in the schema whatever it is given on the
+tables, and gives it again on every schema that replaces one: a new schema carries
+none of the grants of the one before it.
 
 **Give the account a statement timeout**, with ``ALTER ROLE <user> SET
 statement_timeout = '<duration>'``. PostgreSQL matches a regular expression for as long
@@ -331,7 +335,10 @@ has two costs that a switch to a new name does not:
   names would answer from what the old schema's searches cached. Stop every worker
   process before the schema is dropped, and keep them stopped until the cache is empty:
   a request still running could otherwise store an answer from the old rows after the
-  cache was emptied. Empty the shared cache by restarting memcached, as a deploy does.
+  cache was emptied. Empty the shared cache by restarting the memcached that
+  ``cache_location`` names, on the machine it runs on. A deploy restarts the unit
+  ``OPUS_CACHE_SERVICE`` names on its own machine and no other, so a memcached on
+  another machine is restarted there.
   ``python -m opus_app.clear_django_cache`` does not stand in for the restart here: it
   ends the same way whether or not it emptied memcached, so it cannot show that the old
   rows' answers are gone. Then start the workers, and warm the common searches
