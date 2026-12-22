@@ -797,7 +797,8 @@ wrote it.
   failed with `BrokenProcessPool` in one gates run (`logs/gates_committed.log` of the
   evidence) while the 19.0 suite ran beside it; they passed in every other gates run.
 - **Owed**: complete scale, which needs rfrench's word (one command in the benchmarks
-  guide), and a timed comparison under the restored refusals; a split of
+  guide) and was run on 2026-12-21 and 22 (the end of I12's notes), and a timed
+  comparison under the restored refusals; a split of
   `benchmarks/bench_import.py`, over 1000 lines before this step and longer after it.
 
 ### I11
@@ -1300,9 +1301,59 @@ with evidence in `port_evidence/import_i12/merged/` (its README):
   and differs from `b72600d4`'s only in the three new rows-layer tests, which only the
   later capture holds.
 
-*Owed.* The test-scale acceptance of the merged tree: a MySQL import, its copy to
-PostgreSQL, a direct PostgreSQL import, the comparison of the two and the golden suite
-on each. A first attempt on `b72600d4` was stopped during the MySQL import's warm-up:
-every invocation of the import waited about 618 s before it connected to the database,
-the holdings' file server taking about a second to list a directory, where a whole
-test-scale import had taken about 407 s. Nothing of it was kept.
+*The test-scale acceptance of the merged tree* (2026-12-21, at `e5fc7f03`, whose code is
+`50f4618a`'s), with evidence in `port_evidence/import_i12/final/` (its README):
+
+- A MySQL import of the test holdings (session `i12m2`), its dump, reload, copy into
+  PostgreSQL 16.16 and verification (`i12c2`), and an import made directly into
+  PostgreSQL 16.16 (`i12p2`): every step exited 0.
+- `pg_compare` on the copy against the direct import exited 0: 48 tables, one view and
+  four enum types on each side, 38 tables digested, 1,449,527 rows on each side.
+- The golden suite on a clone of each: 1,647 passed on both, and the two lists of
+  outcomes are the same. The test more than at I10 is one the reviews added.
+- The two sessions were not timed against each other: no load gate, and the PostgreSQL
+  server ran on a 6 GiB budget beside MySQL's 24, which `compare --brands` refuses.
+- **A correction.** A first attempt, on `b72600d4`, was stopped during the MySQL
+  import's warm-up because every invocation waited about 618 s before it connected to
+  the database, and that was put down to the holdings' file server. The file server was
+  not at fault: a search of the whole file system that an agent of this work had left
+  running since 2026-12-19 was walking the holdings. With it ended, the same listing
+  went from 50 to 100 s to 0.15 s. The timed sessions of I10 ended before the search
+  began. Every brief to an agent now forbids a search rooted above the repository and
+  asks for a check that no process is left behind.
+
+*rfrench's rulings of 2026-12-21.*
+
+- The complete-scale comparison is to be run, over the 30 GB this work may otherwise
+  use, on a quiet machine.
+- The deploy chain keeps its refusal of a load across brands or databases, and gets no
+  flag that overrides it.
+- A test is to tie `SCHEMA_VERSION` to the contents of the schema files. It is
+  `tests/opus_import/test_table_schema_record.py`, with its record beside it and a
+  section in the table schemas guide (`bd5043c8`). The schema files and the dictionary
+  data of this branch equal `main`'s, so nothing in them calls for a new version.
+
+*Complete scale* (2026-12-21 and 22, at `bd5043c8`), with evidence in
+`port_evidence/import_i12/complete/` (its README). The gate report has the figures.
+
+- A MySQL import (session `i12cm2`), its dump, reload, copy into PostgreSQL 16.16 and
+  verification (`i12cc1`), and an import made directly into PostgreSQL 16.16
+  (`i12cp1`): every step exited 0. Each import held 985 bundles and 1,627,081
+  observations.
+- `pg_compare` on the copy against the direct import exited 0: 48 tables, one view and
+  four enum types on each side, 38 tables digested, 72,599,897 rows on each side.
+- The whole import took 6,311 s on MySQL and 5,044 s on PostgreSQL (0.80), in one
+  session a brand, by the one-process mode with a pool of 24 workers.
+- **The MySQL server ran with no memory limit.** A first session (`i12cm1`) with the
+  server in the harness's 24 GiB scope failed: the kernel killed the server during a
+  key build of the finalization. The buffer pool is three quarters of the budget and
+  the import sizes a key build's sort at a quarter of the pool, up to 4,294,967,295
+  bytes, as on `main`; together they pass the limit. With the limits unequal,
+  `compare --brands` refuses the two result files, and the table of the brands was
+  rendered from them by a script of the evidence directory.
+- **Not run**: `opus_import_all` with several importers on PostgreSQL at this scale.
+  `bench_import` refuses its parallel modes on PostgreSQL, because their checks of
+  the registry and the queue are statements of MySQL.
+- Put to rfrench: whether the harness's limited MySQL mode should leave room for the
+  key builds; whether the same sizing is a risk on a production server; and whether
+  the parallel modes are to be added to the PostgreSQL bench and timed.

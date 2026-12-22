@@ -4,8 +4,9 @@ This is the report the import plan (`plans/2026-12-18_postgresql_import_plan.md`
 calls for: whether an import made on PostgreSQL equals a MySQL import copied there,
 what the import costs on each brand, and what the reviews of the stage found. It
 describes the local branch `pg-import` with the web application's branch and every
-review fix merged (the code of commit `50f4618a`). Everything in it is at test scale;
-the complete-scale runs have not been made and wait for rfrench's word.
+review fix merged (the code of commit `50f4618a`). The complete-scale runs, which
+rfrench approved on 2026-12-21, were made at `bd5043c8`, which differs from `50f4618a`
+in tests and documents only; they have a section of their own.
 
 Each result below says which commit it was measured at, because not every
 measurement has been repeated on the final code. What has not been repeated is listed
@@ -18,10 +19,10 @@ under "What is owed".
 - A MySQL import copied into the application layout and an import made directly on
   PostgreSQL differ in nothing outside six stated classes of expected difference, by a
   comparer that exits 0 only then. None of the six is a difference in the data the
-  import derives from the holdings. The two imports compared were made at step I10;
-  the comparison has been repeated on them with the final comparer, and has not yet
-  been made on an import by the final code.
-- The golden API suite passed on both with the same outcome for every test, at I10.
+  import derives from the holdings. The comparison was made on imports of step I10
+  and again on imports by the final code, with the same result.
+- The golden API suite passed on both with the same outcome for every test, at I10
+  and on the imports by the final code.
 - On MySQL the import sends the statements it sent before the work, shown by a
   capture of every statement the import suite sends, compared at each step.
 - The reviews found defects that the test-scale suite did not reach. The most
@@ -30,6 +31,12 @@ under "What is owed".
   100,000. All are fixed, each with a test that fails on the code before its fix.
 - At test scale with one worker the PostgreSQL import took 0.94 of MySQL's time at
   I10. The timings are indicative only, for the reasons given with them.
+- At complete scale the same comparison of a copy against a direct import exits 0,
+  over 72,599,897 rows on each side. The PostgreSQL import took 0.80 of MySQL's time,
+  in one session a brand and under memory conditions that differ; both are stated
+  with the figures.
+- The sequence production runs, `opus_import_all` with several importers at once, has
+  not been run on PostgreSQL at complete scale.
 
 ## What was compared, and how
 
@@ -88,13 +95,19 @@ not name is reported too.
 **The golden suite** at I10, on a clone of the copy and on a clone of the direct
 import: 1,646 passed on each, and a comparison of the two runs test by test is empty.
 
-**Not yet compared: an import made by the final code.** Since I10 the PostgreSQL
-import's own statements have changed in ways the reviews asked for: table, view and
-schema creation are serialized between concurrent importers; a packet of rows and a
-list of ids stay within the limit on bound values; repointing the cart ignores case;
+**An import made by the final code.** Since I10 the PostgreSQL import's own
+statements have changed in ways the reviews asked for: table, view and schema
+creation are serialized between concurrent importers; a packet of rows and a list of
+ids stay within the limit on bound values; repointing the cart ignores case;
 `import_bundle.bundle_number` is an identity column. Each change has live tests in
-the import suite. The end-to-end comparison of an import by this code against a copy
-is owed; see "What is owed".
+the import suite. So the whole comparison was made again on 2026-12-21 with the final
+code: a MySQL import of the test holdings (session `i12m2`), its dump, reload, copy
+into PostgreSQL 16.16 and verification (session `i12c2`), and an import made directly
+into PostgreSQL 16.16 (session `i12p2`). Every step exited 0. The comparer exited 0
+on the copy against the direct import, over the same 48 tables, one view and four
+enum types, 38 tables digested and 1,449,527 rows on each side. The golden suite
+passed 1,647 tests on a clone of each, and a comparison of the two runs test by test
+is empty. The one test more than at I10 is a test the reviews added.
 
 ## The import suite
 
@@ -115,7 +128,9 @@ which sends an interrupt to its own process, counts here from a run in the foreg
 the driver had started the suites as background commands, which do not receive the
 interrupt (`port_evidence/import_i12/merged/README.md`).
 
-`scripts/run-all-checks.sh` on the same code: every gate passes, 6,811 unit tests.
+`scripts/run-all-checks.sh` on the same code: every gate passes, 6,811 unit tests. At
+`bd5043c8`, which adds the test that ties `SCHEMA_VERSION` to the schema files, every
+gate passes with 6,830.
 
 The suite has not been run as an account that is not a superuser logging in as
 itself, because the harness's servers admit only the account that runs them. The
@@ -218,6 +233,90 @@ These are indicative only:
   comparison of the brands now requires, so `compare --brands` refuses them; the
   figures above were rendered before it did.
 
+## Complete scale
+
+Run on 2026-12-21 and 22 at `bd5043c8`, with the other sessions on the machine holding
+back new heavy jobs while the two imports were timed.
+
+**What was run.**
+
+1. A timed import on MySQL 8.0.46 (session `i12cm2`).
+2. Its dump, a reload into MySQL, a copy into PostgreSQL 16.16 in the application
+   layout, and the copy tool's verification (`i12cc1`).
+3. A timed import made directly on PostgreSQL 16.16 (session `i12cp1`).
+4. The comparer on the copy against the direct import.
+
+Each import is the harness's one-process mode: one `opus_import` invocation for each
+bundle group, one bundle at a time with a pool of 24 workers, then the closing steps.
+Each imported 985 bundles and 1,627,081 observations, exited 0 at every step, left an
+empty error log and wrote the same number of lines to its warnings log.
+
+**Equality.** The copy's verification exited 0: 48 tables and 531 columns equal
+across the MySQL source, its reload and the copy, with every key, foreign key and
+view present. The comparer exited 0 on the copy against the direct import: 48 tables,
+one view and four enum types on each side, 38 tables digested, 72,599,897 rows on each
+side, and no difference outside the classes of expected difference. The golden suite
+was not run on these databases: its expected responses are those of the test holdings.
+
+**Times.** One session a brand, so there is no spread within a brand to judge a
+difference by.
+
+| Metric | MySQL 8.0.46 | PostgreSQL 16.16 | PostgreSQL / MySQL |
+| --- | --- | --- | --- |
+| Whole import, s | 6,311 | 5,044 | 0.80 |
+| Bundle imports, s | 5,911 | 4,864 | 0.82 |
+| Finalization, s | 394.5 | 175.0 | 0.44 |
+| Building the keys, s | 264.8 | 113.6 | 0.43 |
+| Validation, s | 73.1 | 25.1 | 0.34 |
+| Analyzing the tables, s | 4.97 | 1.92 | 0.39 |
+| Largest bundle alone, s | 55.3 | 41.6 | 0.75 |
+| Observations a second | 275.3 | 334.5 | 1.22 |
+| Importer's peak memory (PSS), kB | 1.326e+07 | 2.152e+07 | 1.62 |
+| Schema's size, bytes | 3.114e+10 | 3.833e+10 | 1.23 |
+
+By bundle group the ratio ran from 0.74 (COISS, the longest on both) to 1.10 (EBROCC,
+under seven seconds on both). The PostgreSQL import wrote 38.67 GB of write-ahead log; the
+MySQL import wrote 26.82 GB of redo log.
+
+What these figures can and cannot bear:
+
+- **One session a brand.** The test-scale sessions spread by 0.5% to 2.7% within a
+  brand; nothing measures the spread at this scale.
+- **The servers' memory was not limited alike.** The PostgreSQL server ran in its
+  24 GiB scope and reached the limit (the scope's peak is the limit; 12,699 limit
+  events and no kill), which counts the page cache of its files. The MySQL server ran
+  with no limit of its own, for the reason in the next paragraph, and its resident
+  memory peaked at 24.33 GiB by a sample once a minute. `compare --brands` requires
+  the same limit on both and so refuses the pair; the table is rendered from the two
+  result files by a script in the evidence directory that uses the harness's own
+  summary functions.
+- **One process.** Neither brand ran the sequence production runs, `opus_import_all`
+  with several importers at once. The harness does not run that mode on PostgreSQL,
+  because its checks of the bundle registry and the queue are written as statements
+  of MySQL. For scale: an earlier MySQL import of the same holdings, by the code
+  before this work and with six importers, spent 1,450 s on its bundle imports,
+  against 5,911 s here.
+- **The load at the start.** The gate opened at a one-minute load of 1.18 for MySQL
+  and 1.14 for PostgreSQL. The MySQL run's own record reads 5.81, taken eight seconds
+  later, after the harness had restarted the server; PostgreSQL's reads 1.11.
+
+**MySQL under the harness's memory limit.** A first MySQL session (`i12cm1`), with
+the server in the 24 GiB scope the harness gives it for a comparison, failed in its
+finalization after every bundle had been imported: the kernel killed the server at
+the scope's limit, three seconds into a key build on `obs_files`. The
+harness sizes the buffer pool at 18 GiB, three quarters of the budget, and the import
+sizes each key build's sort at a quarter of the pool, up to 4,294,967,295 bytes; the
+pool, one such sort and the server's other memory pass 24 GiB. The sizing is the
+import's on `main` as on this branch, so this is not of the PostgreSQL work. The
+session was run again with the server unlimited (`i12cm2`), and its peak of 24.33 GiB
+is consistent with that account. Two questions follow, for rfrench:
+
+- whether the harness's limited MySQL mode should leave room for the key builds, so
+  that a complete-scale import can finish under it and the brands can be compared by
+  the harness's own rule;
+- whether the same sizing is a risk on a production server whose buffer pool is a
+  like share of its memory. Production's settings were not examined.
+
 ## What is different on PostgreSQL
 
 None of these changes what an import of the holdings holds; each is a behavior of the
@@ -240,23 +339,16 @@ import's own machinery. `docs/user_guide_installation.rst` and
 
 ## What is owed
 
-- **The test-scale acceptance of the final code**: a MySQL import, its copy, a direct
-  PostgreSQL import, the comparison of the two, and the golden suite on each. It was
-  started on 2026-12-21 and stopped: the file server that holds the holdings was
-  taking about a second to list a directory, so each invocation of the import waited
-  some ten minutes before it reached the database, where a whole test-scale import
-  had taken under seven. It needs only that server to answer at its usual speed.
-- **Complete scale**: the equality check and the import times with the production
-  number of workers. It needs a MySQL import and a PostgreSQL import of this code, the
-  copy of the first, and the comparison; an idle machine; and, by the estimate from
-  the earlier complete-scale MySQL import, more memory than the 30 GB this work may
-  use without asking (a 24 GiB server beside an import tree of some 17 to 22 GB).
-  The limit on bound values was the kind of defect only this scale reaches, and it
-  was found by review, not by a run.
+- **The parallel sequence on PostgreSQL at complete scale**: `opus_import_all` with
+  several importers has run on PostgreSQL only at test scale, in the import suite. It
+  has been neither timed nor compared at complete scale, and the harness cannot time
+  it there until its parallel modes read the registry and the queue on PostgreSQL.
+- **A second session a brand at complete scale**, if the 0.80 is to be relied on, and
+  a MySQL server under the same limit as PostgreSQL's, which waits on the first
+  question above.
 - A timed comparison at test scale under the restored refusal, if one is wanted.
 - The CI job that runs the import suite on PostgreSQL has never run on GitHub: the
   stage is not pushed.
-- Nothing ties `SCHEMA_VERSION` to the contents of the schema files.
 - `benchmarks/bench_import.py` and `importdb/mysql.py` are over the 1000-line limit.
 - Six tests of the import pool fail with a worker ended abruptly when the gates run
   beside a heavy job, twice so far, and pass alone and in every other run. Not
@@ -268,4 +360,6 @@ Under `port_evidence/` of the benchmark results area: `import_i0/` to `import_i1
 for the steps, and `import_i12/` for the reviews, with a directory and a README for
 each round of fixes (`fix_a`, `fix_b`, `race`, `ext_x`, `ext_y`, `ext_z`) and for the
 merged code (`merged`). `import_i10/README.md` says how each file of the comparison,
-the golden runs and the timings was made.
+the golden runs and the timings was made. `import_i12/final/` holds the test-scale
+acceptance of the final code and `import_i12/complete/` the complete-scale runs, each
+with a README.
