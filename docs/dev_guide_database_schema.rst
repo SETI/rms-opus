@@ -951,7 +951,7 @@ The ``schema_version`` table records which generation of the table schemas impor
 
 The fields are:
 
-* ``version``: The :data:`~opus_import.schema_version.SCHEMA_VERSION` of the release whose import created the tables. A release that changes a table schema in a way an existing database does not have raises it, and is deployed with a fresh import.
+* ``version``: The :data:`~opus_import.schema_version.SCHEMA_VERSION` of the release whose import created the tables. A release that changes a table schema in a way an existing database does not have raises it, and is deployed with a fresh import. :ref:`dev_guide_table_schemas_version` says how a schema change is checked against it.
 * ``state``: ``ready`` once the database is finished; ``appending`` while an append to it is writing.
 * ``generation``: The import generation the web application serves, which the ``obs_general`` view shows (:ref:`the obs_general view <dev_guide_database_schema_obs_general_rows>`). A fresh import writes 1.
 * ``pending_generation``: The generation an incremental update is writing, one above ``generation``, or ``NULL`` (:ref:`dev_guide_import_running_generations`).

@@ -521,7 +521,7 @@ regex = "[a-zA-Z]+"
 # without this the .claude and .github trees the callers pass are never read.
 # `skip` below still excludes .git.
 check-hidden = true
-# Beyond build output, environments and binaries, three kinds of path are skipped,
+# Beyond build output, environments and binaries, these kinds of path are skipped,
 # none of them prose written here:
 #   * Data copied from the PDS archive or recorded from a run: the mini-holdings
 #     fixture and the import suite's other fixtures, the import goldens, the
@@ -531,6 +531,9 @@ check-hidden = true
 #   * The import pipeline's table schemas. Their text is loaded into the database
 #     and served by the public API, so a correction there changes API output and
 #     the goldens that pin it, and is made together with those goldens.
+#   * The unit suite's table schema record, which holds hexadecimal digests the word
+#     pattern splits into letter runs such as `abd`, and which is regenerated rather
+#     than edited.
 #   * The third-party trees vendored into the Django app's static assets, which
 #     .gitattributes marks linguist-vendored, and the egg-info an editable install
 #     writes under src/.
@@ -540,7 +543,7 @@ skip = """\
   */.git/*,*.claude/worktrees,*/_build/*,*/venv/*,*/.venv/*,*.lock,*.png,*.jpg,*.svg,*.egg-info,\
   *tests/fixtures/mini_holdings,*import_tests/fixtures,*import_tests/goldens,\
   *integration_tests/test_api/responses,*integration_tests/test_api/data,\
-  *benchmarks/scenarios/queries.sql,\
+  *benchmarks/scenarios/queries.sql,*tests/opus_import/fixtures/table_schema_record.json,\
   */opus_import/table_schemas,\
   */static/admin,*/static/cdn_fallback,*/static/coreui,\
   */static/perfect-scrollbar,normalize.css"""
