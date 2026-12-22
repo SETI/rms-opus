@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
 #: The harness's own directory, and the directories it reads and writes under it.
 BENCHMARKS_DIR = Path(__file__).resolve().parent
@@ -120,6 +120,23 @@ PINNED_ENVIRONMENT_DEFAULTS: dict[str, Any] = {
 #: refused beside web runs that recorded none, and accepted beside import runs alone; an
 #: ``import_measurement`` is refused beside import runs that recorded none.
 PINNED_BY_RUN_KIND = {'web_measurement': 'web', 'import_measurement': 'import'}
+
+#: Settings of a MySQL result's ``server_settings`` held to one value as the entries above
+#: are: the buffer pool's size, which a server started in its memory scope has smaller
+#: than one started without it (``benchmarks.bench_server.buffer_pool_size``). One result
+#: file holds runs of one value of each, two compared results must share each
+#: (`check_comparable`), and so must the sessions of one server in a comparison of brands
+#: (``benchmarks.web_brands.check_brands``). A PostgreSQL result records none of them.
+PINNED_SERVER_SETTINGS = ('innodb_buffer_pool_size',)
+
+#: Environment entries two compared results must share.
+MATCHING_ENVIRONMENT_KEYS = (
+    'server_model',
+    'server_owned',
+    'cache_backend',
+    'brand',
+    'concurrency_users',
+)
 
 _RESULT_NAME = re.compile(
     r'^(?P<date>\d{4}-\d{2}-\d{2})_(?P<pr>PR-[0-9A-Za-z]+)_(?P<side>before|after)_'
@@ -323,7 +340,8 @@ def merge_environment(
             command ran against a different commit, interpreter or server from the one
             the file's earlier runs did. An entry a file with earlier runs lacks is
             compared as None where `PINNED_BY_RUN_KIND` names one of their kinds for it,
-            else as its `PINNED_ENVIRONMENT_DEFAULTS` value, where it has one.
+            else as its `PINNED_ENVIRONMENT_DEFAULTS` value, where it has one. Or if a
+            `PINNED_SERVER_SETTINGS` setting both record would change.
     """
     for key in PINNED_ENVIRONMENT_KEYS:
         if key not in update:
@@ -341,7 +359,70 @@ def merge_environment(
                 f'{source}: {key} was {was!r} and is now {update[key]!r}; one '
                 'result file holds one label, so start a new session label instead'
             )
+    changed = differing_settings(existing, update)
+    if len(changed) > 0:
+        name, was, now = changed[0]
+        raise ResultError(
+            f'{source}: the server setting {name} was {was!r} and is now {now!r}; one '
+            'result file holds one label, so start a new session label instead'
+        )
     existing.update(update)
+
+
+def pinned_settings(environment: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the `PINNED_SERVER_SETTINGS` an environment's ``server_settings`` records.
+
+    Parameters:
+        environment: A result's environment, or the entries a command measured.
+
+    Returns:
+        Each setting's value, None where the environment records none.
+    """
+    settings = environment.get('server_settings')
+    recorded = settings if isinstance(settings, dict) else {}
+    return {name: recorded.get(name) for name in PINNED_SERVER_SETTINGS}
+
+
+def differing_settings(
+    first: Mapping[str, Any], second: Mapping[str, Any]
+) -> list[tuple[str, Any, Any]]:
+    """Name the `PINNED_SERVER_SETTINGS` two environments both record with different values.
+
+    Parameters:
+        first: One environment.
+        second: The other.
+
+    Returns:
+        Each such setting with its value in `first` and in `second`; a setting either
+        records none of is left out.
+    """
+    mine, theirs = pinned_settings(first), pinned_settings(second)
+    return [
+        (name, mine[name], theirs[name])
+        for name in PINNED_SERVER_SETTINGS
+        if mine[name] is not None and theirs[name] is not None and mine[name] != theirs[name]
+    ]
+
+
+def check_comparable(before: Mapping[str, Any], after: Mapping[str, Any]) -> None:
+    """Refuse two results that were not measured the same way.
+
+    Parameters:
+        before: The before result.
+        after: The after result.
+
+    Raises:
+        ResultError: Naming the first `MATCHING_ENVIRONMENT_KEYS` entry, then the first
+            `PINNED_SERVER_SETTINGS` setting, that both record and that differs.
+    """
+    for key in MATCHING_ENVIRONMENT_KEYS:
+        mine, theirs = before['environment'].get(key), after['environment'].get(key)
+        if mine is not None and theirs is not None and mine != theirs:
+            raise ResultError(f'the two results differ in {key}: {mine!r} and {theirs!r}')
+    differing = differing_settings(before['environment'], after['environment'])
+    if len(differing) > 0:
+        name, mine, theirs = differing[0]
+        raise ResultError(f'the two results differ in {name}: {mine!r} and {theirs!r}')
 
 
 def require_appendable(label: Label, environment: dict[str, Any]) -> None:

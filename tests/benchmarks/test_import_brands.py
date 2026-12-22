@@ -232,3 +232,64 @@ def test_the_command_line_sets_import_sessions_side_by_side(
         paths.append(str(written))
     compare.main(['--brands', *paths])
     assert '### Headline' in capsys.readouterr().out
+
+
+def _coordinated(brand: str, session: str, value: float, **changes: Any) -> tuple[Path, Any]:
+    """Return a session of a brand whose imports ran under the coordinator's six importers."""
+    return _path(brand, session), _result(brand, [value], coordinator_importers=6, **changes)
+
+
+def test_coordinator_sessions_of_both_brands_under_one_limit_are_compared() -> None:
+    """Imports under the coordinator are set side by side as one-process imports are."""
+    table = _render([_coordinated('mysql', 'm1', 10.0), _coordinated('postgresql', 'p1', 20.0)])
+    assert f'| `{_WALL}` | 10 | 1 |' in table
+
+
+def test_coordinator_sessions_under_two_limits_are_refused() -> None:
+    """The servers' scopes must hold them to one limit."""
+    results = [
+        _coordinated('mysql', 'm1', 10.0),
+        _coordinated(
+            'postgresql',
+            'p1',
+            20.0,
+            import_measurement={'server_scope_memory_max_bytes': 50},
+        ),
+    ]
+    with pytest.raises(ResultError, match='the sessions differ in import_measurement'):
+        _render(results)
+
+
+def test_a_coordinator_session_is_not_set_beside_a_one_process_session() -> None:
+    """Imports under the coordinator and in one process are two ways of importing."""
+    results = [
+        _coordinated('mysql', 'm1', 10.0),
+        (_path('postgresql', 'p1'), _result('postgresql', [20.0])),
+    ]
+    with pytest.raises(ResultError, match='the sessions differ in coordinator_importers'):
+        _render(results)
+
+
+def _pool(size: str) -> dict[str, Any]:
+    """Return the server settings of a MySQL server with a buffer pool of `size` bytes."""
+    return {'server_settings': {'innodb_buffer_pool_size': size, 'local_infile': 'ON'}}
+
+
+def test_mysql_sessions_of_two_buffer_pool_sizes_are_refused() -> None:
+    """One server's sessions ran with one buffer pool, or they are not one server's figures."""
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [10.0], **_pool('16106127360'))),
+        (_path('mysql', 'm2'), _result('mysql', [12.0], **_pool('19327352832'))),
+        (_path('postgresql', 'p1'), _result('postgresql', [20.0])),
+    ]
+    with pytest.raises(ResultError, match=r'the mysql 8\.0\.46 sessions ran with different server'):
+        _render(results)
+
+
+def test_a_buffer_pool_only_mysql_has_is_no_difference_between_the_brands() -> None:
+    """PostgreSQL has no buffer pool setting, so MySQL's alone is no reason to refuse."""
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [10.0], **_pool('16106127360'))),
+        (_path('postgresql', 'p1'), _result('postgresql', [20.0])),
+    ]
+    assert f'| `{_WALL}` | 10 | 1 |' in _render(results)

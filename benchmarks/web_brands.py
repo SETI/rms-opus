@@ -26,9 +26,10 @@ noise.
 The files are refused (`check_brands`) unless they are of one change, side and scale,
 each holds web runs, they are sessions of exactly two servers, and they share every
 entry of `SHARED_KEYS`, those of `REQUIRED_KEYS` among them, which a MySQL run records
-only when held to its memory scope. The sessions of one PostgreSQL server must share one
-copy, and the copies of two PostgreSQL servers must be loads of one dump in one layout
-and schema (`COPY_KEYS`).
+only when held to its memory scope. The sessions of one server must share the server
+settings `benchmarks.results.PINNED_SERVER_SETTINGS` names, such as MySQL's buffer pool
+size. The sessions of one PostgreSQL server must share one copy, and the copies of two
+PostgreSQL servers must be loads of one dump in one layout and schema (`COPY_KEYS`).
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from benchmarks.results import BRANDS, ResultError, median, parse_label
+from benchmarks.results import BRANDS, ResultError, median, parse_label, pinned_settings
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -125,7 +126,9 @@ def check_brands(
             labels differ in change, side or scale; the files are
             sessions of one server or of more than two; a file holds no run of `kind` or
             lacks an entry of `required`; the files differ in an entry of `shared`;
-            the sessions of one PostgreSQL server name more than one copy; or two
+            the sessions of one server differ in a setting of
+            `benchmarks.results.PINNED_SERVER_SETTINGS`; the sessions of one
+            PostgreSQL server name more than one copy; or two
             PostgreSQL servers' copies differ in an entry of `COPY_KEYS`. Each message
             names what differs.
     """
@@ -170,6 +173,14 @@ def check_brands(
     ]
     if len(differing) > 0:
         raise ResultError('the sessions differ in ' + ', '.join(differing))
+    settings: dict[str, set[str]] = {}
+    for (_path, content), server in zip(results, servers, strict=True):
+        settings.setdefault(server, set()).add(repr(pinned_settings(content['environment'])))
+    for server, recorded in settings.items():
+        if len(recorded) > 1:
+            raise ResultError(
+                f'the {server} sessions ran with different server settings: {sorted(recorded)}'
+            )
     copies: dict[str, list[Any]] = {}
     for (path, content), server in zip(results, servers, strict=True):
         if parse_label(path.name).brand == POSTGRESQL:

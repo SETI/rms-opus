@@ -531,3 +531,61 @@ def test_web_runs_share_a_file_with_imports_of_any_measurement(
     results.append_runs(label, {'import_measurement': _IMPORT_UNSCOPED}, [_run('import')])
     path = results.append_runs(label, {'web_measurement': _SCOPED}, [_run()])
     assert json.loads(path.read_text())['environment']['import_measurement'] == _IMPORT_UNSCOPED
+
+
+def _settings(pool: str, infile: str = 'ON') -> dict[str, Any]:
+    """Return the server settings a MySQL command records, with the given buffer pool."""
+    return {'server_settings': {'innodb_buffer_pool_size': pool, 'local_infile': infile}}
+
+
+def test_runs_on_another_buffer_pool_size_are_refused_within_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server started in its scope has a smaller pool than one started without it."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-22', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, _settings('16106127360'), [_run('import')])
+    with pytest.raises(
+        ResultError,
+        match="server setting innodb_buffer_pool_size was '16106127360' and is now '19327352832'",
+    ):
+        results.append_runs(label, _settings('19327352832'), [_run()])
+
+
+def test_other_server_settings_may_change_within_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the settings `PINNED_SERVER_SETTINGS` names hold a file to one value."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-22', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, _settings('16106127360', 'OFF'), [_run('import')])
+    path = results.append_runs(label, _settings('16106127360', 'ON'), [_run()])
+    recorded = json.loads(path.read_text())['environment']['server_settings']
+    assert recorded['local_infile'] == 'ON'
+
+
+def test_results_of_two_buffer_pool_sizes_are_not_comparable() -> None:
+    """A before and an after on two pool sizes measured two servers."""
+    with pytest.raises(
+        ResultError,
+        match="differ in innodb_buffer_pool_size: '16106127360' and '19327352832'",
+    ):
+        results.check_comparable(
+            {'environment': _settings('16106127360')}, {'environment': _settings('19327352832')}
+        )
+
+
+@pytest.mark.parametrize(
+    'after',
+    [
+        _settings('16106127360', 'OFF'),
+        {'server_settings': {'shared_buffers': '1GB'}},
+        {},
+    ],
+    ids=['one-pool', 'one-records-none', 'no-settings'],
+)
+def test_results_on_one_buffer_pool_size_or_without_one_are_comparable(
+    after: dict[str, Any],
+) -> None:
+    """A pool size only one of them records is no difference."""
+    assert results.differing_settings(_settings('16106127360'), after) == []

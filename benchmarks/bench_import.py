@@ -736,6 +736,7 @@ class ImportBench:
                 run_dir=directory,
                 cache_location=self.cache_location,
                 extra_import={**self.extra_import, 'workers': share},
+                server=self.database_section(),
             )
             for directory, share in zip(importer_dirs, shares, strict=True)
         ]

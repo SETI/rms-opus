@@ -27,7 +27,9 @@ What differs from a MySQL run, and why:
 - **The client environment.** Every ``PG`` variable is removed from the command's
   environment and ``PGPORT`` set to the owned server's port before any program runs
   (`set_client_environment`), so the import's connections reach that server and no other.
-- **Modes.** The modes in `NOT_MEASURED` are refused, each with its reason.
+- **Modes.** ``--coordinator`` and ``--importers`` run as on MySQL, their registry read
+  from the PostgreSQL schema (`PostgresImportBench._registry`); the modes in
+  `NOT_MEASURED` are refused, each with its reason.
 - **What is dropped.** PostgreSQL cuts a name longer than `NAME_BYTES` bytes to that
   length, so a longer database name, or a schema name any run of the command would make,
   is refused before anything is dropped; so is a schema of the command's that holds a copy
@@ -52,7 +54,12 @@ import psycopg
 
 from benchmarks.app_servers import ServerError
 from benchmarks.bench_import import CLOCK_POLL_S, CLOCK_WAIT_LIMIT_S, ImportBench
-from benchmarks.bench_server import ADDED_GENERATION_COLUMN, obs_general_table
+from benchmarks.bench_server import (
+    ADDED_GENERATION_COLUMN,
+    buffer_pool_size,
+    obs_general_table,
+    query,
+)
 from benchmarks.bench_server import server_environment as mysql_environment
 from benchmarks.brand_copy._record import read_completion
 from benchmarks.brand_probe import load_cold_start_limits
@@ -92,6 +99,7 @@ __all__ = [
     'hold_import_server',
     'import_server_facts',
     'postgres_target',
+    'require_sized_pool',
     'require_whole_names',
     'set_client_environment',
 ]
@@ -109,11 +117,13 @@ NAME_BYTES = 63
 #: bundle registry records the time an import of a bundle began.
 SECOND_CLOCK = "date_trunc('second', localtimestamp)"
 
+#: The MySQL server variable holding the buffer pool's size.
+POOL_SETTING = 'innodb_buffer_pool_size'
+
 #: The modes a PostgreSQL run refuses, by option, and why.
 NOT_MEASURED = {
-    '--importers': 'its registration and queue reads are statements of MySQL',
-    '--coordinator': 'its registration and queue reads are statements of MySQL',
-    '--register-only': 'its registry reads are statements of MySQL',
+    '--register-only': 'a registration timed alone is not measured on PostgreSQL; a '
+    '--coordinator run records it as import.registration.wall_s',
     '--workers-sweep': 'its row counts are statements of MySQL',
     '--reuse-schema': 'its copies are made by the MySQL schema copy, with a version restamp '
     'of MySQL',
@@ -151,8 +161,6 @@ def brand_refusals(args: argparse.Namespace) -> list[str]:
             '--memory-scope is for MySQL: the PostgreSQL server always runs in its memory scope'
         )
     given = {
-        '--importers': args.importers is not None,
-        '--coordinator': args.coordinator is not None,
         '--register-only': args.register_only,
         '--workers-sweep': args.workers_sweep is not None,
         '--reuse-schema': args.reuse_schema is not None,
@@ -350,7 +358,9 @@ def hold_import_server(mysql: MysqlServer, target: PostgresTarget | None) -> con
     Raises:
         ServerError: As `PostgresTarget.hold` raises; and with ``--memory-scope``, while
             any PostgreSQL server of this account runs, or for a MySQL server running
-            outside its scope, the message saying how to start it in it.
+            outside its scope, the message saying how to start it in it; and for a MySQL
+            server whose buffer pool is not the one the runs' restarts give it
+            (`require_sized_pool`).
     """
     if target is not None:
         return target.hold(mysql)
@@ -361,10 +371,38 @@ def hold_import_server(mysql: MysqlServer, target: PostgresTarget | None) -> con
         stack.enter_context(mysql.running())
         if mysql.memory_scope:
             mysql.held_to_budget()
+        require_sized_pool(mysql)
     except BaseException:
         stack.close()
         raise
     return stack
+
+
+def require_sized_pool(mysql: MysqlServer) -> None:
+    """Refuse a running MySQL server whose buffer pool a restart by this command would change.
+
+    The environment records the running server's settings before the first run, and every
+    run restarts the server first, sizing its pool by whether the command holds it to its
+    memory scope (`benchmarks.bench_server.buffer_pool_size`). A server started the other
+    way, or with another budget, would be recorded with a pool its runs did not have.
+
+    Parameters:
+        mysql: The owned MySQL server, running.
+
+    Raises:
+        ServerError: Naming both sizes and how to start the server as the command would.
+    """
+    with contextlib.closing(mysql.connect()) as connection:
+        running = int(query(connection, f'SELECT @@GLOBAL.{POOL_SETTING}')[0][0])
+    sized = buffer_pool_size(mysql.config.memory_budget_bytes, memory_scope=mysql.memory_scope)
+    if running != sized:
+        start = 'start --memory-scope' if mysql.memory_scope else 'start'
+        raise ServerError(
+            f'the owned MySQL server runs with {POOL_SETTING} {running}, and this command '
+            f'restarts it with {sized}: stop it with `python -m benchmarks.bench_server stop` '
+            f'and start it with `python -m benchmarks.bench_server {start}`, or leave it '
+            'stopped for the command to start'
+        )
 
 
 def import_server_facts(mysql: MysqlServer, target: PostgresTarget | None) -> dict[str, Any]:
@@ -625,6 +663,20 @@ class PostgresImportBench(ImportBench):
     def scope_peak(self) -> int | None:
         """Return the server scope's ``memory.peak`` since the server last started."""
         return self.target.server.held_to_budget().peak
+
+    def _registry(self, schema: str) -> list[dict[str, Any]]:
+        """Return a schema's bundle registry, in registration order.
+
+        As `benchmarks.bench_import.ImportBench._registry` does, in the PostgreSQL schema;
+        the ``state`` is its enum value's text.
+        """
+        columns = ('bundle_id', 'size_estimate', 'state', 'rows_done')
+        with contextlib.closing(self.target.connect()) as connection:
+            rows = connection.execute(
+                'SELECT bundle_id, size_estimate::bigint, state::text, rows_done::bigint '  # nosec B608 - quoted identifier
+                f'FROM {quote_identifier(schema)}.import_bundle ORDER BY bundle_number'
+            ).fetchall()
+        return [dict(zip(columns, row, strict=True)) for row in rows]
 
     def _wait_past_registered_start(self, schema: str, bundle: str) -> None:
         """Wait until the server's UTC clock is later than a bundle's registered start.

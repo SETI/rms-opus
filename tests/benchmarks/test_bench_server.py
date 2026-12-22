@@ -29,8 +29,24 @@ from benchmarks.memory_scope import ScopeMemory
     ids=['below-1g', '2g-half', '4g-half', '24g-three-quarters', 'rounded-to-chunks'],
 )
 def test_the_buffer_pool_follows_the_dedicated_server_rule(budget: int, expected: int) -> None:
-    """Half up to 4 GiB, three quarters above, in whole 128 MiB chunks."""
-    assert bench_server.buffer_pool_size(budget) == expected
+    """Without the scope: half up to 4 GiB, three quarters above, in whole 128 MiB chunks."""
+    assert bench_server.buffer_pool_size(budget, memory_scope=False) == expected
+
+
+@pytest.mark.parametrize(
+    ('budget', 'expected'),
+    [
+        (512 * MIB, 128 * MIB),
+        (2 * GIB, 1 * GIB),
+        (4 * GIB, 2 * GIB),
+        (24 * GIB, 15 * GIB),
+        (10 * GIB + 200 * MIB, 6400 * MIB),
+    ],
+    ids=['below-1g', '2g-half', '4g-half', '24g-five-eighths', 'rounded-to-chunks'],
+)
+def test_a_server_in_its_scope_gets_five_eighths_above_4g(budget: int, expected: int) -> None:
+    """In the scope the pool leaves room for key-build sorts; the small budgets keep their rule."""
+    assert bench_server.buffer_pool_size(budget, memory_scope=True) == expected
 
 
 @pytest.mark.parametrize(
@@ -87,13 +103,17 @@ def _config(tmp_path: Path) -> MysqlConfig:
 )
 def test_the_template_renders_the_baseline(tmp_path: Path, line: str) -> None:
     """Every setting the baseline names reaches the option file the server reads."""
-    text = _config(tmp_path).render_my_cnf(bench_server.MY_CNF_TEMPLATE.read_text())
+    text = _config(tmp_path).render_my_cnf(
+        bench_server.MY_CNF_TEMPLATE.read_text(), memory_scope=False
+    )
     assert line in text.splitlines()
 
 
 def test_the_option_file_has_no_binary_log_setting(tmp_path: Path) -> None:
     """``log_bin = OFF`` would name a log file and turn logging on."""
-    text = _config(tmp_path).render_my_cnf(bench_server.MY_CNF_TEMPLATE.read_text())
+    text = _config(tmp_path).render_my_cnf(
+        bench_server.MY_CNF_TEMPLATE.read_text(), memory_scope=False
+    )
     assert not any(line.startswith('log_bin') for line in text.splitlines())
 
 
@@ -450,6 +470,23 @@ def test_mysqld_starts_as_before_without_the_scope(
         f'--defaults-file={tmp_path / "data" / "my.cnf"}',
     ]
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ('scoped', 'line'),
+    [
+        (True, f'innodb_buffer_pool_size = {15 * GIB}'),
+        (False, f'innodb_buffer_pool_size = {18 * GIB}'),
+    ],
+    ids=['in-the-scope', 'without-it'],
+)
+def test_mysqld_starts_with_the_pool_its_scope_sizes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scoped: bool, line: str
+) -> None:
+    """The option file a start writes sizes the pool by whether the server is in its scope."""
+    server, _, _ = _start(tmp_path, monkeypatch, scoped=scoped, memory=_memory())
+    server.start()
+    assert line in server.config.my_cnf.read_text().splitlines()
 
 
 def test_a_mysqld_started_outside_the_budget_is_stopped(

@@ -19,6 +19,7 @@ import pytest
 from benchmarks import bench_import, import_postgresql, opus_config_file
 from benchmarks.app_servers import ServerError
 from benchmarks.bench_import import ImportBench
+from benchmarks.bench_server import GIB
 from benchmarks.import_postgresql import (
     PostgresImportBench,
     PostgresInvocationMonitor,
@@ -102,7 +103,6 @@ def test_a_mysql_run_refuses_a_database() -> None:
 @pytest.mark.parametrize(
     ('options', 'refused'),
     [
-        (('--importers', '2', '--import-key', 'workers=2'), '--importers'),
         (('--register-only',), '--register-only'),
         (('--workers-sweep', '1,2'), '--workers-sweep'),
         (('--reuse-schema', 'bench_x'), '--reuse-schema'),
@@ -339,13 +339,20 @@ def test_the_mysql_drop_still_goes_through_the_module_helper(
 
 
 class _Mysql:
-    """A MySQL server that runs, in its scope or outside it."""
+    """A MySQL server of a 24 GiB budget that runs, in its scope or outside it."""
 
-    def __init__(self, *, scoped: bool, in_scope: bool = False) -> None:
-        """Record whether the command asks for the scope and whether the server is in it."""
+    def __init__(self, *, scoped: bool, in_scope: bool = False, pool: int | None = None) -> None:
+        """Record whether the command asks for the scope, whether the server is in it, and
+        its buffer pool: by default the one a start by the command gives it."""
         self.memory_scope = scoped
         self.in_scope = in_scope
+        self.config = SimpleNamespace(memory_budget_bytes=24 * GIB)
+        self.pool = (15 if scoped else 18) * GIB if pool is None else pool
         self.events: list[str] = []
+
+    def connect(self) -> _Connection:
+        """Answer the buffer pool's size."""
+        return _Connection({'innodb_buffer_pool_size': [(self.pool,)]})
 
     @contextlib.contextmanager
     def running(self) -> Iterator[_Mysql]:
@@ -395,6 +402,22 @@ def test_an_unscoped_mysql_command_leaves_the_server_as_it_runs() -> None:
     mysql = _Mysql(scoped=False)
     with import_postgresql.hold_import_server(mysql, None):  # type: ignore[arg-type]
         pass
+    assert mysql.events == ['running']
+
+
+@pytest.mark.parametrize(
+    ('scoped', 'pool', 'start'),
+    [(True, 18 * GIB, 'start --memory-scope'), (False, 15 * GIB, 'start`')],
+    ids=['scoped-command-unscoped-pool', 'unscoped-command-scoped-pool'],
+)
+def test_a_mysql_server_whose_pool_a_restart_would_change_is_refused(
+    scoped: bool, pool: int, start: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The environment is read before the runs' restarts, so it must hold the pool they give."""
+    monkeypatch.setattr(import_postgresql, 'require_no_other_postmaster', lambda own: None)
+    mysql = _Mysql(scoped=scoped, in_scope=True, pool=pool)
+    with pytest.raises(ServerError, match=f'innodb_buffer_pool_size {pool}.*{start}'):
+        import_postgresql.hold_import_server(mysql, None)  # type: ignore[arg-type]
     assert mysql.events == ['running']
 
 

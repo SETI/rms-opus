@@ -138,8 +138,10 @@ needs, such as the exact cold start.
 The rules that MySQL's documentation gives in terms of the machine's memory are applied
 to ``memory_budget_gb`` in ``server.toml`` rather than to the machine's total, because
 the measuring machine runs other work too. With the budget at 24 GiB the server gets an
-18 GiB buffer pool and a 14 GiB redo log; ``tests/benchmarks/test_bench_server.py``
-checks one budget in each band of the documented tables.
+18 GiB buffer pool (15 GiB when it runs in its memory scope,
+:ref:`below <dev_guide_benchmarks_pg_scope>`) and a 14 GiB redo log;
+``tests/benchmarks/test_bench_server.py`` checks one budget in each band of the
+documented tables.
 
 .. list-table::
    :header-rows: 1
@@ -149,8 +151,8 @@ checks one budget in each band of the documented tables.
      - Rule
      - Source
    * - ``innodb_buffer_pool_size``
-     - 128 MiB below 1 GiB of budget, half the budget up to 4 GiB, three quarters above, in whole chunks
-     - ``innodb_dedicated_server``'s automatic buffer pool size
+     - 128 MiB below 1 GiB of budget, half the budget up to 4 GiB, three quarters above (five eighths for a server in its memory scope), in whole chunks
+     - ``innodb_dedicated_server``'s automatic buffer pool size, less in the memory scope to leave room for the import's key builds
      - `17.8.12 Enabling Automatic InnoDB Configuration for a Dedicated MySQL Server <https://dev.mysql.com/doc/refman/8.0/en/innodb-dedicated-server.html>`__, Table 17.8
    * - ``innodb_buffer_pool_chunk_size``
      - 128 MiB
@@ -372,6 +374,22 @@ Both commands share the mechanism, ``benchmarks/memory_scope.py``; each waits, b
 starts its server, for systemd to collect a scope of the same name that a stopped server
 left, since the name is refused until then.
 
+A MySQL server started in its scope gets a smaller buffer pool than one started without
+it: above a 4 GiB budget, five eighths of the budget rather than
+``innodb_dedicated_server``'s three quarters, rounded down to whole chunks; the smaller
+budgets keep the rule of the table above. The scope's ``MemoryMax`` is the budget all the
+same, as PostgreSQL's is. Inside the limit the server holds its pool, the sort buffers of the
+import's key builds -- together at most a quarter of the pool, each at most
+4,294,967,295 bytes, as the import sizes them (:ref:`dev_guide_import_steps_create_indexes`) -- and
+its other memory. A complete-scale import's server, measured without a limit, peaked at
+24.33 GiB resident with an 18 GiB pool and one 4 GiB sort, about 2.3 GiB besides them,
+so three quarters of a 24 GiB budget leave no room for the key builds; five eighths give
+a 15 GiB pool and at most 3.75 GiB of sort, and leave about 3 GiB. A server started
+without the scope has three quarters. ``bench_import`` refuses a running MySQL server
+whose pool is not the one its runs' restarts give it -- one started in the scope for a
+command without ``--memory-scope``, or the other way round -- since the result's
+environment records the running server's settings before the first restart.
+
 Once the server answers, ``start`` reads the server's cgroup from
 ``/proc/<pid>/cgroup``, and that cgroup's ``memory.max`` and ``memory.swap.max``. If the
 server is not in its scope, ``memory.max`` is not the budget, or swap is allowed, it
@@ -592,7 +610,10 @@ reads each run's logs from where it put them. A result file holds runs of one se
 keys: a run with others is refused, as a run of another commit is, and a file whose
 runs record no keys takes only runs that set none. In the same way a file holds runs of
 one ``--importers`` count, one ``--coordinator`` count, or neither, and a file whose runs
-record no count takes only runs in one process. A side whose configuration does not
+record no count takes only runs in one process. A MySQL file holds runs of one buffer pool
+size (``innodb_buffer_pool_size`` in ``server_settings``), whichever command recorded
+them, so runs on a server started in its memory scope and on one started without it never
+share a file. A side whose configuration does not
 know a key refuses the file, so it is given only to a side that does.
 
 ``--workers-sweep N,N,...`` chooses an ``[import] workers`` count rather than measuring a
@@ -762,9 +783,12 @@ Each step is MySQL's except these:
   which rebuilds a PostgreSQL schema from the catalog, and the append's checks read the
   bundle registry as on MySQL.
 
-The command refuses ``--importers``, ``--coordinator`` and ``--register-only``, whose
-registry reads are MySQL statements, ``--reuse-schema``, whose copies are MySQL's, and
-``--workers-sweep``, each naming its reason. It refuses to run while the harness's MySQL
+``--importers`` and ``--coordinator`` run as on MySQL, the bundle registry read from the
+PostgreSQL schema, and record the same metrics, the server's in their PostgreSQL form.
+The command refuses ``--register-only``, which is not measured on PostgreSQL (a
+``--coordinator`` run records the registration's time), ``--reuse-schema``, whose
+copies are MySQL's, and ``--workers-sweep``, whose row counts are MySQL statements,
+each naming its reason. It refuses to run while the harness's MySQL
 server runs or while any other PostgreSQL server of the account runs, as ``bench_web
 --brand postgresql`` does, holds the PostgreSQL server's lock for as long as it runs, and
 starts the server if it is down, stopping it again when it finishes. The PostgreSQL
@@ -1492,7 +1516,7 @@ prints each metric's medians, change, spreads, maxima, floor (as a fraction and 
 metric's units) and verdict, for every target and guard, every metric only one side
 holds, and every other metric whose change is larger than its floor; it says how many it
 left out, and ``--all`` prints them too. ``compare`` refuses two results whose server model, server
-ownership, cache backend, brand or concurrent users differ, two of different scales, the after file given
+ownership, cache backend, brand, concurrent users or MySQL buffer pool size differ, two of different scales, the after file given
 first, a target neither file holds, and a floors file of another scale or brand. Its
 module docstring defines the statistics:
 medians over runs, the spread as the range over the median, the change relative to the
@@ -1566,7 +1590,9 @@ servers, each holds import runs and records an ``import_measurement`` naming a s
 ``memory.max`` (a MySQL session timed without ``bench_import --memory-scope`` names
 none), and they share the commit, the import scenario and holdings, the ``[import]``
 keys, the skipped steps, the importer and coordinator counts, and the memory budget and
-limit; it names what differs and refuses.
+limit; it names what differs and refuses. On either kind of run it also refuses sessions
+of one server that ran with different MySQL buffer pool sizes, since a MySQL server
+started in its memory scope has a smaller pool than one started without it.
 A test-scale import is a few minutes of mostly fixed costs, so its figures show where the
 brands differ rather than what a complete import would take.
 
@@ -2166,10 +2192,11 @@ every figure:
 * **Parallel workers.** PostgreSQL may run one statement in several processes, and
   MySQL runs each statement in one. The variant ``parallel_query_off`` times
   PostgreSQL in one process per statement as well.
-* **Caching.** Each server caches as its own documentation recommends within the same
-  limit: MySQL's buffer pool takes half or three quarters of it, by the budget's size,
-  and its files are read past the page cache; PostgreSQL's shared buffers take a
-  quarter, and the page cache of its files has what the scope has left. The bytes each
+* **Caching.** Each server caches within the same limit: MySQL's buffer pool takes half
+  or five eighths of it, by the budget's size, which leaves room in the scope for the
+  import's key builds (:ref:`dev_guide_benchmarks_pg_scope`), and its files are read past
+  the page cache; PostgreSQL's shared buffers take a quarter, as its documentation
+  recommends, and the page cache of its files has what the scope has left. The bytes each
   can hold in memory differ, as do the forms they hold them in.
 * **One connection.** One client runs one statement at a time, so nothing about
   concurrent load is measured.

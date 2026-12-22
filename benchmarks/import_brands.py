@@ -23,7 +23,8 @@ change, side and scale, each holds import runs, they are sessions of exactly two
 each records that its imports were held to its server's scope and the scope's memory limit
 (`MEASUREMENT_KEY`), and they share every entry of `SHARED_KEYS`: one commit, one
 scenario and holdings, one set of ``[import]`` keys and skipped steps, one way of
-importing, and one memory budget and limit.
+importing, and one memory budget and limit. The sessions of one server must also share
+the settings `benchmarks.results.PINNED_SERVER_SETTINGS` names, MySQL's buffer pool size.
 
 Only the full imports (`IMPORT_KIND`) are summarized: a session's unfinalized and
 finalize-only runs record metrics of the same names over other work.
