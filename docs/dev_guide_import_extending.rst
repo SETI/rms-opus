@@ -45,6 +45,9 @@ Adding a metadata column
    invisible, which ``--validate`` reports. A value of the wrong type is reported
    as the bundle is imported (:mod:`~opus_import.steps.do_import_obs`), not by
    validation, which reads only what was stored.
+6. **Decide the schema version and record the schemas**, as
+   :ref:`dev_guide_table_schemas_version` describes: the unit suite fails until the
+   changed schema is recorded.
 
 .. code-block:: python
 
