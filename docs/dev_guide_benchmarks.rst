@@ -385,10 +385,13 @@ its other memory. A complete-scale import's server, measured without a limit, pe
 24.33 GiB resident with an 18 GiB pool and one 4 GiB sort, about 2.3 GiB besides them,
 so three quarters of a 24 GiB budget leave no room for the key builds; five eighths give
 a 15 GiB pool and at most 3.75 GiB of sort, and leave about 3 GiB. A server started
-without the scope has three quarters. ``bench_import`` refuses a running MySQL server
-whose pool is not the one its runs' restarts give it -- one started in the scope for a
-command without ``--memory-scope``, or the other way round -- since the result's
-environment records the running server's settings before the first restart.
+without the scope has three quarters. A command that records the server's settings and
+then restarts it refuses a running MySQL server whose pool is not the one its restarts
+give it -- one started in the scope for a command that restarts it without, or the other
+way round -- since the result's environment records the running server's settings before
+the first restart. These are ``bench_import``; ``bench_web``, unless ``--app-cold-only``
+leaves the server unrestarted; ``bench_db --option-probe``; ``option_prototypes``; and a
+MySQL ``brand_probe`` session.
 
 Once the server answers, ``start`` reads the server's cgroup from
 ``/proc/<pid>/cgroup``, and that cgroup's ``memory.max`` and ``memory.swap.max``. If the
@@ -2122,7 +2125,7 @@ they share one capture, one copy directory, one verified dump (the dump the
 one text profile, one way of connecting and the one memory limit read from the servers'
 scopes; among the PostgreSQL sessions, one database, one text collation and one set of
 settings per planner variant's name; and among the MySQL sessions, one MySQL schema timed
-(the reload or the source). A MySQL session records the database whose verification it
+(the reload or the source) and one buffer pool size, as their result files record it. A MySQL session records the database whose verification it
 read, which does not change what it timed, so MySQL sessions run with the default
 ``--database`` may be set beside PostgreSQL sessions on another database's copy. A
 result file whose sessions record none of these is refused, naming what it lacks. It

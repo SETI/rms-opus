@@ -56,9 +56,8 @@ from benchmarks.app_servers import ServerError
 from benchmarks.bench_import import CLOCK_POLL_S, CLOCK_WAIT_LIMIT_S, ImportBench
 from benchmarks.bench_server import (
     ADDED_GENERATION_COLUMN,
-    buffer_pool_size,
     obs_general_table,
-    query,
+    require_sized_pool,
 )
 from benchmarks.bench_server import server_environment as mysql_environment
 from benchmarks.brand_copy._record import read_completion
@@ -99,7 +98,6 @@ __all__ = [
     'hold_import_server',
     'import_server_facts',
     'postgres_target',
-    'require_sized_pool',
     'require_whole_names',
     'set_client_environment',
 ]
@@ -116,9 +114,6 @@ NAME_BYTES = 63
 #: The server's clock in UTC (the harness's connections are in UTC) to the second, as the
 #: bundle registry records the time an import of a bundle began.
 SECOND_CLOCK = "date_trunc('second', localtimestamp)"
-
-#: The MySQL server variable holding the buffer pool's size.
-POOL_SETTING = 'innodb_buffer_pool_size'
 
 #: The modes a PostgreSQL run refuses, by option, and why.
 NOT_MEASURED = {
@@ -360,7 +355,7 @@ def hold_import_server(mysql: MysqlServer, target: PostgresTarget | None) -> con
             any PostgreSQL server of this account runs, or for a MySQL server running
             outside its scope, the message saying how to start it in it; and for a MySQL
             server whose buffer pool is not the one the runs' restarts give it
-            (`require_sized_pool`).
+            (`benchmarks.bench_server.require_sized_pool`).
     """
     if target is not None:
         return target.hold(mysql)
@@ -376,33 +371,6 @@ def hold_import_server(mysql: MysqlServer, target: PostgresTarget | None) -> con
         stack.close()
         raise
     return stack
-
-
-def require_sized_pool(mysql: MysqlServer) -> None:
-    """Refuse a running MySQL server whose buffer pool a restart by this command would change.
-
-    The environment records the running server's settings before the first run, and every
-    run restarts the server first, sizing its pool by whether the command holds it to its
-    memory scope (`benchmarks.bench_server.buffer_pool_size`). A server started the other
-    way, or with another budget, would be recorded with a pool its runs did not have.
-
-    Parameters:
-        mysql: The owned MySQL server, running.
-
-    Raises:
-        ServerError: Naming both sizes and how to start the server as the command would.
-    """
-    with contextlib.closing(mysql.connect()) as connection:
-        running = int(query(connection, f'SELECT @@GLOBAL.{POOL_SETTING}')[0][0])
-    sized = buffer_pool_size(mysql.config.memory_budget_bytes, memory_scope=mysql.memory_scope)
-    if running != sized:
-        start = 'start --memory-scope' if mysql.memory_scope else 'start'
-        raise ServerError(
-            f'the owned MySQL server runs with {POOL_SETTING} {running}, and this command '
-            f'restarts it with {sized}: stop it with `python -m benchmarks.bench_server stop` '
-            f'and start it with `python -m benchmarks.bench_server {start}`, or leave it '
-            'stopped for the command to start'
-        )
 
 
 def import_server_facts(mysql: MysqlServer, target: PostgresTarget | None) -> dict[str, Any]:

@@ -211,12 +211,22 @@ def test_an_exclusive_holder_and_a_web_command_exclude_each_other(
 
 
 class _HeldServer:
-    """The owned server as a web command takes it, recording what it does."""
+    """The owned server of a 24 GiB budget as a web command takes it, recording what it does.
 
-    def __init__(self, *, up: bool, switching: bool = False) -> None:
+    Its buffer pool is by default the one a restart outside the memory scope gives it.
+    """
+
+    def __init__(self, *, up: bool, switching: bool = False, pool: int | None = None) -> None:
         self.up = up
         self.switching = switching
         self.calls: list[str] = []
+        self.memory_scope = False
+        self.config = SimpleNamespace(memory_budget_bytes=24 * GIB)
+        self.pool = 18 * GIB if pool is None else pool
+
+    def connect(self) -> '_MaxConnections':
+        self.calls.append('pool read')
+        return _MaxConnections(self.pool)
 
     def is_running(self) -> bool:
         return self.up
@@ -241,13 +251,23 @@ def test_a_web_command_making_every_pass_owns_the_server(up: bool) -> None:
     """It may start the server, and stops it after if so, all under the shared lock."""
     server = _HeldServer(up=up)
     with web_command.hold_server(server, app_cold_only=False):  # type: ignore[arg-type]
-        assert server.calls == ['lock exclusive=False', 'start if down']
-    assert server.calls[2:] == ['stop if started', 'unlock']
+        assert server.calls == ['lock exclusive=False', 'start if down', 'pool read']
+    assert server.calls[3:] == ['stop if started', 'unlock']
+
+
+def test_a_web_command_making_every_pass_refuses_a_pool_its_restarts_would_change() -> None:
+    """Its db-cold passes restart the server after the environment is recorded; what was
+    taken is released."""
+    server = _HeldServer(up=True, pool=15 * GIB)
+    with pytest.raises(ServerError, match=f'innodb_buffer_pool_size {15 * GIB}'):
+        web_command.hold_server(server, app_cold_only=False)  # type: ignore[arg-type]
+    assert server.calls[3:] == ['stop if started', 'unlock']
 
 
 def test_an_app_cold_only_command_never_starts_or_stops_the_server() -> None:
-    """Stopping it would stop the incremental update sharing it."""
-    server = _HeldServer(up=True)
+    """Stopping it would stop the incremental update sharing it; it never restarts it, so
+    the pool it records is the one it measures with, whichever it is."""
+    server = _HeldServer(up=True, pool=15 * GIB)
     with web_command.hold_server(server, app_cold_only=True):  # type: ignore[arg-type]
         pass
     assert server.calls == ['lock exclusive=False', 'unlock']

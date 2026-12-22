@@ -781,6 +781,31 @@ def server_environment(server: MysqlServer) -> dict[str, Any]:
     }
 
 
+def require_sized_pool(server: MysqlServer) -> None:
+    """Refuse a running server whose buffer pool a restart by this command would change.
+
+    A command that records `server_environment` and then restarts the server records the
+    pool it found, while its restarts size the pool by whether it holds the server to its
+    memory scope (`buffer_pool_size`): its measurements would have another pool.
+
+    Parameters:
+        server: The owned server, running, as the command restarts it.
+
+    Raises:
+        ServerError: Naming both sizes and how to start the server as the command would.
+    """
+    with contextlib.closing(server.connect()) as connection:
+        running = int(query(connection, 'SELECT @@GLOBAL.innodb_buffer_pool_size')[0][0])
+    sized = buffer_pool_size(server.config.memory_budget_bytes, memory_scope=server.memory_scope)
+    if running != sized:
+        start = 'start --memory-scope' if server.memory_scope else 'start'
+        raise ServerError(
+            f'the owned MySQL server runs with innodb_buffer_pool_size {running}, and this '
+            f'command restarts it with {sized}: stop it and start it with `python -m '
+            f'benchmarks.bench_server {start}`, or leave it stopped for the command to start'
+        )
+
+
 def quote_identifier(name: str) -> str:
     """Quote a schema or table name for MySQL.
 
