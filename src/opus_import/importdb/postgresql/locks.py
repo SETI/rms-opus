@@ -2,20 +2,21 @@
 
 A named lock (`opus_import.importdb.lock_name`) is a session-level advisory lock on a
 64-bit key, the first 64 bits of the SHA-1 digest the name ends in
-(`advisory_lock_key`). It behaves as MySQL's ``GET_LOCK`` does, which is what every
-caller relies on: it belongs to the connection, not to a transaction, so a commit or a
-rollback leaves it held; the server frees it when the connection ends, however the
-process holding it ends; one connection may take it again, and then frees it as many
-times; and a wait for it takes part in the server's deadlock detection. The lock is
-the database's, where ``GET_LOCK``'s is the server's: two databases on one server hold
-separate locks of one name.
+(`advisory_lock_key`). It behaves as every caller relies on a named lock to behave on
+either brand, MySQL's being ``GET_LOCK``'s: it belongs to the connection, not to a
+transaction, so a commit or a rollback leaves it held; the server frees it when the
+connection ends, however the process holding it ends; one connection may take it again,
+and then frees it as many times; and a wait for it takes part in the server's deadlock
+detection. The lock is the database's, where ``GET_LOCK``'s is the server's: two
+databases on one server hold separate locks of one name.
 
 A wait for a lock (`PostgreSQLLocks._wait_for_named_lock`) lifts the session's
-``lock_timeout``, which would otherwise end it after InnoDB's default lock wait, for the
-wait alone. Who holds a lock is read from ``pg_locks``, which shows a 64-bit key as its
-high half in ``classid`` and its low half in ``objid``, with ``objsubid`` 1; the
-holder's id is its backend's process id, which ``pg_terminate_backend`` takes as
-MySQL's ``KILL`` takes a connection id.
+``lock_timeout``, which would otherwise end it after 50 seconds
+(`opus_import.importdb.postgresql.connection.LOCK_TIMEOUT_MS`), for the wait alone. Who
+holds a lock is read from ``pg_locks``, which shows a 64-bit key as its high half in
+``classid`` and its low half in ``objid``, with ``objsubid`` 1; the holder's id is its
+backend's process id, which ``pg_terminate_backend`` takes. On MySQL the holder's id is
+a connection id, which ``KILL`` takes.
 """
 
 from __future__ import annotations

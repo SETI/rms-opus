@@ -6,19 +6,23 @@ few indexes as possible. This step, the first of finalization, adds the rest onc
 three phases:
 
 1. **The plain keys**, grouped per table into statements by the brand
-   (`ImportDBIndexBuild.add_keys_statements`; MySQL's are ``ALTER TABLE ... ADD KEY ...,
-   ADD KEY ...``), run for different tables at once over ``[import] index_workers``
-   connections (`ImportDBIndexBuild.build_indexes`), each table analyzed first so that
-   its keys' estimates count the rows its loads wrote. Each statement's sort memory is
-   sized to the estimated sort of its largest key, within a share of a quarter of the
-   server's buffer pool divided among the indexes it builds at once, and its sorts go to
-   ``[import] server_tmpdir`` when that is set. When the free space there can be read,
-   the statements running at once must fit it together: a table's keys are split into
-   as many statements as that takes, and a key whose own estimate exceeds the whole of
-   it is refused. Otherwise each table's keys go in one statement, and the estimate is
-   logged.
-2. **The foreign keys**, one at a time with ``foreign_key_checks`` off, after every plain
-   key, since each takes an exclusive lock on the table it references.
+   (`ImportDBIndexBuild.add_keys_statements`), run for different tables at once over
+   ``[import] index_workers`` connections (`ImportDBIndexBuild.build_indexes`), each
+   table analyzed first so that its keys' estimates count the rows its loads wrote. On
+   MySQL a statement is ``ALTER TABLE ... ADD KEY ..., ADD KEY ...``. Each statement's
+   sort memory is sized to the estimated sort of its largest key, within a share of a
+   quarter of the server's buffer pool divided among the indexes it builds at once, and
+   its sorts go to ``[import] server_tmpdir`` when that is set. When the free space there
+   can be read, the statements running at once must fit it together: a table's keys are
+   split into as many statements as that takes, and a key whose own estimate exceeds the
+   whole of it is refused. Otherwise each table's keys go in one statement, and the
+   estimate is logged. On PostgreSQL each key is one statement, which builds its index
+   and its ``upper()`` twin, if it has one, within the server's own
+   ``maintenance_work_mem`` and ``max_parallel_maintenance_workers``; no estimate is
+   made and no space budget holds the builds.
+2. **The foreign keys**, one at a time after every plain key, since each takes an
+   exclusive lock on the table it references: on MySQL with ``foreign_key_checks`` off,
+   and on PostgreSQL each checked against the rows the table holds.
 3. **ANALYZE** of every table that gained a key.
 
 It is idempotent: the keys a table already has, compared by kind and ordered columns

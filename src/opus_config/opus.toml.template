@@ -43,8 +43,9 @@ database = ""
 # bytes of UTF-8.
 schema = "<SCHEMA_NAME>"
 
-# The database user and password. This user needs most privileges, including
-# table creation and deletion.
+# The database user and password. The import creates the OPUS tables as this user:
+# on MySQL it needs to create and drop databases, tables and views, and on PostgreSQL
+# to create schemas in `database`.
 user = "<DB_USER>"
 password = "<DB_PASSWORD>"
 

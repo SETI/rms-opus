@@ -429,7 +429,7 @@ _db_engines = {
 def _search_path_option(schema: str) -> str:
     """Return libpq's ``options`` value that puts one schema alone on the search path.
 
-    The schema is a quoted identifier, an embedded double quote doubled, since the copy
+    The schema is a quoted identifier, an embedded double quote doubled, since the import
     creates it quoted and its name is case-sensitive, escaped for ``options`` by
     `opus_support.libpq_options`.
 

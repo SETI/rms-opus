@@ -1,17 +1,17 @@
 """PostgreSQL's form of each part of a step's own query that differs by brand.
 
 `PostgreSQLQueries` implements the methods `opus_import.importdb.super.ImportDBSuper`
-declares for a query a step writes itself, giving the results MySQL's forms
-(`opus_import.importdb.mysql_queries.MySQLQueries`) give:
+declares for a query a step writes itself. Its forms differ from MySQL's
+(`opus_import.importdb.mysql_queries.MySQLQueries`) in these ways:
 
 - A count of NULLs is ``COUNT(*) - COUNT(<column>)``: PostgreSQL does not sum a test.
-- A number shown as text, or ``NULL``, is written as MySQL writes it: a ``real`` to 6
-  significant digits and a ``double precision`` with its shortest digits, through
-  ``numeric``, which writes no exponent. MySQL writes one past a range
+- A number shown as text, or ``NULL``, is a ``real`` to 6 significant digits and a
+  ``double precision`` with its shortest digits, through ``numeric``, which writes no
+  exponent. MySQL writes the same digits, and an exponent past a range
   (`opus_import.importdb.super.ImportDBSuper.value_or_null_text`); there only the text
   differs. The text is under the collation ``"C"``, which orders a number's text as
-  MySQL's collation does: punctuation, then digits, then letters.
-- ``<=>`` is ``IS NOT DISTINCT FROM``.
+  both brands do: punctuation, then digits, then letters.
+- The null-safe equality, MySQL's ``<=>``, is ``IS NOT DISTINCT FROM``.
 - A column holding one of a list of values is ``<column> = ANY(%s)``, the list bound as
   one array: a statement binds at most
   `opus_import.importdb.postgresql.connection.MAX_BOUND_PARAMETERS` parameters, which a
@@ -21,7 +21,7 @@ declares for a query a step writes itself, giving the results MySQL's forms
   ``"C"``, which does not, and any other text column a nondeterministic collation,
   which ``LIKE`` refuses. Every text column's value is ASCII and a ``c_upper`` column's
   ends in no space (`opus_import.importdb.postgresql.writes.text_problem`), so
-  ``upper()`` under ``"C"`` equates, groups and orders it as MySQL does.
+  ``upper()`` under ``"C"`` equates, groups and orders it without regard to case.
 - An integer column's largest value is its type's in the PostgreSQL layout
   (`opus_import.importdb.pg_layout.column_types.INTEGER_LIMITS`), which is signed:
   ``mult.id`` holds up to 32,767 and ``obs_general.id`` up to 2,147,483,647.
@@ -44,9 +44,10 @@ if TYPE_CHECKING:
 #: The ``COLLATE`` clause text compared byte by byte takes.
 _BYTEWISE = 'COLLATE "C"'
 
-#: The text of a floating-point ``field_type`` as MySQL writes it, without the exponent
-#: MySQL uses for the largest and smallest values: a ``real4``'s 6 significant digits,
-#: which its cast to ``numeric`` keeps, and a ``real8``'s shortest text.
+#: The text of a floating-point ``field_type``, without an exponent: a ``real4``'s 6
+#: significant digits, which its cast to ``numeric`` keeps, and a ``real8``'s shortest
+#: text. MySQL writes the same digits, with an exponent for the largest and smallest
+#: values.
 _NUMBER_TEXT = {
     'real4': 'CAST(CAST({} AS numeric) AS text)',
     'real8': 'CAST(CAST(CAST({} AS text) AS numeric) AS text)',
@@ -68,7 +69,7 @@ class PostgreSQLQueries(PostgreSQLSessions):
         return f'COUNT(*) - COUNT({column})'
 
     def value_or_null_text(self, column: str, field_type: str) -> str:
-        """Return the number's text as MySQL writes it, or ``NULL``, under ``"C"``.
+        """Return the number's text, or ``NULL``, under ``"C"``.
 
         A ``real4`` is cast to ``numeric``, which takes 6 significant digits of it; a
         ``real8``'s shortest text is read as ``numeric``; ``numeric``'s text has no

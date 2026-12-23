@@ -5,12 +5,12 @@ or streamed through a server-side cursor (`PostgreSQLReads.stream_select`), and 
 the brand writes whole: a column's largest value, the comparison of a ``mult_list``
 column with its junction table, and the row locks the import's processes take.
 
-Every value is read through the connection's loaders, so a row gives the Python values
-MySQL's driver gives for the same stored data: a ``real`` to 6 significant digits, JSON as
-its text, a date and time as a naive `datetime.datetime` in UTC, and every other type as
-psycopg reads it, which is MySQL's driver's type for it (an integer an `int`, a
-``numeric`` a `decimal.Decimal`, a ``double precision`` a `float`, text a `str`, an
-enum's label a `str`, ``bytea`` `bytes`).
+Every value is read through the connection's loaders, so a row gives the same Python
+values on either brand for the same stored data: a ``real`` to 6 significant digits, JSON
+as its text, a date and time as a naive `datetime.datetime` in UTC, and every other type
+as psycopg reads it, the type MySQL's driver gives for its counterpart (an integer an
+`int`, a ``numeric`` a `decimal.Decimal`, a ``double precision`` a `float`, text a `str`,
+an enum's label a `str`, ``bytea`` `bytes`).
 
 A ``mult_list`` column's list is read as rows by ``jsonb_array_elements``, which
 PostgreSQL 16 has where it lacks ``JSON_TABLE``.

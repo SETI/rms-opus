@@ -7,11 +7,12 @@ layers expect, and one inside it waits for the transaction's commit. Everything 
 session needs is given at connect, in the connection's ``options``
 (`opus_support.libpq_options`), so that it holds from the first statement and no
 rollback undoes it: the schema alone on the ``search_path``, the time zone UTC, the
-``READ COMMITTED`` isolation level, a ``lock_timeout`` of InnoDB's default lock wait
-(`LOCK_TIMEOUT_MS`), and no ``statement_timeout`` (`STATEMENT_TIMEOUT_MS`). Loaders registered on the connection alone give a ``real``, a
-JSON value and a ``timestamp with time zone`` the forms MySQL's driver gives a
-``FLOAT``, a ``JSON`` and a ``DATETIME``, and a dumper sends a `bool` as MySQL's
-driver does, as the integer 1 or 0.
+``READ COMMITTED`` isolation level, a ``lock_timeout`` of 50 seconds (`LOCK_TIMEOUT_MS`),
+and no ``statement_timeout`` (`STATEMENT_TIMEOUT_MS`). Loaders registered on the
+connection alone give a ``real``, a JSON value and a ``timestamp with time zone`` the
+Python forms MySQL's driver gives a ``FLOAT``, a ``JSON`` and a ``DATETIME``, so that the
+layers above read the same values from either brand, and a dumper sends a `bool` as the
+integer 1 or 0, which MySQL's driver sends too.
 
 A failed statement outside a transaction is rolled back at once, because PostgreSQL
 refuses every later statement of a transaction one has failed in, where MySQL goes on;
@@ -75,9 +76,9 @@ SESSION_TIME_ZONE = 'UTC'
 #: several import processes writing one schema need.
 SESSION_ISOLATION = 'read committed'
 
-#: The session's ``lock_timeout``, in milliseconds: InnoDB's default
-#: ``innodb_lock_wait_timeout`` of 50 seconds, so that a wait for a row lock fails, and
-#: a transaction is run again, when it would on MySQL. A wait for a named lock lifts it
+#: The session's ``lock_timeout``, in milliseconds: 50 seconds, the default of MySQL's
+#: ``innodb_lock_wait_timeout``, after which a wait for a row lock fails and a transaction
+#: is run again. A wait for a named lock lifts it
 #: (`opus_import.importdb.postgresql.locks.PostgreSQLLocks`).
 LOCK_TIMEOUT_MS = 50_000
 
@@ -109,7 +110,7 @@ APPLICATION_NAME = 'opus_import'
 MAX_TIMEOUT_MS = 2**31 - 1
 
 #: The statement that sets both idle timeouts for the session, outside a transaction
-#: and inside one, since MySQL's ``wait_timeout`` limits both.
+#: and inside one (`PostgreSQLConnection.set_idle_timeout`).
 IDLE_TIMEOUT_STATEMENT = (
     "SELECT set_config('idle_session_timeout', %s, false), "
     "set_config('idle_in_transaction_session_timeout', %s, false)"
@@ -262,7 +263,7 @@ class CopyRows(Sequence[tuple[Any, ...]]):
 
 
 def register_mysql_forms(connection: Any) -> None:
-    """Have one psycopg connection read and send values as MySQL's driver does.
+    """Have one psycopg connection read and send values in the forms either brand gives.
 
     A ``real`` is read to 6 significant digits (`opus_support.mysql_float`), a ``json`` or
     ``jsonb`` value as its text, and a ``timestamp with time zone`` as a naive
@@ -305,8 +306,9 @@ class PostgreSQLConnection(ImportDBSuper):
         A read-only connection never creates the schema: an absent one is an error. The
         database itself is never created. The session is set up as the connection opens
         (`_session_options`), and the connection reads a ``real``, a JSON value and a
-        ``timestamp with time zone`` as MySQL's driver would (`register_mysql_forms`). The
-        cache of the schema's table names is filled before the constructor returns.
+        ``timestamp with time zone`` in the forms either brand gives
+        (`register_mysql_forms`). The cache of the schema's table names is filled before
+        the constructor returns.
 
         Parameters:
             settings: The server's host -- a host name, an address, or the directory of
@@ -450,11 +452,12 @@ class PostgreSQLConnection(ImportDBSuper):
 
         PostgreSQL refuses every statement after a failed one until the transaction ends,
         so a statement that fails outside `transaction` ends the transaction psycopg
-        opened for it at once: the connection goes on as a MySQL one does after a failed
-        statement. That holds for whatever leaves the statement, the server's error or an
-        interrupt such as `KeyboardInterrupt`, which psycopg meets by canceling the
-        statement on the server: the failure is raised unchanged once the transaction is
-        rolled back. Inside `transaction` the transaction's own rollback ends it.
+        opened for it at once: on both brands a failed statement outside a transaction
+        leaves the connection ready for the next. That holds for whatever leaves the
+        statement, the server's error or an interrupt such as `KeyboardInterrupt`, which
+        psycopg meets by canceling the statement on the server: the failure is raised
+        unchanged once the transaction is rolled back. Inside `transaction` the
+        transaction's own rollback ends it.
 
         A ``COPY ... FROM STDIN`` given `CopyRows` in place of its parameters writes
         them through psycopg's copy API, each value dumped by the connection's adapters
@@ -609,12 +612,12 @@ class PostgreSQLConnection(ImportDBSuper):
 
         PostgreSQL has a timeout for a connection idle outside a transaction,
         ``idle_session_timeout``, and one for a connection idle inside one,
-        ``idle_in_transaction_session_timeout``; both are set, since MySQL's one
-        ``wait_timeout`` limits both. A timeout past the largest PostgreSQL takes
-        (`MAX_TIMEOUT_MS`) is set to 0, which PostgreSQL reads as no limit at all: the
-        longest a connection can be kept. Outside a transaction the setting is committed
-        at once, so no later rollback undoes it; inside one it lasts if the transaction
-        commits.
+        ``idle_in_transaction_session_timeout``; both are set, since the connection may
+        sit idle in either state. MySQL has one ``wait_timeout`` for both. A timeout past
+        the largest PostgreSQL takes (`MAX_TIMEOUT_MS`) is set to 0, which PostgreSQL
+        reads as no limit at all: the longest a connection can be kept. Outside a
+        transaction the setting is committed at once, so no later rollback undoes it;
+        inside one it lasts if the transaction commits.
 
         Parameters:
             seconds: The idle time after which the server closes the connection.

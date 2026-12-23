@@ -1,7 +1,7 @@
 """How the PostgreSQL brand writes rows: inserts, upserts, updates, counters, the cart, deletes.
 
 `PostgreSQLWrites` renders each write the brand-independent layers hand it so that the
-caller gets what MySQL's gives it: the same rows stored, the same row counts, the same
+caller gets the same on either brand: the same rows stored, the same row counts, the same
 effect on a key a stored row already holds, in the same transactions.
 
 - An insert is ``INSERT ... VALUES`` with every value a parameter. One into a table with
@@ -26,10 +26,10 @@ effect on a key a stored row already holds, in the same transactions.
 
 Every row written into a ``c_upper`` or ``icu_level1`` column is checked first
 (`text_problem`): such a column's text must be ASCII, and a ``c_upper`` column's may not
-end in a space, since the collation each class has would otherwise compare it otherwise
-than MySQL's does. A value that breaks it fails the write before anything is sent, with
-an error naming the table, the column and the row. The classes are read from the table's
-columns' collations, which the layout gives by class.
+end in a space, since the collation each class has would otherwise compare it
+differently on the two brands. A value that breaks it fails the write before anything is
+sent, with an error naming the table, the column and the row. The classes are read from
+the table's columns' collations, which the layout gives by class.
 """
 
 from __future__ import annotations
@@ -155,7 +155,7 @@ def conflict_target(table_name: str) -> tuple[str, ...]:
 
 
 class PostgreSQLWrites(PostgreSQLKeys):
-    """Rows inserted, upserted, updated, counted and deleted as MySQL's statements leave them."""
+    """Rows inserted, upserted, updated, counted and deleted, as every brand leaves them."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Connect as `opus_import.importdb.postgresql.connection.PostgreSQLConnection` does.
@@ -425,7 +425,7 @@ class PostgreSQLWrites(PostgreSQLKeys):
         """Return the ``INSERT ... ON CONFLICT ... DO UPDATE`` of some rows, and its parameters.
 
         Every column but ``key_name`` is assigned the new row's value (``EXCLUDED``); a row
-        of nothing but the key has nothing to assign, and is a plain insert, as on MySQL.
+        of nothing but the key has nothing to assign, and is a plain insert, on both brands.
 
         Parameters:
             table_name: The table.
@@ -523,8 +523,9 @@ class PostgreSQLWrites(PostgreSQLKeys):
         """Return an ``UPDATE`` of only the rows a new value differs in, and its parameters.
 
         The caller's condition is kept whole, and a row is updated only where some
-        column's stored value is distinct from its new one, so that PostgreSQL's row
-        count, the rows updated, is the rows changed, as MySQL's is. A new value is
+        column's stored value is distinct from its new one, so that the row count is the
+        rows changed on both brands: MySQL's counts the rows changed, and PostgreSQL's,
+        the rows updated, then counts only those. A new value is
         compared as it would be stored: text by its bytes whatever the column's collation,
         as MySQL compares a row's stored image with its new one; a ``real`` rounded to
         single precision and a date and time to the second (`_COMPARED_AS`).

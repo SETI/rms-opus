@@ -18,8 +18,8 @@ next, as the brand-independent layers are:
 - `opus_import.importdb.postgresql.keys`: reading and building a table's keys and foreign
   keys, and setting an identity's next id.
 - `opus_import.importdb.postgresql.writes`: inserting, upserting, updating, counting and
-  deleting rows, and pointing the cart at a generation, each with MySQL's row counts and
-  its effect on a key a stored row holds.
+  deleting rows, and pointing the cart at a generation, each with the row counts, and the
+  effect on a key a stored row holds, that both brands give.
 - `opus_import.importdb.postgresql.reads`: a caller's queries, whole or streamed, a
   column's largest value, the comparison of a ``mult_list`` column with its junction
   table, and row locks.

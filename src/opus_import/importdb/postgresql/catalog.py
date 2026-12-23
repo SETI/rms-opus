@@ -2,7 +2,7 @@
 
 `PostgreSQLCatalog` answers the catalog's reads: the names of the schema's base tables,
 a table's columns in the shape a packaged table schema has, and what ``obs_general`` is.
-The names and ``obs_general``'s kind come from ``information_schema``, as MySQL's do; the
+The names and ``obs_general``'s kind come from ``information_schema``, on both brands; the
 columns from ``pg_catalog``, which tells an enum from another type a schema did not
 define and gives a column's default as an expression.
 

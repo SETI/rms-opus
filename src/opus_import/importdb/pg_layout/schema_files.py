@@ -8,7 +8,7 @@ row exists:
 - Each ``field_type`` is a kind and a size (`FIELD_TYPE_KINDS`, `VARCHAR_FIELD_TYPE`);
   a ``field_charset`` of ``ascii`` limits the text to ASCII; ``pi_form_type`` gives the
   column's search role (`opus_import.importdb.pg_layout.column_types.search_role`). An
-  empty default is no default, as the import creates its MySQL tables.
+  empty default is no default, on either brand.
 - The keys are those the table has once the import has finished with it: every key the
   schema declares, each ``{"constraint": ...}`` entry as a unique key, and, for each
   foreign key whose columns lead no other key in order, a plain key on them, which the
@@ -17,7 +17,7 @@ row exists:
   foreign key onto it refers to that table; its view, ``obs_general``, lists every column
   but the generation columns (`described_view`).
 - A foreign key cascades an update (`FOREIGN_KEY_ON_UPDATE`), and the view runs as its
-  invoker (`VIEW_SECURITY_INVOKER`), as the import's tables and view do on MySQL.
+  invoker (`VIEW_SECURITY_INVOKER`), on both brands.
 
 The PostgreSQL brand lays out one table at a time, as the import creates, renames and
 keys it: `described_table_layout` gives a table its place in the application layout, a

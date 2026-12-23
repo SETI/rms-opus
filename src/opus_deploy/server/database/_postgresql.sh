@@ -1,7 +1,7 @@
 # This file should only be used with "source"
 #
 # The dump and the load of one OPUS schema on PostgreSQL, which dump_db.sh and load_db.sh
-# run in place of mysqldump and mysql when deploy.env's OPUS_DB_BRAND is PostgreSQL.
+# run when deploy.env's OPUS_DB_BRAND is PostgreSQL; on MySQL they run mysqldump and mysql.
 #
 # A PostgreSQL OPUS database is a schema inside the database OPUS_DB_DATABASE names, on
 # each server, so what moves between servers is one schema: its tables and rows, its

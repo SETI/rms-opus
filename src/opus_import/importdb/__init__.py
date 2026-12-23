@@ -94,10 +94,11 @@ def get_db(
         logger: Where to report progress, statements and warnings, or None to report
             nothing.
         read_only: True to log every mutating statement instead of executing it.
-        bulk_load: Whether rows may be bulk loaded from a scratch file, the
-            configuration's ``[import] bulk_load``.
-        scratch_dir: The directory the scratch files go in, or None for the system
-            temporary directory; the configuration's ``[import] scratch_dir``.
+        bulk_load: Whether rows may be bulk loaded, the configuration's ``[import]
+            bulk_load``.
+        scratch_dir: The directory MySQL's bulk load writes its scratch files in, or None
+            for the system temporary directory; the configuration's ``[import]
+            scratch_dir``. PostgreSQL's writes none.
         transaction_rows: The most rows one bulk load writes in one transaction; the
             configuration's ``[import] transaction_rows``.
 

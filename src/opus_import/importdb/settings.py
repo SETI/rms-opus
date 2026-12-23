@@ -18,8 +18,9 @@ class ConnectionSettings:
     Attributes:
         hostname: The database server's host name.
         name: The database name. MySQL has no such concept above the schema and ignores
-            it.
-        schema: The schema (MySQL database) holding the OPUS tables.
+            it; PostgreSQL connects to it.
+        schema: The schema holding the OPUS tables: a MySQL database, or a schema of the
+            PostgreSQL database.
         user: The user to connect as.
         password: That user's password. It is left out of the object's ``repr`` so that
             a log line or a traceback that shows the settings does not show it.

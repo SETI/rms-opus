@@ -141,7 +141,8 @@ class DatabaseConfig:
     """The database holding the OPUS tables.
 
     Attributes:
-        brand: The SQL brand, one of `DATABASE_BRANDS`.
+        brand: The SQL brand, one of `DATABASE_BRANDS`; a ``[database]`` table without
+            the key is ``MySQL``.
         host: Host name of the database server, usually ``localhost``.
         database: Database to connect to. MySQL ignores this and uses `schema`; under
             PostgreSQL it is not empty.
@@ -217,9 +218,10 @@ class DjangoConfig:
             reuses it, and replaced if the server has dropped it, Django's
             ``CONN_HEALTH_CHECKS``. The default is true.
         search_build_timeout: Seconds a request building a search's results waits for
-            another worker already building the same search, as the session's
-            ``innodb_lock_wait_timeout`` during the build. It has to be at least 30
-            seconds below the web server's worker timeout. The default is 270.
+            another worker already building the same search, as the build's lock wait:
+            ``innodb_lock_wait_timeout`` on MySQL and ``lock_timeout`` on PostgreSQL. It
+            has to be at least 30 seconds below the web server's worker timeout. The
+            default is 270.
         search_results_max_rows: The rows ``opus_manage prune`` cuts ``search_results``
             down to by default, removing the least recently used searches first. The
             default is 50,000,000.
@@ -269,21 +271,22 @@ class ImportConfig:
     Attributes:
         log_file: File the pipeline writes its information-level log to.
         debug_log_file: File the pipeline writes its debug-level log to.
-        bulk_load: Whether observation rows are written with ``LOAD DATA LOCAL
-            INFILE`` from a scratch file, rather than with ``INSERT`` statements. The
-            default is true; the import falls back to ``INSERT`` statements on its own
+        bulk_load: Whether observation rows are bulk loaded rather than written with
+            ``INSERT`` statements: on MySQL with ``LOAD DATA LOCAL INFILE`` from a
+            scratch file, and on PostgreSQL with ``COPY ... FROM STDIN``. The default is
+            true; on MySQL the import falls back to ``INSERT`` statements on its own
             when the server refuses local files.
-        scratch_dir: Directory the bulk load writes its scratch files in, or None for
-            the system temporary directory.
+        scratch_dir: Directory MySQL's bulk load writes its scratch files in, or None
+            for the system temporary directory. PostgreSQL's writes none.
         transaction_rows: The most rows one bulk load writes in one transaction. The
             default is 100,000.
         index_workers: How many tables finalization builds secondary indexes on at
             once, each over a connection of its own, or `MAX_WORKERS` for the ceiling
             (`resolve_parallelism`). The default is 1, because the database server,
             which does the work, may share the computer.
-        server_tmpdir: A directory on the database server's host that ``mysqld`` can
-            write, where it sorts the indexes finalization builds, or None to leave the
-            server's own setting.
+        server_tmpdir: On MySQL, a directory on the database server's host that
+            ``mysqld`` can write, where it sorts the indexes finalization builds, or None
+            to leave the server's own setting. PostgreSQL does not read it.
         workers: How many processes compute an index's observations, or `MAX_WORKERS`
             for the ceiling. The default is 1, the import's own process with no pool.
         cpu_fraction: The share of the cores the ceiling allows, greater than 0 and at

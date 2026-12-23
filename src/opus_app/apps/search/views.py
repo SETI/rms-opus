@@ -31,8 +31,8 @@ import re
 import time
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, overload
 
-# This is used instead of "re" because it's closer to the ICU regex library
-# used by MySQL.
+# This is used instead of "re" because it's closer to ICU's regular-expression syntax,
+# which a string search's regular expression is written in.
 import regex
 from django.conf import settings
 from django.core.cache import cache
@@ -409,7 +409,7 @@ def api_string_search_choices(request: HttpRequest, slug: str, *, api_code: int)
                 # We have to catch all random exceptions here because the
                 # compile may fail if the user gives a regex that is bad for
                 # the regex library but wasn't caught by _valid_regex
-                # because it wasn't bad for MySQL
+                # because the database server accepted it
                 pattern = regex.compile(f'({esc_partial_query})', regex.IGNORECASE | regex.V1)
                 final_results = [pattern.sub('<b>\\1</b>', x) for x in final_results]
             except Exception:
@@ -1940,7 +1940,7 @@ def get_string_query(
     table = resolve_category(cat_name).table
     param_column = sql_builder.column(name, cat_name)
     # The choices of any field may be asked for (api_string_search_choices), and a column
-    # that is not text is compared through its text, as MySQL converts it.
+    # that is not text is compared through its text (sql_text.text_form).
     if not is_text_search_column(table, name, parse_form_type(param_info.form_type)[0]):
         param_column = sql_text.text_form(param_column)
     ascii_column = is_ascii_column(table, name)
@@ -2616,7 +2616,7 @@ def create_order_by_terms(
             is_multigroup = form_type == 'MULTIGROUP'
             order_mult_tables.add((alias, is_multigroup, pi.category_name, pi.name))
         elif is_text_search_column(resolve_category(pi.category_name).table, pi.name, form_type):
-            # MySQL's collation sorts these without regard to case.
+            # These sort without regard to case, on each brand by its own terms.
             order_terms += [
                 (key, descending_params[i]) for key in sql_text.text_sort_keys(order_column)
             ]

@@ -2,11 +2,11 @@
 #
 # tools/sql_dialect/postgresql.py
 #
-# The SQL of PostgreSQL, reaching the rows MySQL's statements reach.
+# The SQL of PostgreSQL.
 #
 ################################################################################
 
-"""The dialect of PostgreSQL, which reaches the rows MySQL's statements reach.
+"""The dialect of PostgreSQL, whose text the unit suite pins.
 
 `opus_app.apps.tools.sql_dialect` says how text is compared here and why.
 """
@@ -149,10 +149,10 @@ def _term(fragment: Fragment | None) -> Fragment | None:
 def _bindable(text: str) -> str:
     """Return a caller's text with each NUL as `_UNMATCHED_CHARACTER`.
 
-    PostgreSQL's text holds no NUL, and the driver refuses to bind one. MySQL compares a
-    NUL in a ``LIKE`` pattern, and in ``=`` with an ASCII column, as a character no stored
-    value holds; the replacement character is in no stored value either, so the text
-    matches what MySQL's does.
+    A NUL in a ``LIKE`` pattern, and in ``=`` with an ASCII column, matches no stored
+    character on either brand. MySQL compares it as a character no stored value holds.
+    PostgreSQL's text holds no NUL, and the driver refuses to bind one; the replacement
+    character is in no stored value either.
     """
     return text.replace('\x00', _UNMATCHED_CHARACTER)
 
@@ -221,7 +221,7 @@ class PostgreSQLDialect(SQLDialect):
             yield
 
     def prepare_connection(self, db_connection: Any) -> None:
-        """Have the connection read a ``real`` as MySQL gives a ``FLOAT`` (`mysql_float`).
+        """Have the connection read a ``real`` to 6 significant digits (`mysql_float`).
 
         The loader is psycopg's for the ``float4`` type in text, the format Django reads
         in; it is registered on this connection alone.
@@ -374,27 +374,27 @@ class PostgreSQLDialect(SQLDialect):
         return f'{expr_sql} = ANY(%s)', [list(values)]
 
     def search_comparable(self, text: str, *, equality: bool) -> str:
-        """Return the ASCII text MySQL's ``utf8mb4_0900_ai_ci`` would find the caller's text equal to.
+        """Return the ASCII text the collation ``utf8mb4_0900_ai_ci`` finds the caller's equal to.
 
         The column holds ASCII text alone, so each character of the caller's text either
-        has an ASCII form MySQL's collation calls equal to it or matches no stored
+        has an ASCII form the collation calls equal to it or matches no stored
         character; such a character becomes `_UNMATCHED_CHARACTER`, which is not ASCII and
         so is in no stored value. Case is left as it is: the comparison ignores it.
 
-        For ``=`` (MySQL compares whole strings by their collation weights) a character
+        For ``=`` (the collation compares whole strings by their weights) a character
         is decomposed by compatibility (NFKD), its combining marks dropped, and each
         remaining character outside ASCII mapped by `_ASCII_LETTERS` (the Latin letters
-        MySQL weighs as ASCII letters that Unicode does not decompose, such as ``ø`` as
-        ``o`` and ``æ`` as ``ae``) or else by its case folding (``ß`` as ``ss``). A
-        combining mark, a format character and a control character MySQL ignores
+        the collation weighs as ASCII letters that Unicode does not decompose, such as
+        ``ø`` as ``o`` and ``æ`` as ``ae``) or else by its case folding (``ß`` as ``ss``).
+        A combining mark, a format character and a control character the collation ignores
         (`_IGNORED_CONTROLS`) are dropped; a space separator is a space; a character whose
         decomposition is a space and marks alone, such as the acute accent U+00B4, has no
         ASCII form.
 
-        For a ``LIKE`` pattern (MySQL compares one character with one character, so
-        nothing expands) a character keeps an ASCII form only when it is a single ASCII
-        character that is not a space: ``ü`` is ``u`` and ``ø`` is ``o``, but ``ß``,
-        ``æ`` and a combining mark have none. A space separator is a space.
+        For a ``LIKE`` pattern (``LIKE`` under the collation compares one character with
+        one character, so nothing expands) a character keeps an ASCII form only when it is
+        a single ASCII character that is not a space: ``ü`` is ``u`` and ``ø`` is ``o``,
+        but ``ß``, ``æ`` and a combining mark have none. A space separator is a space.
         """
         folded = []
         for char in text:
@@ -415,8 +415,8 @@ class PostgreSQLDialect(SQLDialect):
     def text_equal(self, column_sql: str, text: str | None, *, pad_space: bool) -> Fragment:
         """Return ``upper(<column>) = upper(%s COLLATE "C")``, its trailing spaces dropped if padded.
 
-        The stored values hold no trailing space, so dropping the text's reproduces
-        MySQL's ASCII collation, which pads with spaces; ``upper()`` on both sides, under
+        The stored values hold no trailing space, so dropping the text's ignores trailing
+        spaces, as the comparison of an ASCII column does; ``upper()`` on both sides, under
         ``COLLATE "C"`` (`_PARAMETER_COLLATION`), ignores the case of ASCII letters, which
         is all the text holds. The ``upper(<column>)`` index serves the condition. A NUL
         in the text is bound as the replacement character (`_bindable`).
@@ -514,7 +514,7 @@ class PostgreSQLDialect(SQLDialect):
         """Return ``upper(<column>)`` and the column, which breaks the ties of case.
 
         Under the column's ``COLLATE "C"`` that is the ASCII order of the upper case, as
-        `SQLDialect.text_sort_keys` describes against MySQL's.
+        `SQLDialect.text_sort_keys` describes.
         """
         return [f'upper({column_sql})', column_sql]
 
@@ -567,10 +567,10 @@ class PostgreSQLDialect(SQLDialect):
         Each ``ORDER BY`` term puts NULL first where the column is nullable and leaves the
         default where it is not, as the column's indexes are declared, so an index can
         give the order. A text column's values come in the order of `text_sort_keys`,
-        which is MySQL's for an ASCII column; another column's in its type's order. The
-        conditions and the match are each in parentheses, ``(<conditions>)`` and
-        ``(<match>)``, wherever they meet another term, since either may be clauses joined
-        by OR.
+        which is the same on both brands for an ASCII column; another column's in its
+        type's order. The conditions and the match are each in parentheses,
+        ``(<conditions>)`` and ``(<match>)``, wherever they meet another term, since either
+        may be clauses joined by OR.
 
         A column that is not text: ``SELECT DISTINCT <column> ... ORDER BY <column> LIMIT
         <limit>``; for one whose model field is text, a mult field's column PostgreSQL
@@ -659,9 +659,9 @@ class PostgreSQLDialect(SQLDialect):
         NULL`` holds for exactly the rows ``<column> IS NOT NULL`` does, and is a bound of
         the index, so the step seeks past the index's NULL entries rather than reading
         them. With no match, when the column is nullable and a row holds NULL, the statement
-        first gives NULL, where MySQL sorts it: ``(SELECT NULL AS <column>,0 AS "step" WHERE
-        EXISTS (SELECT 1 FROM <source> WHERE <column> IS NULL AND (<conditions>))) UNION
-        ALL (...)`` in place of the values' subquery.
+        first gives NULL, where an ascending sort puts it: ``(SELECT NULL AS <column>,0 AS
+        "step" WHERE EXISTS (SELECT 1 FROM <source> WHERE <column> IS NULL AND
+        (<conditions>))) UNION ALL (...)`` in place of the values' subquery.
 
         The time limit is `time_limit`'s, around the statement.
         """
@@ -879,7 +879,7 @@ class PostgreSQLDialect(SQLDialect):
         return f'({expr_sql}->>0)::integer'
 
     def angular_separation(self, longitude_column: Fragment, target_longitude: float) -> Fragment:
-        """Return MySQL's expression with its ``MOD`` written out in ``double precision``.
+        """Return ``ABS(MOD(x, 360) - 180)`` with its ``MOD`` written out in ``double precision``.
 
         PostgreSQL has no ``mod`` of ``double precision``, and ``numeric`` would round
         differently, so ``MOD(x, 360)`` is ``x - 360 * FLOOR(x / 360)``, where ``x`` is
@@ -896,7 +896,7 @@ class PostgreSQLDialect(SQLDialect):
         )
 
     def order_direction(self, descending: bool | None, *, nullable: bool = True) -> str:
-        """Return the direction with the NULL placement MySQL gives it.
+        """Return the direction with NULL first in ascending order and last in descending.
 
         PostgreSQL sorts NULL after every value in ascending order, so ascending terms
         carry ``NULLS FIRST`` and descending ones ``NULLS LAST``. A term that cannot be
@@ -915,8 +915,8 @@ class PostgreSQLDialect(SQLDialect):
         """Return a DELETE of the target's rows whose row ids the join selects.
 
         ``DELETE FROM <target> WHERE <target>.ctid IN (SELECT <alias or target>.ctid FROM
-        <from> WHERE <where>)``: the subquery is MySQL's join as written, so it deletes the
-        rows MySQL's ``DELETE <alias or target> FROM ...`` does.
+        <from> WHERE <where>)``: the subquery is the join as written, so it deletes the rows
+        MySQL's ``DELETE <alias or target> FROM ...`` deletes.
         """
         selected = target_sql if alias_sql is None else alias_sql
         # Every interpolation is a quoted identifier or a clause rendered from them, and

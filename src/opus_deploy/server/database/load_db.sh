@@ -16,7 +16,10 @@
 # database under its own name; an incremental update loads the served database under a
 # new one, since the peer's own served database cannot be loaded over.
 #
-# With OPUS_DB_BRAND PostgreSQL in deploy.env it reads dump_db.sh's archive,
+# The brand is deploy.env's OPUS_DB_BRAND. On MySQL it reads dump_db.sh's SQL,
+# <dumped database name>.sql, creates the target database on the peer, which fails when
+# the peer already has one of that name, and loads the dump into it without the view's
+# DEFINER clause. On PostgreSQL it reads dump_db.sh's archive,
 # <dumped database name>.dump, and creates the target as a schema of the database
 # OPUS_DB_DATABASE names on the peer, which has to exist there
 # (database/_postgresql.sh). It refuses a target the import cannot open
@@ -59,8 +62,8 @@ if [[ ${OPUS_DB_BRAND} == PostgreSQL ]]; then
     if [[ ${STATUS} -eq 2 ]]; then
         exit 1
     fi
-    # The refusal mysql gives a CREATE DATABASE of a name that exists, in words: loading
-    # over a schema somebody is serving would replace it while they read it.
+    # A target the peer already has is refused, in words: loading over a schema somebody
+    # is serving would replace it while they read it.
     if [[ ${STATUS} -eq 0 ]]; then
         echo "${OPUS_DB_DATABASE} on ${OPUS_PEER_DB_HOST} already has the schema ${DATABASE},"
         echo "and this load creates a schema rather than loading over one. Load the dump"

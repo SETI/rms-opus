@@ -14,13 +14,14 @@ User Guide -- bringing a server up, then running it:
     https://rms-opus.readthedocs.io/en/latest/user_guide_installation.html
     https://rms-opus.readthedocs.io/en/latest/user_guide_deployment.html
 
-The MySQL server's settings -- its memory, the import's settings, and how to
-read which indexes the site's traffic uses -- are in their own chapter:
+The database server's settings -- its memory, the import's settings, and how
+to read which indexes the site's traffic uses -- are in their own chapter, for
+MySQL and for PostgreSQL:
 
     https://rms-opus.readthedocs.io/en/latest/user_guide_database_server.html
 
-What a PostgreSQL server needs is in the installation chapter, under "A
-PostgreSQL server".
+What a MySQL or a PostgreSQL server needs before the first import is in the
+installation chapter, under "The database server".
 
 
 --------------------------------------------------------------------------------
@@ -109,8 +110,16 @@ everything else the chain needs underneath it, it creates.
    letting that reach the switch.
 
    OPUS_DB_BRAND says which database server OPUS imports into and serves
-   from: MySQL, which a deploy.env without it means, or PostgreSQL. On
-   PostgreSQL each OPUS database is a schema of one PostgreSQL database,
+   from: MySQL or PostgreSQL. A deploy.env without it means MySQL.
+
+   On MySQL each OPUS database is a MySQL database, which the import creates
+   itself, so the account OPUS_DB_USER names needs to create databases, to
+   create and drop tables and views, and SHOW VIEW, without which dump_db.sh
+   cannot dump the obs_general view. A second server (OPUS_PEER_DB_HOST) has
+   the same account, with the same password. The scripts in database/ copy a
+   database to a second server with mysqldump and mysql.
+
+   On PostgreSQL each OPUS database is a schema of one PostgreSQL database,
    which OPUS_DB_DATABASE names, and wherever these notes say "database" of
    an OPUS database they mean that schema. Before the first import, as the
    server's superuser, create the account and the database it owns, on this

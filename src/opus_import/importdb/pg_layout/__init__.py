@@ -4,11 +4,11 @@ What a PostgreSQL OPUS table looks like -- each column's type, collation, defaul
 identity, the generated names of its indexes, constraints, sequences and enum types, the
 ``upper()`` twins of the indexes on its case-folded text, its foreign keys, and the
 ``obs_general`` view -- is decided here once, from a neutral description of a table
-(`opus_import.importdb.pg_layout.model`). Two adapters build that description: one from
-the import's table schemas (`opus_import.importdb.pg_layout.schema_files`), before any
-row exists, and one in the benchmark harness from a MySQL catalog, for its copy of a
-MySQL import. Both then take the same layout (`opus_import.importdb.pg_layout.layout`)
-and the same statements (`opus_import.importdb.pg_layout.statements`).
+(`opus_import.importdb.pg_layout.model`). Two adapters build that description: the
+import's, from its table schemas (`opus_import.importdb.pg_layout.schema_files`), before
+any row exists, and the benchmark harness's, from a MySQL catalog. Both then take the
+same layout (`opus_import.importdb.pg_layout.layout`) and the same statements
+(`opus_import.importdb.pg_layout.statements`).
 
 The modules:
 

@@ -1,16 +1,16 @@
 """How the PostgreSQL brand carries the web application's sessions and carts across schemas.
 
 `PostgreSQLSessions.carry_over_sessions` replaces a schema's ``django_session`` and ``cart``
-rows with another schema's, as MySQL's copies them from another database on the same
-server. Here the source is another schema of the connection's own database: the
+rows with another schema's. On MySQL the source is another database on the same server;
+on PostgreSQL it is another schema of the connection's own database: the
 configuration names one database and a schema per OPUS database in it, and a statement
 reaches no other database. A source the database lacks fails the first read, before
 anything is written, as a source without the tables does.
 
 The comparisons across the two schemas name their collation, since each schema's text
 columns may have a collation of their own: a session's key is compared by its bytes, and
-an OPUS ID by its bytes folded to upper case, as MySQL compares the two schemas' OPUS IDs
-without regard to case.
+an OPUS ID by its bytes folded to upper case, so that the two schemas' OPUS IDs compare
+without regard to case on both brands.
 """
 
 from __future__ import annotations

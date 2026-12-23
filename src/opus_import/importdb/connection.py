@@ -73,11 +73,11 @@ class ImportDBConnection(StatementRunner):
 
     Attributes:
         settings: Where and as whom this connection was made, as one frozen object.
-        bulk_load: Whether a bulk load may load from a scratch file, as the
+        bulk_load: Whether a bulk load may take the brand's fast path, as the
             configuration's ``[import] bulk_load`` says. A brand that finds the server
             refusing it writes ``INSERT`` statements instead.
-        scratch_dir: The directory the bulk load's scratch files go in, or None for the
-            system temporary directory.
+        scratch_dir: The directory MySQL's bulk load writes its scratch files in, or None
+            for the system temporary directory. PostgreSQL's writes none.
         transaction_rows: The most rows one bulk load writes in one transaction.
     """
 
@@ -102,9 +102,9 @@ class ImportDBConnection(StatementRunner):
                 since there would be nowhere to report the warnings.
             read_only: True to log every mutating statement instead of executing it.
                 Reads still run.
-            bulk_load: Whether a bulk load may load from a scratch file.
-            scratch_dir: The directory the bulk load's scratch files go in, or None for
-                the system temporary directory.
+            bulk_load: Whether a bulk load may take the brand's fast path.
+            scratch_dir: The directory MySQL's bulk load writes its scratch files in, or
+                None for the system temporary directory.
             transaction_rows: The most rows one bulk load writes in one transaction; at
                 least 1.
 
@@ -152,7 +152,10 @@ class ImportDBConnection(StatementRunner):
 
     @property
     def db_schema(self) -> str:
-        """The schema (MySQL database) holding the OPUS tables, from `settings`."""
+        """The schema holding the OPUS tables, from `settings`.
+
+        On MySQL it is a database; on PostgreSQL, a schema of the configured database.
+        """
         return self.settings.schema
 
     def open_sibling_connection(self) -> ImportDBSuper:

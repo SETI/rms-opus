@@ -4,7 +4,7 @@ Every visitor's first search is the empty one, in the default sort, and most nex
 one value of a general constraint: a planet, a mission, an instrument. This command asks
 the running site's API for what those searches show, over HTTP and several requests at
 a time, so that the first visitor after a deploy finds each search's results built in
-``search_results``, its answers cached, the rows they read in the database's buffer pool,
+``search_results``, its answers cached, the rows they read in the database server's memory,
 and the web server's workers past their first request:
 
 * for the empty search, its result count; its first page, through the results page's

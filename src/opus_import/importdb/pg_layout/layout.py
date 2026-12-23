@@ -7,8 +7,8 @@ each column's type, collation, class and default
 over an ``upper()`` column is twinned: for each key holding a column of the twinned set
 (the ``c_upper`` columns in the application layout), the primary key first, a plain
 index on the same parts with each such column read as ``upper()`` of it. A part on a
-nullable column puts NULLs where MySQL's order does, first ascending and last
-descending; a prefix part reads ``left()`` of text or the leading bytes of binary.
+nullable column puts NULLs first ascending and last descending, where a sort puts them
+on both brands; a prefix part reads ``left()`` of text or the leading bytes of binary.
 
 `schema_layout` lays out every table and view of a schema at once, giving each mult
 field's text column the type of ``mult.id``, and refuses two objects of one name.

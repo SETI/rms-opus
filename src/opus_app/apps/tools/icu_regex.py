@@ -8,8 +8,8 @@
 
 r"""Regular expressions in ICU's syntax, written in PostgreSQL's, or refused.
 
-A string search's regular expression is written in the syntax of ICU, the library
-MySQL's ``RLIKE`` runs, and the help page says so. PostgreSQL runs its own engine, whose
+A string search's regular expression is written in the syntax of ICU, and the help page
+says so. MySQL's ``RLIKE`` runs ICU itself. PostgreSQL runs its own engine, whose
 syntax (the "advanced regular expressions" of its documentation) reads many of the same
 characters differently: ``\b`` is a backspace there and a word boundary in ICU, ``.``
 matches a line terminator there and not in ICU, and ``\p{L}`` is an error there. So a

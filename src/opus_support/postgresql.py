@@ -1,7 +1,8 @@
-"""What the import and the web application share to talk to PostgreSQL as they do to MySQL.
+"""What the import and the web application share to talk to PostgreSQL.
 
-`mysql_float` gives the value of a ``real`` PostgreSQL sends as MySQL's client reads a
-``FLOAT``, so that both programs read the same number from either brand.
+`mysql_float` reads the value of a ``real`` PostgreSQL sends to 6 significant digits, the
+precision MySQL sends a ``FLOAT`` with, so that both programs read the same number from
+either brand.
 `libpq_options` writes settings as the ``options`` value of a libpq connection, which the
 server applies as the session starts, before any statement and outside any transaction.
 """
@@ -19,19 +20,20 @@ _OPTIONS_ESCAPED = frozenset(' \t\n\v\f\r\\')
 
 
 def mysql_float(text: bytes | bytearray | memoryview) -> float:
-    """Return a single-precision value's text as MySQL gives a ``FLOAT``: to 6 digits.
+    """Return a single-precision value's text as a value of 6 significant digits.
 
     MySQL sends a ``FLOAT`` to its client rounded to 6 significant digits; PostgreSQL
     sends a ``real`` with as many as it takes to name the stored value, up to 9. The text
     is read back to the stored binary32 value, which it names exactly, and that value is
-    rounded to 6 significant digits. A search still compares the stored value with its
-    bounds on both brands; only what the client reads is rounded.
+    rounded to 6 significant digits. A search compares the stored value with its bounds
+    on both brands; only what the client reads is rounded.
 
     Parameters:
         text: The ``real``'s text, as PostgreSQL sends it.
 
     Returns:
-        The value MySQL's client would read.
+        The stored value to 6 significant digits, the value a MySQL client reads for the
+        same ``FLOAT``.
     """
     stored = struct.unpack('f', struct.pack('f', float(bytes(text))))[0]
     return float(f'{stored:.6g}')

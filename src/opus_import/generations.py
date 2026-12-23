@@ -14,10 +14,11 @@ generation -- after a fresh import, and after a purge -- the view selects every 
 no condition; while a generation is pending or retired rows wait for the purge, it
 selects the rows in the served generation, which it names as a number, and the commands
 that change the served generation re-create it (`opus_import.steps.do_generation`).
-MySQL merges the view into each query that names it, so the web application reads
-``obs_general`` as a table and cannot miss the test. The child tables carry no
-generation: while other generations' rows are there, a request reaches a child row only
-through an ``obs_general`` id the view returned.
+The database expands the view into each query that names it -- MySQL because the view
+is ``ALGORITHM=MERGE``, PostgreSQL because it rewrites a reference to a view into the
+view's query -- so the web application reads ``obs_general`` as a table and cannot miss
+the test. The child tables carry no generation: while other generations' rows are there,
+a request reaches a child row only through an ``obs_general`` id the view returned.
 
 The import reads and writes the base table. `opus_import.importdb` translates the name
 ``obs_general`` to ``obs_general_rows`` wherever it renders a table name

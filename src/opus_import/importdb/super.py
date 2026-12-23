@@ -549,15 +549,16 @@ class ImportDBSuper(ImportDBIndexBuild):
 
     @abc.abstractmethod
     def value_or_null_text(self, column: str, field_type: str) -> str:
-        """Return a number column's value as MySQL writes it as text, ``NULL`` for NULL.
+        """Return a number column's value as text, ``NULL`` for NULL.
 
         ``MIN`` and ``MAX`` over it count a NULL as one more value, so that they differ
         exactly when the rows hold more than one value, NULL included, and order the
         values as text, punctuation before digits before letters. A ``real4`` is written
         to 6 significant digits, so two values that agree to 6 digits are one; a
-        ``real8`` with the fewest digits that name it; an integer as it is. A number
-        MySQL writes without an exponent -- a ``real4`` from 1e-10 to below 1e12, a
-        ``real8`` from 1e-15 to below 1e15 -- has that text on every brand.
+        ``real8`` with the fewest digits that name it; an integer as it is. A ``real4``
+        from 1e-10 to below 1e12 and a ``real8`` from 1e-15 to below 1e15 have the same
+        text on every brand; outside those ranges MySQL writes a value with an exponent,
+        which PostgreSQL's text never has.
 
         Parameters:
             column: The column, quoted.
