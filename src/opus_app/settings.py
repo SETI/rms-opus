@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 
 from opus_config import UNIX_SOCKET_PREFIX, get_config
+from opus_support import libpq_options
 
 _config = get_config()
 
@@ -415,26 +416,22 @@ LOGGING = {
 
 
 # The web application runs on either brand the loader accepts, so these lookups cannot
-# fail for a valid configuration; the import pipeline writes MySQL alone
-# (opus_import.importdb). MySQL's database is the configuration's schema. PostgreSQL
-# connects to the configuration's database and finds the OPUS tables in its schema, which
-# the connection's search_path names, so every unqualified table name resolves there.
+# fail for a valid configuration. MySQL's database is the configuration's schema.
+# PostgreSQL connects to the configuration's database and finds the OPUS tables in its
+# schema, which the connection's search_path names, so every unqualified table name
+# resolves there.
 _db_engines = {
     'MySQL': 'django.db.backends.mysql',
     'PostgreSQL': 'django.db.backends.postgresql',
 }
-
-#: The characters the server reads as separating ``options`` arguments, and its escape.
-_OPTIONS_ESCAPED = frozenset(' \t\n\v\f\r\\')
 
 
 def _search_path_option(schema: str) -> str:
     """Return libpq's ``options`` value that puts one schema alone on the search path.
 
     The schema is a quoted identifier, an embedded double quote doubled, since the copy
-    creates it quoted and its name is case-sensitive. The server splits ``options`` into
-    arguments at unescaped ASCII white space, reading a backslash as an escape, so each
-    backslash and ASCII white-space character of the setting is escaped with a backslash.
+    creates it quoted and its name is case-sensitive, escaped for ``options`` by
+    `opus_support.libpq_options`.
 
     Parameters:
         schema: The schema's name, which the configuration loader has checked is not empty.
@@ -442,9 +439,7 @@ def _search_path_option(schema: str) -> str:
     Returns:
         ``-c search_path=<quoted schema>``, escaped for ``options``.
     """
-    setting = 'search_path="' + schema.replace('"', '""') + '"'
-    escaped = ''.join('\\' + char if char in _OPTIONS_ESCAPED else char for char in setting)
-    return '-c ' + escaped
+    return libpq_options({'search_path': '"' + schema.replace('"', '""') + '"'})
 
 
 _db_connections: dict[str, dict[str, object]] = {

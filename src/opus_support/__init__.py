@@ -26,6 +26,7 @@ from opus_support.orbits import (
     format_cassini_orbit,
     parse_cassini_orbit,
 )
+from opus_support.postgresql import libpq_options, mysql_float
 from opus_support.sclk import (
     VOYAGER_PLANET_NAMES,
     VOYAGER_PLANET_PARTITIONS,
@@ -122,6 +123,8 @@ __all__ = [
     'get_valid_units',
     'is_valid_unit',
     'is_valid_unit_id',
+    'libpq_options',
+    'mysql_float',
     'parse_cassini_orbit',
     'parse_cassini_sclk',
     'parse_dms',

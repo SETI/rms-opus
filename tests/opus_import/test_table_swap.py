@@ -12,7 +12,9 @@ from typing import Any
 import pytest
 
 from opus_import import import_fault, table_swap
-from opus_import.importdb.super import ImportDBError, ImportDBSuper
+from opus_import.importdb.errors import ImportDBError
+from opus_import.importdb.settings import ConnectionSettings
+from opus_import.importdb.super import ImportDBSuper
 
 from .conftest import make_context
 
@@ -37,7 +39,9 @@ class _RecordingDB(ImportDBMySQL):
             lock_timeouts: How many ``RENAME TABLE`` attempts time out waiting for a
                 lock before one succeeds.
         """
-        ImportDBSuper.__init__(self, 'host', 'db', 'schema', 'user', 'password', logger=None)
+        ImportDBSuper.__init__(
+            self, ConnectionSettings('host', 'db', 'schema', 'user', 'password'), logger=None
+        )
         self._table_names = set(tables)
         self._table_info_cache = {}
         self.default_engine = 'INNODB'
@@ -273,6 +277,7 @@ def test_a_rename_with_no_attempts_is_refused_before_anything_changes(attempts: 
     with pytest.raises(ValueError, match='attempts must be at least 1'):
         db.rename_tables_atomically(
             [('partables__new', 'partables')],
+            schemas={},
             lock_wait_timeout_s=5,
             attempts=attempts,
         )

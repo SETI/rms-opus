@@ -30,13 +30,13 @@ def ci_config_path() -> Path:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Add the option that rewrites the obs field-value fixture.
+    """Add the options that rewrite the recorded fixtures.
 
-    It lives in the root conftest rather than beside the test that reads it because
+    They live in the root conftest rather than beside the tests that read them because
     pytest parses the command line before descending into a package, so an option
     declared in `tests/opus_import/conftest.py` is rejected outright by a bare
     ``pytest --regenerate-obs-values`` from the repository root -- the exact
-    invocation the fixture's regeneration workflow depends on.
+    invocation a fixture's regeneration workflow depends on.
 
     Parameters:
         parser: The pytest command-line parser.
@@ -47,4 +47,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help='Rewrite tests/opus_import/fixtures/obs_field_values.json '
         'from what the obs classes currently produce.',
+    )
+    parser.addoption(
+        '--regenerate-table-schema-record',
+        action='store_true',
+        default=False,
+        help='Rewrite tests/opus_import/fixtures/table_schema_record.json '
+        'from the packaged table schemas and SCHEMA_VERSION.',
     )
