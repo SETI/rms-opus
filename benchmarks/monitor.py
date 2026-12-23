@@ -126,6 +126,10 @@ def checkpoint_age(connection: Any) -> int | None:
 class _MemorySampler:
     """Samples the memory of this process's children, once a second, on a thread.
 
+    The owned servers and every process they started are left out, so that the figures
+    are the importers' alone: a server the harness starts is this process's child, and
+    PostgreSQL's backends and background processes are the postmaster's children.
+
     Given a probe, it also samples the server's checkpoint age on the same beat.
     """
 
@@ -137,7 +141,9 @@ class _MemorySampler:
         """Prepare to sample.
 
         Parameters:
-            excluded: Returns the process ids not to count (the owned servers).
+            excluded: Returns the process ids of the owned servers, which are not counted,
+                nor is any process they started (a PostgreSQL server's backends and
+                background processes).
             server_probe: Returns the server's checkpoint age, or None for no sample of
                 it; None for no probe.
         """
@@ -151,16 +157,23 @@ class _MemorySampler:
         self.samples = 0
 
     def _sample(self) -> None:
-        """Take one sample of every child process not excluded."""
+        """Take one sample of every child process but the servers and their descendants."""
         # psutil comes with the benchmarks extra only, so the unit tests, which run
         # without it, can import this module.
         import psutil
 
-        excluded = self._excluded()
+        servers = self._excluded()
         try:
             children = psutil.Process(os.getpid()).children(recursive=True)
         except psutil.Error:
             return
+        # Listed after this process's children, so that a server process among them is
+        # among its server's descendants too.
+        excluded = set(servers)
+        for pid in servers:
+            # A server that has exited has no descendants to leave out.
+            with contextlib.suppress(psutil.Error):
+                excluded.update(each.pid for each in psutil.Process(pid).children(recursive=True))
         tree_pss = 0
         for child in children:
             if child.pid in excluded:
@@ -241,7 +254,8 @@ class InvocationMonitor:
                 first bundle import starts its timing.
             timing_file: The file each invocation's ``--timing-json`` writes, or None
                 where the side has no such option.
-            excluded_pids: Returns the process ids the memory figures leave out.
+            excluded_pids: Returns the process ids of the owned servers, which the memory
+                figures leave out with every process each started.
             status_connection: Opens a connection to the server for the sampler to read
                 its checkpoint age through, one per invocation; None to sample memory
                 alone.

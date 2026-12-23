@@ -114,12 +114,32 @@ PINNED_ENVIRONMENT_DEFAULTS: dict[str, Any] = {
     'generation_update': None,
 }
 
-#: Pinned entries that only runs of one kind record, by that kind. A file whose earlier
-#: runs include runs of the kind and record no such entry held runs that recorded none, so
-#: the entry is compared as None there: a web run recording a ``web_measurement`` is
-#: refused beside web runs that recorded none, and accepted beside import runs alone; an
-#: ``import_measurement`` is refused beside import runs that recorded none.
-PINNED_BY_RUN_KIND = {'web_measurement': 'web', 'import_measurement': 'import'}
+#: The kinds of run ``bench_import`` records, every one with an ``import_measurement``:
+#: full, profiled, unfinalized and warm-up imports, finalize-only and reuse runs,
+#: registration and the workers sweep.
+IMPORT_COMMAND_KINDS = frozenset(
+    {
+        'import',
+        'import_profile',
+        'import_unfinalized',
+        'import_warmup',
+        'finalize',
+        'import_reuse',
+        'register',
+        'import_sweep',
+    }
+)
+
+#: Pinned entries that only runs of some kinds record, by those kinds. A file whose
+#: earlier runs include runs of one of the kinds and record no such entry held runs that
+#: recorded none, so the entry is compared as None there: a web run recording a
+#: ``web_measurement`` is refused beside web runs that recorded none, and accepted beside
+#: import runs alone; a run of an import command recording an ``import_measurement`` is
+#: refused beside runs of any import command that recorded none.
+PINNED_BY_RUN_KIND: dict[str, frozenset[str]] = {
+    'web_measurement': frozenset({'web'}),
+    'import_measurement': IMPORT_COMMAND_KINDS,
+}
 
 #: Settings of a MySQL result's ``server_settings`` held to one value as the entries above
 #: are: the buffer pool's size, which a server started in its memory scope has smaller
@@ -129,13 +149,17 @@ PINNED_BY_RUN_KIND = {'web_measurement': 'web', 'import_measurement': 'import'}
 #: (``benchmarks.web_brands.check_brands``). A PostgreSQL result records none of them.
 PINNED_SERVER_SETTINGS = ('innodb_buffer_pool_size',)
 
-#: Environment entries two compared results must share.
+#: Environment entries two compared results must share where both record them. Among them
+#: is the memory limit the imports' server was held to (``import_measurement``), which the
+#: buffer pool's size does not tell apart: at a budget of 4 GiB or less a server in its
+#: scope and one without it have one pool size, and a PostgreSQL result records no pool.
 MATCHING_ENVIRONMENT_KEYS = (
     'server_model',
     'server_owned',
     'cache_backend',
     'brand',
     'concurrency_users',
+    'import_measurement',
 )
 
 _RESULT_NAME = re.compile(
@@ -348,7 +372,7 @@ def merge_environment(
             continue
         if key in existing:
             was = existing[key]
-        elif key in PINNED_BY_RUN_KIND and PINNED_BY_RUN_KIND[key] in earlier_kinds:
+        elif key in PINNED_BY_RUN_KIND and len(PINNED_BY_RUN_KIND[key] & earlier_kinds) > 0:
             was = None
         elif len(earlier_kinds) > 0 and key in PINNED_ENVIRONMENT_DEFAULTS:
             was = PINNED_ENVIRONMENT_DEFAULTS[key]

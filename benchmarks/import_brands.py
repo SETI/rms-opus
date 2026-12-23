@@ -211,12 +211,21 @@ def render_import_brands(results: Sequence[tuple[Path, Mapping[str, Any]]]) -> s
         one server holds, by kind.
 
     Raises:
-        ResultError: If the files are not sessions of one comparison, or a file's imports
-            were held to no memory scope.
+        ResultError: If the files are not sessions of one comparison, a file records
+            `MEASUREMENT_KEY` as anything but an object, or a file's imports were held to
+            no memory scope.
     """
     for path, content in results:
-        measurement = content['environment'].get(MEASUREMENT_KEY)
-        if isinstance(measurement, dict) and measurement.get(SCOPE_LIMIT) is None:
+        environment = content['environment']
+        if MEASUREMENT_KEY not in environment:
+            continue
+        measurement = environment[MEASUREMENT_KEY]
+        if not isinstance(measurement, dict):
+            raise ResultError(
+                f'{path.name} records {MEASUREMENT_KEY} as {measurement!r}, not as an object '
+                f'naming {SCOPE_LIMIT}'
+            )
+        if measurement.get(SCOPE_LIMIT) is None:
             raise ResultError(
                 f'{path.name} holds imports held to no memory scope: time MySQL for a '
                 f'comparison with {SCOPED_BY}'

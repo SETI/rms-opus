@@ -1,5 +1,6 @@
 """The result-file schema, its labels, and the statistics every comparison rests on."""
 
+import ast
 import json
 import math
 import re
@@ -267,6 +268,69 @@ def test_a_web_measurement_is_refused_beside_web_runs_that_recorded_none(
     results.append_runs(label, {'git_sha': 'abc'}, [_run('import'), _run()])
     with pytest.raises(ResultError, match='web_measurement was None and is now'):
         results.append_runs(label, {'git_sha': 'abc', 'web_measurement': _SCOPED}, [_run()])
+
+
+@pytest.mark.parametrize('earlier', sorted(results.IMPORT_COMMAND_KINDS))
+def test_an_import_measurement_is_refused_beside_any_import_commands_runs_that_recorded_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, earlier: str
+) -> None:
+    """A scoped finalize-only run is not added to a file whose warm-up, unfinalized or
+    other import command's runs recorded no scope."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-18', 'PR-PG', 'before', 'test', 'mysql', 'a')
+    results.append_runs(label, {'git_sha': 'abc'}, [_run(earlier)])
+    scoped = {'server_scope_memory_max_bytes': 24 << 30}
+    with pytest.raises(ResultError, match='import_measurement was None and is now'):
+        results.append_runs(
+            label, {'git_sha': 'abc', 'import_measurement': scoped}, [_run('finalize')]
+        )
+
+
+def test_an_import_measurement_is_accepted_beside_web_runs_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Web runs record no import measurement, so the first import beside them adds one."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-18', 'PR-PG', 'before', 'test', 'mysql', 'a')
+    results.append_runs(label, {'git_sha': 'abc'}, [_run()])
+    scoped = {'server_scope_memory_max_bytes': 24 << 30}
+    path = results.append_runs(label, {'import_measurement': scoped}, [_run('import')])
+    assert json.loads(path.read_text())['environment']['import_measurement'] == scoped
+
+
+def _recorded_kinds(tree: ast.AST) -> set[str]:
+    """Return every run kind a module's code names: in a ``new_run`` call, assigned to a
+    run's ``kind`` or to a variable ``kind``."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, 'id', None) == 'new_run':
+            named = node.args
+        elif isinstance(node, ast.Assign) and any(
+            (isinstance(target, ast.Name) and target.id == 'kind')
+            or (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.slice, ast.Constant)
+                and target.slice.value == 'kind'
+            )
+            for target in node.targets
+        ):
+            named = [node.value]
+        else:
+            continue
+        found |= {
+            item.value
+            for value in named
+            for item in ast.walk(value)
+            if isinstance(item, ast.Constant) and isinstance(item.value, str)
+        }
+    return found
+
+
+def test_every_kind_the_import_command_records_pins_its_measurement() -> None:
+    """The kinds are read from ``bench_import``'s code, so a new one cannot be left out."""
+    source = Path(results.__file__).with_name('bench_import.py').read_text(encoding='utf-8')
+    assert _recorded_kinds(ast.parse(source)) == results.IMPORT_COMMAND_KINDS
+    assert results.PINNED_BY_RUN_KIND['import_measurement'] == results.IMPORT_COMMAND_KINDS
 
 
 def test_web_runs_that_planted_another_number_of_rows_are_refused_within_a_file(

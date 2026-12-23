@@ -172,6 +172,17 @@ def test_a_mysql_session_outside_its_scope_is_refused(
         _render(results)
 
 
+@pytest.mark.parametrize('measurement', [None, [100], 100])
+def test_a_measurement_that_is_no_object_is_refused(measurement: Any) -> None:
+    """Both files recording one malformed entry are refused, not compared until they fail."""
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [10.0], import_measurement=measurement)),
+        (_path('postgresql', 'p1'), _result('postgresql', [20.0], import_measurement=measurement)),
+    ]
+    with pytest.raises(ResultError, match=r'm1\.json records import_measurement as .*, not as an'):
+        _render(results)
+
+
 def test_a_scope_recorded_by_web_runs_alone_is_not_an_imports() -> None:
     """A file whose web runs record the scope, and whose imports record none, is refused."""
     mysql = _result('mysql', [10.0])

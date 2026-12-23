@@ -580,8 +580,10 @@ cache, so each of its runs reads them from disk alike, and it has no warm-up.
 
 Each invocation's wall-clock and memory are recorded -- each process's peak resident set
 and the peak, over once-a-second samples, of the process tree's summed proportional set
-size -- with the step timings the invocation writes through ``--timing-json``
-(:ref:`dev_guide_import_running`), and the server's counters over the run.
+size, the owned server and every process it started left out, so that a PostgreSQL
+server's backends are not counted as the import's -- with the step timings the
+invocation writes through ``--timing-json`` (:ref:`dev_guide_import_running`), and the
+server's counters over the run.
 
 Some of those counters show whether a run reached the server's **sustained write limit**:
 the bytes written to data files and to the redo log, the pages flushed, and the waits for
@@ -1519,7 +1521,8 @@ prints each metric's medians, change, spreads, maxima, floor (as a fraction and 
 metric's units) and verdict, for every target and guard, every metric only one side
 holds, and every other metric whose change is larger than its floor; it says how many it
 left out, and ``--all`` prints them too. ``compare`` refuses two results whose server model, server
-ownership, cache backend, brand, concurrent users or MySQL buffer pool size differ, two of different scales, the after file given
+ownership, cache backend, brand, concurrent users, MySQL buffer pool size or imports'
+memory limit (``import_measurement``) differ, two of different scales, the after file given
 first, a target neither file holds, and a floors file of another scale or brand. Its
 module docstring defines the statistics:
 medians over runs, the spread as the range over the median, the change relative to the
@@ -2393,11 +2396,14 @@ roles, other schemas, languages, access methods, foreign servers, subscriptions,
 triggers, and a publication's own settings beyond what it publishes.
 
 Each definition is the server's own text read with the schema alone on the search path
-and the schema's own qualification taken out wherever it qualifies a name, so two
-schemas of different names that hold the same objects read the same; a string literal, a
-quoted identifier and a dollar-quoted body keep their text, so a literal naming either
-schema is compared as written. The rows are compared per table by their count, a digest
-of the rows and, per column, the count of NULLs and a digest of the values. Each value is
+and the schema's own qualification taken out, so two schemas of different names that
+hold the same objects read the same. What is taken out is every identifier spelled as
+the schema's name and followed by a dot, whatever it names: a table or an alias named as
+one of the two schemas loses its qualification in that schema alone, and the two then
+read apart. A string literal, a quoted identifier and a dollar-quoted body keep their
+text, so a literal naming either schema is compared as written. The rows are compared
+per table by their count, a digest of the rows and, per column, the count of NULLs and a
+digest of the values. Each value is
 rendered as text by its type, so that two values render alike exactly when the type's
 own equality holds between them, but for the floating-point types and ``json``: an
 integer as its digits; a ``real`` widened to ``double precision`` and, like a ``double

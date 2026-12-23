@@ -202,7 +202,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             first, second, plans, comparison = compare_schemas(
                 server, args.first, args.second, data=not args.structure_only
             )
-    except (ServerError, ValueError, psycopg.Error) as error:
+    except (ServerError, ValueError, OSError, psycopg.Error) as error:
+        # An OSError is a file the command cannot read, the server file among them.
         sys.stderr.write(f'{parser.prog}: {error}\n')
         return REFUSED_EXIT
     sys.stdout.write(render_report(first, second, comparison))

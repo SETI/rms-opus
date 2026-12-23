@@ -125,13 +125,21 @@ def base_type(type_: str) -> str:
     return ' '.join(_MODIFIER.sub('', type_).split())
 
 
+#: A type's name as ``format_type`` writes one that needs quoting: in double quotes, each
+#: quote in it doubled.
+_QUOTED_NAME = re.compile(r'"((?:[^"]|"")*)"')
+
+
 def render(expression: str, type_: str, enums: Collection[str]) -> str:
     """Return the text a value is digested as.
 
     Parameters:
         expression: The SQL giving the value.
-        type_: Its type, as ``format_type`` writes it.
-        enums: The enum types of the schema, which render as their labels.
+        type_: Its type, as ``format_type`` writes it: a type of the schema, which is on
+            the search path, without the schema, and quoted where its name needs it
+            (``"State"``).
+        enums: The enum types of the schema, by their names as the catalog holds them
+            (``State``), which render as their labels.
 
     Returns:
         The SQL giving the rendered text.
@@ -140,7 +148,8 @@ def render(expression: str, type_: str, enums: Collection[str]) -> str:
         ValueError: For a type no rule renders.
     """
     name = base_type(type_)
-    if name in enums:
+    quoted = _QUOTED_NAME.fullmatch(type_)
+    if (name if quoted is None else quoted.group(1).replace('""', '"')) in enums:
         return f'({expression})::text'
     if name not in _RENDERINGS:
         raise ValueError(f'no rule renders a value of type {type_}')

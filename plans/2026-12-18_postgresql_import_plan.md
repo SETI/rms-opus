@@ -785,7 +785,9 @@ wrote it.
   PostgreSQL / MySQL, every headline metric apart by `compare --brands`: import 0.939
   (380.7 s, 405.6 s), bundle imports 0.951, finalization 0.812, incremental 0.807, the
   largest bundle alone 0.954; the server scope's peak 0.408, the import tree's PSS 1.27,
-  the schema's bytes 1.001.
+  the schema's bytes 1.001. (The PSS on PostgreSQL counted the server's backends with
+  the importer, which a review of the harness found later; the gate report says so
+  beside each such figure.)
 - **ID9.** The WAL a test-scale import writes: 823 to 833 MB across the three
   PostgreSQL sessions, against MySQL's redo log 560 to 562 MB.
 - **PostgreSQL 19.0**: the four layer tests and the whole suite pass (294 passed, 5
@@ -1369,8 +1371,10 @@ the parallel sequence is to be timed on PostgreSQL.
   bundle registry read from the PostgreSQL schema; each queue importer's configuration
   names the server the run writes to, which it had not. A MySQL server started in its
   memory scope has five eighths of the budget as its buffer pool; one started without
-  the scope keeps three quarters. The pool's size is held to one value within a result
-  file, between compared results and among one server's sessions.
+  the scope keeps three quarters. The pool's size is held to one value among one
+  server's sessions of a comparison of brands, and within a result file and between
+  compared results where both record one: a run or a pair is refused when both record a
+  pool size and the two differ, and a result that records none is not checked.
 - `dc35e296`: the fixes of the reviews. CodeRabbit and astra both found that a command
   which records the server's settings and then restarts it could record one pool and
   measure with another; every such command now refuses that server. astra found that

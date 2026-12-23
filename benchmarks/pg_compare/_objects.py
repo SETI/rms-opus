@@ -108,8 +108,10 @@ _DEFINITIONS = {
         "|| CASE WHEN c.relispopulated THEN '' ELSE ' WITH NO DATA' END "
         "WHEN c.relkind IN ('i', 'I') THEN pg_get_indexdef(c.oid) "
         "WHEN c.relkind = 'f' THEN '(' || coalesce((SELECT string_agg(quote_ident(a.attname) "
-        "|| ' ' || format_type(a.atttypid, a.atttypmod), ', ' ORDER BY a.attnum) "
-        'FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), '
+        "|| ' ' || format_type(a.atttypid, a.atttypmod) "
+        "|| coalesce(' DEFAULT ' || pg_get_expr(d.adbin, d.adrelid), ''), ', ' ORDER BY a.attnum) "
+        'FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum '
+        'WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), '
         "'') || ') SERVER ' || (SELECT s.srvname FROM pg_foreign_table ft "
         'JOIN pg_foreign_server s ON s.oid = ft.ftserver WHERE ft.ftrelid = c.oid) '
         "|| coalesce(' OPTIONS ' || (SELECT ft.ftoptions::text FROM pg_foreign_table ft "

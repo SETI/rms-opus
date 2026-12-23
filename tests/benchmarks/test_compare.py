@@ -300,7 +300,8 @@ def test_skipped_steps_are_printed_under_the_table() -> None:
 
 @pytest.mark.parametrize('key', results.MATCHING_ENVIRONMENT_KEYS)
 def test_results_measured_differently_are_refused(key: str) -> None:
-    """Two server models, ownerships, cache backends, brands or user counts are not compared."""
+    """Two server models, ownerships, cache backends, brands, user counts or imports' memory
+    limits are not compared."""
     before = _result([{'a_s': 1.0}], environment={key: 'one'})
     after = _result([{'a_s': 1.0}], environment={key: 'two'})
     with pytest.raises(ResultError, match=f'differ in {key}'):
@@ -317,6 +318,31 @@ def test_results_on_two_buffer_pool_sizes_are_refused() -> None:
     )
     with pytest.raises(ResultError, match='differ in innodb_buffer_pool_size'):
         compare.render(before, after, None)
+
+
+def _import_environment(scope: int | None) -> dict[str, Any]:
+    """Return the environment of MySQL imports at a 4 GiB budget, in its scope or not."""
+    return {
+        'server_settings': {'innodb_buffer_pool_size': str(2 << 30)},
+        'import_measurement': {'server_scope_memory_max_bytes': scope},
+    }
+
+
+def test_imports_under_two_memory_limits_and_one_pool_size_are_refused() -> None:
+    """At a budget whose pool is one size in the scope and out of it, the limit tells the
+    two servers apart."""
+    before = _result([{'a_s': 1.0}], environment=_import_environment(4 << 30))
+    after = _result([{'a_s': 1.0}], environment=_import_environment(None))
+    with pytest.raises(ResultError, match='differ in import_measurement'):
+        compare.render(before, after, None)
+
+
+@pytest.mark.parametrize('scope', [4 << 30, None])
+def test_imports_under_one_memory_limit_are_compared(scope: int | None) -> None:
+    """Two results whose imports were held alike are compared."""
+    before = _result([{'a_s': 1.0}], environment=_import_environment(scope))
+    after = _result([{'a_s': 1.0}], environment=_import_environment(scope))
+    assert '| Metric |' in compare.render(before, after, None)
 
 
 def test_two_agreeing_sessions_give_the_larger_spread() -> None:

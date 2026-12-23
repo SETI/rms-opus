@@ -5,6 +5,12 @@ that is the schema's name and is followed by a dot loses the two: a string liter
 (``'...'``, with ``E'...'``'s backslash escapes), a quoted identifier (``"..."``), a
 dollar-quoted body (``$tag$...$tag$``) and a longer word that ends in the schema's name
 are kept as they are.
+
+What the identifier names is not read: every identifier spelled as the schema's name and
+followed by a dot is taken out, whether it qualifies a name with the schema or is a table,
+an alias or any other name that qualifies the next. So in a schema ``a``, a view's
+``a.x`` over a table aliased ``a`` loses its ``a.`` as a schema's qualification would,
+and in a schema of another name keeps it.
 """
 
 from __future__ import annotations

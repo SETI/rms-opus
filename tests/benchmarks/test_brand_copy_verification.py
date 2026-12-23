@@ -325,7 +325,7 @@ def test_each_missing_or_unfinished_object_is_named() -> None:
                 ('obs_child__pkey', True, True, 'btree', ['opus_id']),
                 ('obs_child__opus_id__key', False, True, 'btree', ['opus_id']),
             ],
-            'pg_constraint': [('obs_child__id__fkey', False)],
+            'pg_constraint': [('obs_child', 'obs_child__id__fkey', False)],
             'pg_views': [],
         }
     )
@@ -333,7 +333,7 @@ def test_each_missing_or_unfinished_object_is_named() -> None:
         'postgresql: no index obs_child__opus_id__key__upper',
         'postgresql: no index obs_child__pkey__upper',
         'postgresql: index obs_child__opus_id__key is not unique',
-        'postgresql: foreign key obs_child__id__fkey is not validated',
+        'postgresql: foreign key obs_child.obs_child__id__fkey is not validated',
         'postgresql: no view v',
     ]
 
@@ -356,7 +356,7 @@ def test_a_complete_copy_has_no_structure_problem() -> None:
     catalog = _Catalog(
         {
             'pg_index': _index_rows(['upper(opus_id::text)']),
-            'pg_constraint': [('obs_child__id__fkey', True)],
+            'pg_constraint': [('obs_child', 'obs_child__id__fkey', True)],
             'pg_views': [('v',)],
         }
     )
@@ -368,7 +368,7 @@ def test_a_twin_of_another_definition_is_named() -> None:
     catalog = _Catalog(
         {
             'pg_index': _index_rows(['opus_id'], method='hash'),
-            'pg_constraint': [('obs_child__id__fkey', True)],
+            'pg_constraint': [('obs_child', 'obs_child__id__fkey', True)],
             'pg_views': [('v',)],
         }
     )
@@ -377,6 +377,51 @@ def test_a_twin_of_another_definition_is_named() -> None:
         'postgresql: index obs_child__opus_id__key__upper indexes (opus_id), not (upper("opus_id"))',
         'postgresql: index obs_child__pkey__upper is a hash index, not btree',
         'postgresql: index obs_child__pkey__upper indexes (opus_id), not (upper("opus_id"))',
+    ]
+
+
+def _referencing(name: str, column: str, second: str) -> Table:
+    """Return a table whose `column` refers to ``parent``, led by a key on it and `second`."""
+    columns = (
+        _ID,
+        *(Column(each, 'int unsigned', 'int', nullable=False) for each in (column, second)),
+    )
+    return Table(
+        name=name,
+        columns=tuple(dict.fromkeys(columns)),
+        primary_key=('id',),
+        keys=(Key(column, False, (KeyPart(column), KeyPart(second))),),
+        foreign_keys=(ForeignKey(column, (column,), 'parent', ('id',), 'CASCADE', 'RESTRICT'),),
+        auto_increment=None,
+        create_statement='',
+        rows=1,
+    )
+
+
+def test_a_foreign_key_is_found_on_its_own_table_not_by_its_name_alone() -> None:
+    """``a__b(c)`` and ``a(b__c)`` both name their key ``a__b__c__fkey``: the one key the
+    catalog holds, on ``a__b``, does not stand for ``a``'s too. Their keys' indexes are
+    named apart, as the layout requires."""
+    tables = (_referencing('a__b', 'c', 'id'), _referencing('a', 'b__c', 'x'))
+    definition = SchemaDefinition('s', 'utf8mb4', 'utf8mb4_0900_ai_ci', '8.4', tables, ())
+    not_text = {'order': 'not_text', 'nullable': False}
+    profile = TextProfile.from_json(
+        json.dumps(
+            {
+                'schema': 's',
+                'tables': {
+                    'a__b': {'id': not_text, 'c': not_text},
+                    'a': {'id': not_text, 'b__c': not_text, 'x': not_text},
+                },
+            }
+        )
+    )
+    catalog = _Catalog(
+        {'pg_index': [], 'pg_constraint': [('a__b', 'a__b__c__fkey', True)], 'pg_views': []}
+    )
+    problems = postgres_structure_problems(catalog, 'db', definition, profile)  # type: ignore[arg-type]  # a catalog stand-in
+    assert [line for line in problems if 'foreign key' in line] == [
+        'postgresql: no foreign key a.a__b__c__fkey'
     ]
 
 

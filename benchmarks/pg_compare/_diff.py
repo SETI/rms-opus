@@ -393,10 +393,24 @@ def compare_snapshots(first: SchemaSnapshot, second: SchemaSnapshot) -> Comparis
     Returns:
         Every difference outside the classes of expected difference, and what each class
         left out or ruled on.
+
+    Raises:
+        ValueError: If a table both hold had its rows read in one snapshot alone, as when
+            one was read without its rows: its rows would be compared with nothing.
     """
     comparison = Comparison()
     first_tables = _compared(comparison, first.schema, 'table', first.tables)
     second_tables = _compared(comparison, second.schema, 'table', second.tables)
+    one_sided = sorted(
+        name
+        for name in set(first_tables) & set(second_tables)
+        if (name in first.data) != (name in second.data)
+    )
+    if len(one_sided) > 0:
+        raise ValueError(
+            f'the rows of {", ".join(one_sided)} were read in one snapshot alone: read both '
+            'with their rows or both without'
+        )
     first_views = _compared(comparison, first.schema, 'view', first.views)
     second_views = _compared(comparison, second.schema, 'view', second.views)
     for name in _keyed(comparison, 'table', '', first_tables, second_tables):

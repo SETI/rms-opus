@@ -10,13 +10,14 @@ import argparse
 import contextlib
 import datetime
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
 
-from benchmarks import bench_import, import_postgresql, opus_config_file
+from benchmarks import bench_import, import_postgresql, monitor, opus_config_file
 from benchmarks.app_servers import ServerError
 from benchmarks.bench_import import ImportBench
 from benchmarks.bench_server import GIB
@@ -130,8 +131,54 @@ def test_the_client_environment_reaches_the_owned_server_alone(
     """Every PG variable is removed and the port set to the owned server's."""
     monkeypatch.setenv('PGHOST', 'elsewhere')
     monkeypatch.setenv('PGPORT', '1')
+    # Each PG variable the process already had is put back when the test ends.
+    for name in [name for name in os.environ if name.startswith('PG')]:
+        monkeypatch.setenv(name, os.environ[name])
     import_postgresql.set_client_environment()
     assert ('PGHOST' in os.environ, os.environ['PGPORT']) == (False, str(PORT))
+
+
+class _Process:
+    """A process of a stand-in process table, which maps each pid to its children's."""
+
+    table: ClassVar[dict[int, list[int]]] = {}
+
+    def __init__(self, pid: int) -> None:
+        """Stand for one process."""
+        self.pid = pid
+
+    def children(self, *, recursive: bool) -> list[_Process]:
+        """Return its descendants, depth first."""
+        assert recursive
+        found = []
+        for child in self.table.get(self.pid, []):
+            found += [_Process(child), *_Process(child).children(recursive=True)]
+        return found
+
+
+def test_the_servers_processes_are_left_out_of_the_importers_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The postmaster is this process's child and its backends are its own: none is counted,
+    nor is the peak resident set any of theirs."""
+    importer, worker, postmaster, backend, checkpointer = 10, 11, 20, 21, 22
+    monkeypatch.setattr(
+        _Process,
+        'table',
+        {
+            os.getpid(): [importer, postmaster],
+            importer: [worker],
+            postmaster: [backend, checkpointer],
+        },
+    )
+    monkeypatch.setitem(sys.modules, 'psutil', SimpleNamespace(Process=_Process, Error=OSError))
+    figures = {importer: 100, worker: 50, postmaster: 6000, backend: 7000, checkpointer: 8000}
+    monkeypatch.setattr(
+        monitor, 'read_kb', lambda path, key: figures[int(path.parent.name)] + (key == 'VmHWM')
+    )
+    sampler = monitor._MemorySampler(lambda: {postmaster})
+    sampler._sample()
+    assert (sampler.peak_tree_pss_kb, max(sampler._peak_hwm.values())) == (150, 101)
 
 
 def _target(**changes: Any) -> PostgresTarget:

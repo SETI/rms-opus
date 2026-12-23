@@ -49,6 +49,9 @@ GENERATED_KINDS = {'s': 'STORED', 'v': 'VIRTUAL'}
 #: ``pg_policy.polcmd``, as a policy's definition writes it.
 POLICY_COMMANDS = {'r': 'SELECT', 'a': 'INSERT', 'w': 'UPDATE', 'd': 'DELETE', '*': 'ALL'}
 
+#: What `_POLICIES` reads a policy's role 0, every role, as. The server reserves the name.
+PUBLIC_ROLE = 'public'
+
 #: The attribute option key the server reserves for a column's version, which it sets
 #: itself when the column is made (``ATTRIBUTE_VERSION_ATTOPTION`` of its
 #: ``catalog/pg_attribute.h``): the same column made at two moments has two values, and
@@ -372,9 +375,12 @@ def _relation_objects(
     relations, each kind by relation."""
     policies = []
     for relid, name, command, permissive, roles, using, check in rows(connection, _POLICIES, [oid]):
+        # Each role is quoted, so that two roles and one role whose name holds ", " read
+        # apart; ``public``, which no role may be named, stands for every role.
+        to = ', '.join(role if role == PUBLIC_ROLE else quote_identifier(role) for role in roles)
         definition = (
             f'FOR {POLICY_COMMANDS[str(command)]} '
-            f'AS {"PERMISSIVE" if permissive else "RESTRICTIVE"} TO {", ".join(roles)}'
+            f'AS {"PERMISSIVE" if permissive else "RESTRICTIVE"} TO {to}'
             + ('' if using is None else f' USING ({unqualified(str(using), quoted)})')
             + ('' if check is None else f' WITH CHECK ({unqualified(str(check), quoted)})')
         )

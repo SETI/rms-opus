@@ -63,6 +63,23 @@ def test_each_type_renders_by_its_rule(type_: str, expected: str) -> None:
     assert render('t.c', type_, {'obs_pds__state'}) == expected
 
 
+@pytest.mark.parametrize(
+    ('type_', 'enum'),
+    [('"State"', 'State'), ('"a ""b"""', 'a "b"'), ('"select"', 'select'), ('state', 'state')],
+)
+def test_an_enum_renders_as_its_label_whether_its_name_is_quoted_or_not(
+    type_: str, enum: str
+) -> None:
+    """``format_type`` quotes a name that needs it; the catalog holds the name as it is."""
+    assert render('t.c', type_, {enum}) == '(t.c)::text'
+
+
+def test_a_quoted_name_is_no_built_in_type() -> None:
+    """A type of the schema named as a built-in one is no enum and has no rule."""
+    with pytest.raises(ValueError, match='no rule renders a value of type "integer"'):
+        render('t.c', '"integer"', ())
+
+
 def test_a_type_without_a_rule_is_refused() -> None:
     """A column no rule renders stops the reading rather than being skipped."""
     with pytest.raises(ValueError, match='no rule renders a value of type point'):

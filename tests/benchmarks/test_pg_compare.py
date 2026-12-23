@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from benchmarks.brand_copy._record import completion_record
-from benchmarks.pg_compare import _cli, compare_snapshots
+from benchmarks.pg_compare import _catalog, _cli, compare_snapshots
 from benchmarks.pg_compare._cli import parse_side, render_report, report_json
 from benchmarks.pg_compare._model import (
     ColumnDigest,
@@ -680,3 +680,67 @@ def test_a_report_that_cannot_be_written_is_the_refused_exit(
         assert captured.err.startswith(
             f'python -m benchmarks.pg_compare: cannot write the report {report}: '
         )
+
+
+def test_a_server_file_that_cannot_be_read_is_the_refused_exit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A missing ``--server-file`` refuses the comparison, which is not a difference found."""
+    missing = tmp_path / 'server.toml'
+    status = _cli.main(['opus:copy', 'opus:direct', '--server-file', str(missing)])
+    captured = capsys.readouterr()
+    assert status == _cli.REFUSED_EXIT
+    assert captured.err.startswith('python -m benchmarks.pg_compare: ')
+    assert str(missing) in captured.err
+
+
+@pytest.mark.parametrize('unread', [0, 1])
+def test_rows_read_in_one_snapshot_alone_are_refused(unread: int) -> None:
+    """A snapshot read without its rows compared with one read with them is refused, not
+    found equal over rows never compared."""
+    snapshots = [_snapshot(), _snapshot('direct')]
+    snapshots[unread] = dataclasses.replace(snapshots[unread], data={})
+    with pytest.raises(ValueError, match='the rows of obs_pds were read in one snapshot alone'):
+        compare_snapshots(*snapshots)
+
+
+def test_snapshots_both_read_without_their_rows_are_compared() -> None:
+    """The structure alone is compared when neither snapshot holds rows."""
+    assert compare_snapshots(_snapshot(data={}), _snapshot('direct', data={})).equal
+
+
+def test_a_foreign_tables_columns_are_read_with_their_defaults() -> None:
+    """Two foreign tables whose columns differ in a default alone are defined apart: each
+    column is written with its type and, where it has one, its default."""
+    statement = _DEFINITIONS['pg_class']
+    assert "|| coalesce(' DEFAULT ' || pg_get_expr(d.adbin, d.adrelid), '')" in statement
+    assert 'LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum' in statement
+
+
+class _Policies:
+    """A connection whose schema's one table holds one policy for the roles given."""
+
+    def __init__(self, roles: list[str]) -> None:
+        """Hold the policy's roles."""
+        self.roles = roles
+
+    def execute(self, statement: str, _parameters: Any = None) -> _Policies:
+        """Remember whether the policies are asked for."""
+        self.policies = 'pg_policy' in statement
+        return self
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        """Return the policy, or nothing of any other catalog."""
+        return [(1, 'p', 'r', True, self.roles, 'true', None)] if self.policies else []
+
+
+def _policy(roles: list[str]) -> str:
+    """Return the definition the catalog reader gives a policy for the roles."""
+    read = _catalog._relation_objects(_Policies(roles), 7, 'copy')  # type: ignore[arg-type]  # a catalog stand-in
+    return read['policies'][1]['p'].definition
+
+
+def test_the_roles_of_a_policy_are_read_apart_from_one_role_named_as_their_list() -> None:
+    """Two roles are not one role whose name is theirs joined; every role is ``public``."""
+    assert _policy(['analyst', 'ops']) != _policy(['analyst, ops'])
+    assert _policy(['public']) == 'FOR SELECT AS PERMISSIVE TO public USING (true)'

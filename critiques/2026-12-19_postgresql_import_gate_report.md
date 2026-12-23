@@ -257,6 +257,14 @@ These are indicative only:
 - The result files of these sessions predate the `import_measurement` entry a
   comparison of the brands now requires, so `compare --brands` refuses them; the
   figures above were rendered before it did.
+- **The importer's memory on PostgreSQL counts the server's processes.** The harness
+  starts the server as its own child, and the sampler left out the postmaster alone,
+  so the PostgreSQL figure sums the importer with the server's backends and background
+  processes, each backend with its share of the shared buffers. A MySQL server is one
+  process and was left out whole. The ratio of 1.27 therefore does not compare the two
+  importers, and what part of the PostgreSQL figure is the server's cannot be read
+  back from the result files. The sampler now leaves out a server's whole process
+  tree; the sessions were not run again.
 
 ## Complete scale
 
@@ -315,6 +323,11 @@ What these figures can and cannot bear:
   the same limit on both and so refuses the pair; the table is rendered from the two
   result files by a script in the evidence directory that uses the harness's own
   summary functions.
+- **The importer's memory on PostgreSQL counts the server's processes**, as at test
+  scale, so the ratio of 1.62 does not compare the two importers. The largest single
+  process the PostgreSQL session recorded was 6.26 GiB resident, on a server with 6 GiB
+  of shared buffers: the size of a backend that has touched every one of them, not of
+  an importer. The MySQL session's largest was 3.49 GiB.
 - **One process.** Neither session ran the sequence production runs, `opus_import_all`
   with several importers at once; the next section does.
 - **The load at the start.** The gate opened at a one-minute load of 1.18 for MySQL
@@ -335,8 +348,10 @@ limited mode is to leave room for the key builds, and that the same sizing is no
 risk in production. A MySQL server started in its memory scope now has five eighths of
 the budget as its buffer pool, 15 GiB of 24, and the scope's limit is the budget as
 before; a server started without the scope keeps three quarters. The buffer pool's
-size is held to one value within a result file and between compared results, and a
-command that restarts the server refuses one whose pool its restarts would change.
+size is held to one value within a result file and between compared results where both
+record one: a run is refused a file, and a pair a comparison, when both record a pool
+size and the two differ, and a result that records none is not checked. A command that
+restarts the server refuses one whose pool its restarts would change.
 
 ## Complete scale with six importers
 
@@ -385,6 +400,13 @@ What these figures can and cannot bear:
   limit and with the 18 GiB pool, spent 1,232 s in its finalization.
 - **The untimed session is not a figure.** It took 2,359 s on a 6 GiB server beside
   other work.
+- **The importers' memory on PostgreSQL counts the server's processes**, as in the
+  sessions above, so the ratio of 1.12 does not compare the importers. The untimed
+  session, whose server had 1.5 GiB of shared buffers where the timed one had 6 GiB,
+  recorded 1.817e+07 kB by the same sampler, against MySQL's 1.815e+07 kB, and a
+  largest single process of 1.93 GiB against MySQL's 1.97 GiB. That is what the two
+  would show if the importers took the same memory on both brands and the difference
+  were the server's; it is one untimed session and does not measure it.
 
 **Equality.** An import by several importers numbers its mult ids in the order the
 values arrive, so the comparer, which compares ids, reports it different from an

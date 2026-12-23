@@ -333,7 +333,9 @@ def postgres_structure_problems(
     names every object: each of its indexes must exist under its name, a unique one
     unique; each ``upper()`` twin must exist as a B-tree indexing, at each position, what
     the layout gives that position (`index_definition_problems`); each foreign key must
-    be a validated constraint, and each view must exist; every index must be valid.
+    be a validated constraint of its own table, by the table's name and its own, since
+    PostgreSQL names a constraint within its table and two tables' generated names can
+    be one; each view must exist; every index must be valid.
 
     Parameters:
         server: The owned PostgreSQL server, running.
@@ -343,7 +345,8 @@ def postgres_structure_problems(
         layout: The application layout the copy was loaded in, or None.
 
     Returns:
-        One line per problem, naming the copy (``postgresql``) and the object.
+        One line per problem, naming the copy (``postgresql``) and the object, a foreign
+        key as ``table.name``.
     """
     schema = definition.schema
     with server.connect(database) as connection:
@@ -356,9 +359,10 @@ def postgres_structure_problems(
             [schema],
         ).fetchall()
         foreign = {
-            str(name): bool(validated)
-            for name, validated in connection.execute(
-                'SELECT co.conname, co.convalidated FROM pg_constraint co '
+            f'{table}.{name}': bool(validated)
+            for table, name, validated in connection.execute(
+                'SELECT c.relname, co.conname, co.convalidated FROM pg_constraint co '
+                'JOIN pg_class c ON c.oid = co.conrelid '
                 "JOIN pg_namespace n ON n.oid = co.connamespace WHERE co.contype = 'f' "
                 'AND n.nspname = %s',
                 [schema],
@@ -398,7 +402,11 @@ def postgres_structure_problems(
     problems += [
         f'postgresql: index {name} is not valid' for name in sorted(indexes) if not indexes[name][1]
     ]
-    expected_foreign = {foreign.name for table in laid_out.tables for foreign in table.foreign_keys}
+    expected_foreign = {
+        f'{table.name}.{foreign.name}'
+        for table in laid_out.tables
+        for foreign in table.foreign_keys
+    }
     problems += _missing('postgresql', 'foreign key', expected_foreign, set(foreign))
     problems += [
         f'postgresql: foreign key {name} is not validated'
