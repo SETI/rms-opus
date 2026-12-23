@@ -1406,3 +1406,33 @@ The first run of the test workflow on the branch found that the MySQL job's cove
 measurement, taken alone, falls under the floor; `4a605006` has both import jobs
 measure and a third hold the floor on the two combined. The gate report's "On GitHub"
 has the figures.
+
+*Reviewed* (2026-12-22). CodeRabbit reviewed two of the three parts.
+
+- The import code, five comments. `5be31e7e` quotes a schema as it is named rather
+  than through the table-name mapping, and sets a table's next id under a table lock
+  in one transaction. Two docstrings were corrected with the behavior left as it is on
+  main. One was declined: widened integer columns are missed under a swap name, and no
+  path builds those tables under one.
+- The import suite, its tools and the deploy chain, eleven comments, each reproduced.
+  `328a47c4`: the suite's brand is read in any case; the golden generator carries the
+  brand and database; the read-only check compares every stored column; the DDL tests'
+  lock holders say when they hold; the statement capture tool writes records whole,
+  masks a `change_user` password, names a lock with its schema, refuses a path that is
+  no capture, and pairs killed streams as a largest matching; the PostgreSQL load's
+  refusal of a schema named as one of its objects says what it loads under, with what
+  is refused unchanged.
+
+*The pool tests.* The six `tests/opus_import/test_import_pool.py` failures noted above,
+once as not investigated and once as under load, were neither chance nor load. They
+failed twice more on GitHub, in one unit job each time, and not on main. The
+PostgreSQL brand's stand-in connection reported socket descriptor 7. A stand-in
+outlives its test until it is collected (one was alive after
+`test_importdb_postgresql.py` and three after `test_importdb_postgresql_ddl.py`, in one
+test process), and a pool worker closes the descriptor of every import connection the
+process it was forked from holds. A worker that closes the pool's call queue or result
+pipe computes nothing, which is what the six tests reported. With stand-ins naming the
+pool's own descriptors held alive, the same six tests fail before `ddba60e4` and all
+pass after it: the stand-in now reports a descriptor no process holds, and the pool
+tests fork from a process that holds no import connection. What descriptor 7 was in
+the failed jobs was not observed.
