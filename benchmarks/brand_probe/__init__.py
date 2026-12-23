@@ -1,7 +1,7 @@
 """Time a capture's statements on MySQL and on PostgreSQL by the same rules, and compare.
 
-Nothing in OPUS runs on PostgreSQL; this is a probe. Both servers hold the rows of one
-MySQL import, copied by `benchmarks.brand_copy` into PostgreSQL and, by the same bulk
+The probe times the statements OPUS sends on MySQL, translated, not the ones it sends on
+PostgreSQL. Both servers hold the rows of one MySQL import, copied by `benchmarks.brand_copy` into PostgreSQL and, by the same bulk
 load, into a second MySQL schema (the reload), the three proved equal; the captured MySQL
 statements (`benchmarks.query_capture`) are translated by `benchmarks.pg_dialect`, and a
 **session** runs them on one server and records, per statement and execution, its time,

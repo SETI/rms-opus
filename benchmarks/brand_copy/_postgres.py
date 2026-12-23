@@ -1,9 +1,10 @@
 """The copy's PostgreSQL load: one connection, every step timed, a completion record last.
 
-The types and tables are `benchmarks.brand_copy._pg_types`'s, the indexes, twins,
-foreign keys, views and identities `benchmarks.brand_copy._pg_schema`'s. ``VACUUM
-(FREEZE, ANALYZE)`` settles each table at the end and the table's own autovacuum
-setting is reset.
+The types, tables, indexes, twins, foreign keys and views are the import's layout rules
+(`opus_import.importdb.pg_layout`), over the dump's catalog as
+`benchmarks.brand_copy._pg_layout` describes it; the identities restart past the dump's
+ids. ``VACUUM (FREEZE, ANALYZE)`` settles each table at the end and the table's own
+autovacuum setting is reset.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import psycopg
 
 from benchmarks.brand_copy._definition import (
     CopyError,
+    KeyPart,
     SchemaDefinition,
     Table,
     views_in_order,
@@ -32,36 +34,43 @@ from benchmarks.brand_copy._index_rule import (
 from benchmarks.brand_copy._layout import (
     STORED_TEXT_FAILURE,
     ApplicationLayout,
-    ColumnClass,
     stored_text_problems,
 )
-from benchmarks.brand_copy._pg_schema import (
-    foreign_key_statement,
-    index_statement,
-    sequence_statement,
-    upper_twins,
-    validate_statements,
-    view_statement,
+from benchmarks.brand_copy._pg_layout import (
+    copy_layout,
+    index_labels,
+    integer_problems,
+    restart_value,
 )
 from benchmarks.brand_copy._pg_types import (
-    APPLICATION_TEXT_COLLATION,
     C_COLLATION,
     TextCollation,
-    create_statements,
-    mult_id_types,
-    qualified,
-    quote_literal,
     read_collation,
 )
 from benchmarks.brand_copy._record import completion_record, dump_fingerprint, read_completion
 from benchmarks.brand_copy._timings import PHASES, LoadTimings
-from benchmarks.pg_dialect import TextProfile, quote_identifier
+from opus_import.importdb.pg_layout.column_types import (
+    APPLICATION_TEXT_COLLATION,
+    ColumnClass,
+)
+from opus_import.importdb.pg_layout.names import qualified, quote_identifier, quote_literal
+from opus_import.importdb.pg_layout.statements import (
+    create_statements,
+    foreign_keys_statement,
+    index_statement,
+    restart_statement,
+    validate_statements,
+    view_statement,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from benchmarks.pg_dialect import TextProfile
     from benchmarks.pg_server import PostgresServer
+    from opus_import.importdb.pg_layout.column_types import Collation
+    from opus_import.importdb.pg_layout.layout import IndexLayout
 
 
 #: The database the copy is loaded into, unless another is named.
@@ -292,7 +301,7 @@ def check_new_collation(connection: psycopg.Connection[Any], collation: str, sch
 
 
 def create_collation(
-    connection: psycopg.Connection[Any], schema: str, collation: TextCollation
+    connection: psycopg.Connection[Any], schema: str, collation: Collation
 ) -> None:
     """Create a load's collation in the copy's schema, with ICU's validation made an error.
 
@@ -327,7 +336,7 @@ def create_collation(
 
 
 def resolve_collation(
-    connection: psycopg.Connection[Any], collation: TextCollation, schema: str
+    connection: psycopg.Connection[Any], collation: Collation, schema: str
 ) -> None:
     """Refuse a collation the load does not create unless it resolves outside the copy's schema.
 
@@ -426,18 +435,21 @@ def load_postgresql(
     written to the WAL, and each
     index, built in a transaction of its own, is not written to it either unless it is
     smaller than ``wal_skip_threshold`` (see `PostgresLoadOptions.logged_rows` for the
-    form that writes everything). In the application layout the type of the mult fields'
-    text columns is settled before the server is reached (`mult_id_types`), and every
+    form that writes everything). The layout (`benchmarks.brand_copy._pg_layout.copy_layout`)
+    is settled before the server is reached, and with it the refusal of an integer value
+    its type cannot hold (`benchmarks.brand_copy._pg_layout.integer_problems`) and, in the
+    application layout, of a mult field's text value larger than ``mult.id``'s type
+    holds (`ApplicationLayout.mult_id_types`); every
     ``c_upper`` and ``icu_level1`` value is checked once the rows are in
     (`benchmarks.brand_copy._layout.stored_text_problems`): a value outside ASCII, or a
     ``c_upper`` value ending in a space, fails the load before any index is built and
     leaves no completion record. Then,
     table by table in name order: the secondary and unique indexes, the ``upper()``
-    twins the profile or the layout calls for (`upper_twins`), the
+    twins the profile or the layout calls for, the
     foreign keys (added unchecked, then validated), the views, the identity restarts,
     and ``VACUUM (FREEZE, ANALYZE)``. Each index build is given the bytes and processes
-    the import's rule gives MySQL's for that one key (`benchmarks.brand_copy._index_rule`).
-    The builds run with ``trace_sort`` on, so the workers each actually launched are
+    the import's rule gives MySQL's for that one key (`benchmarks.brand_copy._index_rule`),
+    and is timed under the name of the MySQL key it comes from. The builds run with ``trace_sort`` on, so the workers each actually launched are
     counted from its messages (`launched_workers`). Last, the schema's comment is set to
     the load's completion record (`benchmarks.brand_copy._record`).
 
@@ -456,22 +468,35 @@ def load_postgresql(
     Raises:
         CopyError: If the collation does not exist or is found only in the copy's schema,
             or exists and is to be created, or cannot be created; if the schema exists
-            and ``options.replace`` is false; if a view is not one the copy carries
-            (`view_select`), which is found before the schema is touched; if a mult
-            field's text column holds a value no integer type holds, or a text value
-            breaks the application layout, naming each column and how many values; or if
-            a step fails.
+            and ``options.replace`` is false; if a type, a key, a default or a view is
+            not one the copy carries, an integer column holds a value its type cannot,
+            or a mult field's text column one ``mult.id``'s type cannot, each found
+            before the schema is touched; if a text value breaks the application layout,
+            naming each column and how many values; or if a step fails.
     """
     started = time.perf_counter()
     database = options.database
     layout = options.layout
-    mult_types = {} if layout is None else mult_id_types(layout)
+    mult_types = {} if layout is None else layout.mult_id_types()
+    collation = options.text_collation if layout is None else APPLICATION_TEXT_COLLATION
+    laid_out = copy_layout(
+        definition,
+        roles=None if layout is None else layout.search_roles(),
+        profile=profile,
+        text_collation=options.text_collation,
+    )
+    labels = index_labels(definition)
+    too_large = integer_problems(definition, laid_out)
+    if len(too_large) > 0:
+        raise CopyError(
+            'the layout gives each integer column the type of its declared width, and '
+            'these hold values it cannot:\n' + '\n'.join(too_large)
+        )
     fingerprint = dump_fingerprint(directory, definition)
     _ensure_database(server, database)
     load = PostgresLoad(database=database)
     timings = load.timings
     schema = definition.schema
-    collation = options.text_collation if layout is None else APPLICATION_TEXT_COLLATION
     bounds = SortBounds.from_server(
         definition.index_build['innodb_ddl_buffer_size'],
         definition.index_build['innodb_buffer_pool_size'],
@@ -500,8 +525,10 @@ def load_postgresql(
                 f'the copy, or, as the copy is to be replaced, discard them with '
                 f'`DROP SCHEMA {quote_identifier(saved)} CASCADE`; then load again'
             )
-        views = [
-            (view.name, view_statement(schema, view)) for view in views_in_order(definition.views)
+        views = {view.name: view for view in laid_out.views}
+        view_statements = [
+            (view.name, view_statement(schema, views[view.name]))
+            for view in views_in_order(definition.views)
         ]
         if before_change is not None:
             before_change()
@@ -534,7 +561,7 @@ def load_postgresql(
             with connection.transaction():
                 with timings.timed(table.name, 'create'):
                     for statement in create_statements(
-                        schema, table, collation=collation, layout=layout
+                        schema, laid_out.table(table.name), autovacuum=False
                     ):
                         connection.execute(statement)
                 rows_started = time.perf_counter()
@@ -551,13 +578,15 @@ def load_postgresql(
             if len(problems) > 0:
                 raise CopyError(STORED_TEXT_FAILURE + '\n' + '\n'.join(problems))
         memory = None
-        builds = [
-            (table, key, frozenset[str]()) for table in definition.tables for key in table.keys
+        builds: list[tuple[Table, IndexLayout]] = [
+            (table, index)
+            for table in definition.tables
+            for index in laid_out.table(table.name).indexes
         ]
         builds += [
-            (table, key, columns)
+            (table, twin)
             for table in definition.tables
-            for key, columns in upper_twins(profile, table, layout)
+            for twin in laid_out.table(table.name).upper_twins
         ]
         participation = connection.execute('SHOW parallel_leader_participation').fetchone()
         leader_participates = participation is not None and participation[0] == 'on'
@@ -565,19 +594,22 @@ def load_postgresql(
         connection.add_notice_handler(lambda notice: messages.append(notice.message_primary or ''))
         connection.execute('SET trace_sort = on')
         connection.execute("SET client_min_messages = 'log'")
-        for table, key, upper in builds:
-            twin = len(upper) > 0
-            sort_bytes = index_sort_bytes(table, key.parts)
+        for table, index in builds:
+            twin = index.twin_of is not None
+            label = labels[index.name][0]
+            sort_bytes = index_sort_bytes(
+                table, [KeyPart(part.column, part.prefix) for part in index.parts]
+            )
             buffer = ddl_buffer_size(bounds, sort_bytes)
             kilobytes = maintenance_work_mem_kb(buffer)
             if kilobytes != memory:
                 connection.execute(f"SET maintenance_work_mem = '{kilobytes}kB'")
                 memory = kilobytes
-            step = f'upper_index.{key.name}' if twin else f'index.{key.name}'
+            step = f'upper_index.{label}' if twin else f'index.{label}'
             phase = 'upper_indexes' if twin else 'indexes'
             messages.clear()
             with timings.timed(table.name, phase, step):
-                connection.execute(index_statement(schema, table, key, upper_columns=upper))
+                connection.execute(index_statement(schema, table.name, index))
             wal.count(phase)
             timings.index_settings[f'{table.name}.{step}'] = {
                 'sort_estimate_bytes': sort_bytes,
@@ -588,25 +620,25 @@ def load_postgresql(
                 ),
             }
             if twin:
-                load.upper_twins.append(f'{table.name}.{key.name}')
+                load.upper_twins.append(f'{table.name}.{label}')
         connection.execute("SET client_min_messages = 'notice'")
         connection.execute('SET trace_sort = off')
         for table in definition.tables:
-            foreign = foreign_key_statement(schema, table)
+            foreign = foreign_keys_statement(schema, laid_out.table(table.name), validated=False)
             if foreign is not None:
                 with timings.timed(table.name, 'foreign_keys'):
                     connection.execute(foreign)
         for table in definition.tables:
-            for validation in validate_statements(schema, table):
+            for validation in validate_statements(schema, laid_out.table(table.name)):
                 with timings.timed(table.name, 'foreign_key_validation'):
                     connection.execute(validation)
         wal.count('foreign_keys')
-        for name, statement in views:
+        for name, statement in view_statements:
             with timings.timed(name, 'views'):
                 connection.execute(statement)
         wal.count('views')
         for table in definition.tables:
-            restart = sequence_statement(schema, table)
+            restart = restart_statement(schema, laid_out.table(table.name), restart_value(table))
             if restart is not None:
                 with timings.timed(table.name, 'sequences'):
                     connection.execute(restart)

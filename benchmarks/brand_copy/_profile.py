@@ -17,7 +17,7 @@ MySQL compares it by its string elsewhere (`benchmarks.pg_dialect.ColumnOrder`).
 column is ``differs``: the two servers order JSON values by different rules. Every other
 column is ``not_text``. A view's column takes the class of the column of that name in
 the table the view reads, which the copy carries only as plain columns under their own
-names (`benchmarks.brand_copy._pg_schema.view_select`).
+names (`benchmarks.brand_copy._pg_layout.described_view`).
 
 The order is measured on the source schema, not on the dump's files, so each of the
 source's tables must still hold as many rows as the dump wrote of it
@@ -43,9 +43,10 @@ import MySQLdb.cursors
 from benchmarks.bench_server import query, quote_identifier
 from benchmarks.brand_copy._definition import CopyError
 from benchmarks.brand_copy._dump import rows_file
-from benchmarks.brand_copy._pg_types import integer_type
+from benchmarks.brand_copy._pg_layout import described_column
 from benchmarks.brand_copy._values import unescape_field
 from benchmarks.pg_dialect import ColumnOrder
+from opus_import.importdb.pg_layout.column_types import integer_type
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -447,7 +448,7 @@ def measure_profile(server: MysqlServer, directory: Path, definition: SchemaDefi
                     unsigned[f'{table.name}.{column.name}'] = {
                         'mysql_type': column.column_type,
                         'max': table.integer_maxima.get(column.name),
-                        'postgresql_type': integer_type(table, column),
+                        'postgresql_type': integer_type(table.name, described_column(column)),
                     }
                 entries[column.name] = {'order': order.value, 'nullable': column.nullable}
             tables[table.name] = entries

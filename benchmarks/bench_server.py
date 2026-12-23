@@ -12,8 +12,9 @@ default socket) beside the ``OPUS_CONFIG`` it writes with ``host = "localhost"``
 A server started with a memory scope (`MysqlServer` with ``memory_scope``) runs as the
 PostgreSQL server of `benchmarks.pg_server` always does: in a systemd user scope of its
 own name whose ``MemoryMax`` is the memory budget and whose ``MemorySwapMax`` is zero
-(`benchmarks.memory_scope`), checked through its cgroup once it answers. Without it,
-mysqld runs as any other process of the account does.
+(`benchmarks.memory_scope`), checked through its cgroup once it answers, with a smaller
+buffer pool than one started without it (`buffer_pool_size`). Without it, mysqld runs as
+any other process of the account does.
 
 Run as a command to manage the MySQL server between bench commands::
 
@@ -107,19 +108,37 @@ def expand_path(value: str) -> Path:
     return Path(expanded).resolve()
 
 
-def buffer_pool_size(budget_bytes: int) -> int:
-    """Size the buffer pool from a memory budget by ``innodb_dedicated_server``'s rule.
+#: The share of a budget above 4 GiB the buffer pool takes: ``innodb_dedicated_server``'s
+#: three quarters for a server held to no limit, five eighths for one held to the budget in
+#: its memory scope. In the scope the pool, the import's key-build sorts -- together at most
+#: a quarter of the pool (``_prepare_index_session`` in ``opus_import.importdb.mysql``) --
+#: and the server's other memory must all stay under the limit. A complete-scale import's
+#: server, measured without a limit, peaked at 24.33 GiB resident with an 18 GiB pool and
+#: one 4 GiB sort, so about 2.3 GiB besides them; at a 24 GiB budget three quarters leave no
+#: room for that, and five eighths (15 GiB of pool, 3.75 GiB of sort) leave about 3 GiB.
+DEDICATED_POOL_SHARE = 0.75
+SCOPED_POOL_SHARE = 0.625
+
+
+def buffer_pool_size(budget_bytes: int, *, memory_scope: bool) -> int:
+    """Size the buffer pool from a memory budget.
 
     Parameters:
         budget_bytes: The memory treated as the server's.
+        memory_scope: Whether the server runs held to the budget in its memory scope.
 
     Returns:
-        128 MiB below 1 GiB, half of the budget up to 4 GiB, three quarters above,
-        rounded down to a whole number of buffer pool chunks.
+        128 MiB below 1 GiB, half of the budget up to 4 GiB, and above that
+        `DEDICATED_POOL_SHARE` of it (``innodb_dedicated_server``'s rule) without the
+        scope or `SCOPED_POOL_SHARE` in it, rounded down to a whole number of buffer pool
+        chunks.
     """
     if budget_bytes < GIB:
         return 128 * MIB
-    share = budget_bytes * 0.5 if budget_bytes <= 4 * GIB else budget_bytes * 0.75
+    if budget_bytes <= 4 * GIB:
+        share = budget_bytes * 0.5
+    else:
+        share = budget_bytes * (SCOPED_POOL_SHARE if memory_scope else DEDICATED_POOL_SHARE)
     return max(BUFFER_POOL_CHUNK, int(share) // BUFFER_POOL_CHUNK * BUFFER_POOL_CHUNK)
 
 
@@ -210,11 +229,13 @@ class MysqlConfig:
         """The file `MysqlServer.web_runs_held` locks."""
         return self.data_root / 'web_runs.lock'
 
-    def render_my_cnf(self, template: str) -> str:
+    def render_my_cnf(self, template: str, *, memory_scope: bool) -> str:
         """Fill the option-file template.
 
         Parameters:
             template: The text of ``my.cnf.template``.
+            memory_scope: Whether the server starts in its memory scope, which sizes its
+                buffer pool (`buffer_pool_size`).
 
         Returns:
             The option file.
@@ -225,7 +246,7 @@ class MysqlConfig:
             socket=self.socket,
             pid_file=self.pid_file,
             error_log=self.error_log,
-            buffer_pool_size=buffer_pool_size(self.memory_budget_bytes),
+            buffer_pool_size=buffer_pool_size(self.memory_budget_bytes, memory_scope=memory_scope),
             buffer_pool_chunk_size=BUFFER_POOL_CHUNK,
             redo_log_capacity=redo_log_capacity(self.memory_budget_bytes),
             io_capacity=self.io_capacity,
@@ -329,12 +350,14 @@ class MysqlServer:
         return env
 
     def write_my_cnf(self) -> None:
-        """Render the option file from the template into the data root."""
+        """Render the option file into the data root, its buffer pool sized for `memory_scope`."""
         # Private to the account running the harness: the socket in it reaches a root
         # account with no password.
         self.config.data_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.config.data_root.chmod(0o700)
-        text = self.config.render_my_cnf(MY_CNF_TEMPLATE.read_text(encoding='utf-8'))
+        text = self.config.render_my_cnf(
+            MY_CNF_TEMPLATE.read_text(encoding='utf-8'), memory_scope=self.memory_scope
+        )
         self.config.my_cnf.write_text(text, encoding='utf-8')
 
     def initialize(self) -> None:
@@ -756,6 +779,31 @@ def server_environment(server: MysqlServer) -> dict[str, Any]:
         'datadir_fstype': filesystem_type(server.config.datadir),
         'server_memory_budget_bytes': server.config.memory_budget_bytes,
     }
+
+
+def require_sized_pool(server: MysqlServer) -> None:
+    """Refuse a running server whose buffer pool a restart by this command would change.
+
+    A command that records `server_environment` and then restarts the server records the
+    pool it found, while its restarts size the pool by whether it holds the server to its
+    memory scope (`buffer_pool_size`): its measurements would have another pool.
+
+    Parameters:
+        server: The owned server, running, as the command restarts it.
+
+    Raises:
+        ServerError: Naming both sizes and how to start the server as the command would.
+    """
+    with contextlib.closing(server.connect()) as connection:
+        running = int(query(connection, 'SELECT @@GLOBAL.innodb_buffer_pool_size')[0][0])
+    sized = buffer_pool_size(server.config.memory_budget_bytes, memory_scope=server.memory_scope)
+    if running != sized:
+        start = 'start --memory-scope' if server.memory_scope else 'start'
+        raise ServerError(
+            f'the owned MySQL server runs with innodb_buffer_pool_size {running}, and this '
+            f'command restarts it with {sized}: stop it and start it with `python -m '
+            f'benchmarks.bench_server {start}`, or leave it stopped for the command to start'
+        )
 
 
 def quote_identifier(name: str) -> str:
