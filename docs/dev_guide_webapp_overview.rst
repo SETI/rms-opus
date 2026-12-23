@@ -240,17 +240,17 @@ Each of those queries joins the search's rows as a derived table,
     (SELECT obs_general_id AS id, sort_order FROM search_results WHERE search_id = %s)
         AS results
 
-MySQL merges a derived table this simple into the query around it, so the join uses
-``search_results``'s own keys.
+The database server merges a derived table this simple into the query around it, so the
+join uses ``search_results``'s own keys.
 :func:`~opus_app.apps.search.views.search_results_join_condition` writes the join
 condition: ``obs_general`` joins on its primary key, and every other ``obs_`` table on
 its ``obs_general_id``.
 
 A page of results is a range of ``sort_order``
 (:func:`~opus_app.apps.results.views.get_search_results_chunk`). The positions run from 1
-with no gaps, so rows *offset* + 1 to *offset* + *limit* are exactly one page. MySQL reads
-just those rows through the ``(search_id, sort_order)`` primary key before it joins
-anything, so the last page costs no more than the first.
+with no gaps, so rows *offset* + 1 to *offset* + *limit* are exactly one page, and the
+``(search_id, sort_order)`` primary key reads just those rows, so the last page costs no
+more than the first.
 
 .. _dev_guide_webapp_errors:
 

@@ -271,9 +271,10 @@ PostgreSQL each implement (:ref:`dev_guide_import_db_mysql`,
 2. **Add the branch** to :func:`opus_import.importdb.get_db`.
 3. **Check the web application's side.** :mod:`opus_app.settings` maps both
    brands :data:`~opus_config.config.DATABASE_BRANDS` accepts to an engine and a
-   connection, and the application's SQL is rendered for either through
-   :mod:`opus_app.apps.tools.sql_dialect`, on PostgreSQL against the layout the
-   PostgreSQL brand writes (:ref:`dev_guide_import_db_pg_layout`). A brand's import
+   connection, and the application's SQL is rendered for each through
+   :mod:`opus_app.apps.tools.sql_dialect`, against the tables that brand's import
+   writes (:ref:`the MySQL brand's types <dev_guide_import_db_type_mapping>`,
+   :ref:`the PostgreSQL layout <dev_guide_import_db_pg_layout>`). A brand's import
    has to write the layout the application's dialect for that brand reads.
 4. **Check the schema translation.** The brand's ``_create_table_statement`` and
    ``_read_columns``, behind

@@ -251,10 +251,10 @@ Trigger
 Runtime and dependencies
 ------------------------
 
-OPUS needs **Python 3.12 or later** and **MySQL 8.0.19 or later** or **PostgreSQL 16
-or later**. The import pipeline's database backend is written against an abstraction
-(:mod:`opus_import.importdb`) that each brand implements, and the web application
-renders the SQL that differs through a dialect of each brand
+OPUS needs **Python 3.12 or later** and a database server, **MySQL 8.0.19 or later** or
+**PostgreSQL 16 or later**. The import pipeline's database backend is written against
+an abstraction (:mod:`opus_import.importdb`) that each brand implements, and the web
+application renders the SQL that differs through a dialect of each brand
 (:mod:`opus_app.apps.tools.sql_dialect`); ``[database] brand`` chooses for both.
 
 The dependencies worth knowing about before reading any code:
@@ -266,10 +266,11 @@ The dependencies worth knowing about before reading any code:
   own libraries for
   finding files in the holdings and for reading PDS3 labels and index tables.
 * **rms-julian** -- time conversions, which :mod:`opus_support.time_parsing` builds on.
-* **mysqlclient** -- the MySQL driver. It has no Linux wheel, so installing OPUS
-  compiles it and needs the MySQL client development headers.
+* **mysqlclient** -- the MySQL driver, a dependency of every installation on either
+  brand. It has no Linux wheel, so installing OPUS compiles it and needs the MySQL
+  client development headers.
 * **psycopg** -- the PostgreSQL driver, which the ``postgresql`` extra installs for an
-  installation that serves from PostgreSQL, and the ``dev`` extra for development. Its
+  installation that runs on PostgreSQL, and the ``dev`` extra for development. Its
   binary build carries its own client library, so it needs no PostgreSQL headers.
 * **pdfkit** and **qrcode** -- used by the help pages to offer a PDF and a citation QR
   code. ``pdfkit`` shells out to ``wkhtmltopdf``, which is why PDF generation is

@@ -22,8 +22,8 @@ Each of its modules is covered in full below.
    * - :mod:`~opus_app.apps.tools.sql_builder`
      - Assembling raw SQL from structure instead of from string concatenation.
    * - :mod:`~opus_app.apps.tools.sql_text`
-     - Comparing and sorting a column's text as MySQL does, and listing a column's
-       distinct values.
+     - Comparing and sorting a column's text without regard to case, and listing a
+       column's distinct values.
    * - :mod:`~opus_app.apps.tools.sql_dialect`
      - The SQL that differs between MySQL and PostgreSQL, one object per brand.
    * - :mod:`~opus_app.apps.tools.icu_regex`
@@ -228,7 +228,9 @@ numbers that shape the statement rather than data it operates on, so both are ch
 with an ``isinstance`` test against :class:`int` before being rendered literally:
 ``LIMIT``/``OFFSET``, and the statement time limit given to
 :class:`~opus_app.apps.tools.sql_builder.Select`, which MySQL's ``MAX_EXECUTION_TIME``
-optimizer hint carries (PostgreSQL renders no hint). The hint is a *comment*, and a
+optimizer hint carries (PostgreSQL renders no hint: its ``statement_timeout`` is set by
+the dialect's :meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.time_limit`, and
+checked there). The hint is a *comment*, and a
 server never scans a comment for placeholders; ``LIMIT`` would take a placeholder, but
 the driver interpolates client-side and would quote a non-numeric value into
 ``LIMIT '1'``, so the type check is the actual guarantee.
@@ -421,27 +423,29 @@ parameters its placeholders consume. Everything below returns one.
        a sort order the same way.
 
 :func:`~opus_app.apps.tools.sql_builder.ascii_comparable` is not an expression but the
-value to bind for one: a caller's text, to be compared with a column in the ASCII
-character set. MySQL refuses that comparison for text holding any other character, so the
-text is folded as the accent-blind ``utf8mb4_0900_ai_ci`` compares it -- decomposed
-(NFKD), its combining marks dropped -- and a character that still has no ASCII form is
-replaced by ``opus_support.UNSTORED_ASCII_CHARACTER``, DEL, which the import refuses in
-an ASCII column, so the comparison finds what it finds for any value the column does not
-hold. A regular expression is folded with canonical decomposition alone (NFD, the
-function's ``compatibility=False``): its accents still go, but a compatibility character
+value to bind for one: a caller's text, to be compared with an ASCII column. Such a
+comparison ignores accents and case, so ``Müller`` finds ``Muller``. The text is folded
+to ASCII -- decomposed (NFKD), its combining marks dropped -- and a character that still
+has no ASCII form is replaced by ``opus_support.UNSTORED_ASCII_CHARACTER``, DEL, which
+the import refuses in an ASCII column, so the comparison finds what it finds for any value
+the column does not hold. Each brand needs the folding: MySQL refuses to compare an ASCII
+column with text holding any other character, and on PostgreSQL the column holds ASCII
+text alone, so an accented letter would equal no stored one. A regular expression is
+folded with canonical decomposition alone (NFD, the function's
+``compatibility=False``): its accents still go, but a compatibility character
 keeps no ASCII form, since that form may be an operator (a full-width ``．`` would become
 ``.``, which matches any character); it becomes DEL and matches only itself. Every
 lookup by a caller's OPUS ID binds it this way, and a string search does for a column
 :func:`~opus_app.apps.tools.db_utils.is_ascii_column` names
-(:ref:`dev_guide_database_schema`). The folding is the same on both brands: a PostgreSQL
-ASCII column holds the same ASCII text, and the text conditions of
-:mod:`~opus_app.apps.tools.sql_text` compare it ignoring case, as MySQL's collation
-does. Code that pairs a value read from such a column with the caller's text it was
-found by keys both with
+(:ref:`dev_guide_database_schema`). The folding is the same on both brands, and so is
+what the comparison then ignores: case, and in an equality trailing spaces. On MySQL the
+column's ``ascii_general_ci`` collation ignores them; on PostgreSQL the text conditions
+of :mod:`~opus_app.apps.tools.sql_text` compare both sides in upper case, and drop the
+caller's trailing spaces from an equality. Code that pairs a value read from such a
+column with the caller's text it was found by keys both with
 :func:`~opus_app.apps.tools.sql_builder.ascii_collation_key`, the folded text without
-its trailing spaces and in lower case, which two strings share exactly when the column's
-``ascii_general_ci`` collation calls their folded forms equal, and so exactly when
-PostgreSQL's comparison of their upper case, trailing spaces dropped, does.
+its trailing spaces and in lower case, which two strings share exactly when an ASCII
+column calls their folded forms equal on either brand.
 
 The statement layer
 ~~~~~~~~~~~~~~~~~~~
@@ -540,9 +544,9 @@ names the key: a caller passes it as ``unique_key``, and PostgreSQL's form refus
 call that names none. On PostgreSQL the replaced row keeps the columns the statement
 does not write, such as an auto-increment id, and the rows a
 :func:`~opus_app.apps.tools.sql_builder.replace_into_select` selects must not hold one
-key twice. :func:`~opus_app.apps.tools.sql_builder.delete_joined` is MySQL's
-multi-table ``DELETE``; PostgreSQL deletes the same rows by the row ids (``ctid``) a
-subquery over the join selects.
+key twice. :func:`~opus_app.apps.tools.sql_builder.delete_joined` deletes the rows of a
+table that a join selects: on MySQL with the multi-table ``DELETE``, and on PostgreSQL by
+the row ids (``ctid``) a subquery over the join selects.
 
 .. _dev_guide_webapp_tools_sql_text:
 
@@ -552,10 +556,11 @@ opus_app.apps.tools.sql_text
 :mod:`~opus_app.apps.tools.sql_text` builds, from the expressions of
 :mod:`~opus_app.apps.tools.sql_builder`, the SQL whose text depends on the brand more
 than any other: how a caller's text compares with a column's, how a column's text sorts,
-and the listing of a column's distinct values. MySQL's collations ignore case, and for
-the string-search columns that are not ASCII accents too, while PostgreSQL compares
-through ``upper()`` and folds a caller's text; each function renders through the dialect
-of the connection's brand (:ref:`dev_guide_webapp_tools_sql_dialect`).
+and the listing of a column's distinct values. A comparison ignores case, and on a
+string-search column that is not ASCII accents too. On MySQL the column's collation does
+both; on PostgreSQL the dialect compares through ``upper()`` and folds a caller's text
+toward ASCII. Each function renders through the dialect of the connection's brand
+(:ref:`dev_guide_webapp_tools_sql_dialect`).
 
 .. list-table::
    :header-rows: 1
@@ -585,30 +590,38 @@ of the connection's brand (:ref:`dev_guide_webapp_tools_sql_dialect`).
        where it compares it with text, and ``CAST(<column> AS text) COLLATE "C"`` on
        PostgreSQL. A string search on such a column compares its text form.
    * - :func:`~opus_app.apps.tools.sql_text.text_sort_keys`
-     - The ``ORDER BY`` terms that sort an ASCII or string-search column: the column
-       alone on MySQL; ``upper(<column>)`` and then the column on PostgreSQL, whose byte
-       order would put every lower-case letter after every upper-case one. That is
-       MySQL's order for an ASCII column. A string-search column that is not ASCII sorts
-       on MySQL by ``utf8mb4_0900_ai_ci``, which puts punctuation, symbols and digits in
-       an order of its own, so the two brands' orders differ where two values first differ
+     - The ``ORDER BY`` terms that sort an ASCII or string-search column without regard
+       to case. An ASCII column sorts in the same order on both brands, a letter by its
+       upper case and every other character by its code: on MySQL by the column alone,
+       whose ``ascii_general_ci`` collation weighs it so, and on PostgreSQL by
+       ``upper(<column>)`` and then the column, since the column's byte order alone would
+       put every lower-case letter after every upper-case one. A string-search column that
+       is not ASCII sorts on MySQL by its ``utf8mb4_0900_ai_ci`` collation, which puts
+       punctuation, symbols and digits in an order of its own, and on PostgreSQL in the
+       ASCII order above, so the two brands' orders differ where two values first differ
        in such a character.
 
 :func:`~opus_app.apps.tools.sql_text.search_comparable` is the value to bind for a
-string-search column that is not ASCII. On MySQL it is the caller's text unchanged,
-since the column's ``utf8mb4_0900_ai_ci`` collation ignores accents and case. On
-PostgreSQL every string-search column holds ASCII text alone
-(:ref:`the application layout <dev_guide_import_db_pg_layout>`), so the text
-is folded toward the ASCII text MySQL's collation would find equal to it. For equality a
-character is decomposed by compatibility and its combining marks dropped, and what
-remains outside ASCII becomes the ASCII letters MySQL weighs it as (``ø`` as ``o``,
-``æ`` as ``ae``) or else its case folding (``ß`` as ``ss``); for a ``LIKE`` pattern,
-which MySQL compares one character with one character, a character keeps an ASCII form
-only when that form is a single character. A character with no ASCII form becomes the
-replacement character, U+FFFD, which no stored value holds. A NUL, which PostgreSQL's
-text cannot hold, is dropped from text compared for equality, as MySQL's collation
-ignores it there; every other comparison of a caller's text binds it as the replacement
-character, so text with one matches no stored value, as on MySQL, and a cart's session
-key holds the replacement character in its place.
+string-search column that is not ASCII. A string search compares such a column without
+regard to case or accents, and in an equality takes some letters outside ASCII for ASCII
+letters: ``ø`` for ``o``, ``æ`` for ``ae``, ``ß`` for ``ss``. A ``LIKE`` pattern is
+compared one character with one character, so in a pattern a character stands only for a
+single ASCII character: ``ü`` for ``u`` and ``ø`` for ``o``, but ``ß`` and ``æ`` for
+none. On MySQL the value is the caller's text unchanged, since the column's
+``utf8mb4_0900_ai_ci`` collation makes these comparisons itself. On PostgreSQL every
+string-search column holds ASCII text alone
+(:ref:`the application layout <dev_guide_import_db_pg_layout>`), so the text is folded
+to ASCII: for equality a character is decomposed by compatibility and its combining marks
+dropped, and what remains outside ASCII becomes the ASCII letters it is taken for
+(``ø`` as ``o``, ``æ`` as ``ae``) or else its case folding (``ß`` as ``ss``); for a
+``LIKE`` pattern a character keeps an ASCII form only when that form is a single
+character. A character with no ASCII form becomes the replacement character, U+FFFD,
+which no stored value holds. A NUL in the caller's text is ignored in an equality with
+such a column, and in any other comparison of a caller's text matches no stored value,
+on both brands: on MySQL the column's collation ignores it in that equality and no stored
+value holds one, and on PostgreSQL, whose text cannot hold a NUL, the folding drops it
+from that equality and every other comparison binds it as the replacement character,
+which a cart's session key then holds in its place.
 :meth:`PostgreSQLDialect.search_comparable
 <opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect.search_comparable>` states
 the rules in full.
@@ -652,7 +665,8 @@ where an index would serve. MySQL is asked nothing. Another column's come from a
 DISTINCT`` in its type's order; when its model field is text
 (:func:`~opus_app.apps.tools.db_utils.is_text_column`) -- a mult field's column, which
 PostgreSQL holds as an integer -- the statement selects and sorts the column's text form,
-so its values are strings sorted as MySQL sorts their digits. The caller sets
+so that on both brands its values are the ids' digits as strings, sorted as text. The
+caller sets
 PostgreSQL's time limit with the dialect's
 :meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.time_limit`.
 
@@ -693,18 +707,22 @@ each checked to be an :class:`int` that is not a :class:`bool` and is in the ran
 server takes, since PostgreSQL's ``SET`` takes no parameter, and a table name it asks
 the catalog about as a string literal, checked to be an identifier.
 
-**MySQL's text is the reference.** The MySQL dialect renders the text the unit and
-integration suites pin. PostgreSQL has no form of MySQL's optimizer hints, so its dialect
-drops them: ``STRAIGHT_JOIN`` is a plain inner join, which selects the same rows, and
-``IGNORE INDEX FOR GROUP BY`` and ``MAX_EXECUTION_TIME`` render nothing. Where MySQL has
-a statement of its own -- ``REPLACE INTO``, the multi-table ``DELETE``, ``DELETE ...
-LIMIT`` -- PostgreSQL reaches the same rows through standard SQL, and its ``ORDER BY``
-terms carry ``NULLS FIRST`` or ``NULLS LAST`` so that NULL sorts where MySQL sorts it.
+**Constructs of one brand alone.** MySQL's optimizer hints have no PostgreSQL form, so
+the PostgreSQL dialect drops them: ``STRAIGHT_JOIN`` is a plain inner join, which selects
+the same rows, and ``IGNORE INDEX FOR GROUP BY`` and ``MAX_EXECUTION_TIME`` render
+nothing. Where MySQL has a statement of its own -- ``REPLACE INTO``, the multi-table
+``DELETE``, ``DELETE ... LIMIT`` -- the PostgreSQL dialect reaches the same rows through
+standard SQL. NULL sorts first in ascending order and last in descending order on both
+brands: MySQL sorts it there, and the PostgreSQL dialect's ``ORDER BY`` terms carry
+``NULLS FIRST`` or ``NULLS LAST``. The unit suite pins each dialect's text
+(:ref:`dev_guide_testing`).
 
-**Text compares as it does on MySQL.** On MySQL an ASCII column's collation ignores case
-and trailing spaces, and a string-search column that is not ASCII ignores case and
-accents. On PostgreSQL every such column is ``COLLATE "C"``, holds ASCII text alone with
-no trailing space, and has its index on ``upper(column)``
+**Text compares without regard to case.** An ASCII column ignores case and, in an
+equality, trailing spaces, and a string-search column that is not ASCII ignores case and
+accents. On MySQL each column's collation gives this: ``ascii_general_ci`` for an ASCII
+column and ``utf8mb4_0900_ai_ci`` for a string-search column that is not ASCII. On
+PostgreSQL every such column is ``COLLATE "C"``, holds ASCII text alone with no trailing
+space, and has its index on ``upper(column)``
 (:ref:`the application layout <dev_guide_import_db_pg_layout>`), so the
 dialect compares through ``upper()`` on both sides, giving the caller's text
 ``COLLATE "C"`` so that the database's default collation plays no part, sorts by
@@ -712,8 +730,9 @@ dialect compares through ``upper()`` on both sides, giving the caller's text
 translating it (:ref:`dev_guide_webapp_tools_icu_regex`), and folds a caller's text for
 a column that is not ASCII (:func:`~opus_app.apps.tools.sql_text.search_comparable`). A
 number, a JSON value or a mult field's column is matched through its text
-(:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.text_form`), as MySQL converts
-it.
+(:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.text_form`): on MySQL the column
+itself, which the server converts to text where it compares it with text, and on
+PostgreSQL ``CAST(<column> AS text)``.
 
 **Time limits and lock waits.**
 :meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.time_limit` is a context that
@@ -763,25 +782,29 @@ raises its own exception from psycopg's, which carries a SQLSTATE
 
 **Each connection is prepared** as Django opens it
 (:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.prepare_connection`, called from
-:ref:`dev_guide_webapp_tools_apps`). A MySQL connection is left as it is. A PostgreSQL
-connection reads a ``real`` as MySQL's client reads a ``FLOAT``, rounded to six
-significant digits (:func:`~opus_support.postgresql.mysql_float`); a search
-still compares the stored value. psycopg is imported there alone, so an installation
-that serves from MySQL needs no ``postgresql`` extra.
+:ref:`dev_guide_webapp_tools_apps`). The application reads a single-precision value
+rounded to six significant digits on both brands, while a search compares the stored
+value. A MySQL connection is left as it is, since MySQL sends a ``FLOAT`` to its client
+rounded that way. A PostgreSQL connection is given a loader that rounds a ``real`` the
+same way (:func:`~opus_support.postgresql.mysql_float`), since PostgreSQL sends as many
+digits as name the stored value. psycopg is imported there alone, so an installation that serves
+from MySQL needs no ``postgresql`` extra.
 
 .. _dev_guide_webapp_tools_icu_regex:
 
 opus_app.apps.tools.icu_regex
 -----------------------------
 
-A string search's regular expression is written in the syntax of ICU, the library
-MySQL's ``RLIKE`` runs. PostgreSQL runs its own engine, which reads many of the same
-characters differently -- ``\b`` is a backspace there and a word boundary in ICU -- so
+A string search's regular expression is written in the syntax of ICU. On MySQL,
+``RLIKE`` runs ICU's own engine, so the MySQL dialect passes the pattern on unchanged. On
+PostgreSQL, ``~*`` runs PostgreSQL's engine, which reads many of the same characters
+differently -- ``\b`` is a backspace there and a word boundary in ICU -- so
 :func:`~opus_app.apps.tools.icu_regex.to_postgresql` translates a pattern construct by
 construct, from a whitelist of the constructs whose PostgreSQL form selects the same
 values, and raises :exc:`~opus_app.apps.tools.icu_regex.UnsupportedPatternError` for any
-other. The translation is for a case-insensitive comparison, PostgreSQL's ``~*``, of a
-column holding ASCII text alone. **The module docstring is the authority** on what is
+other. A pattern MySQL runs can therefore be refused on PostgreSQL. The translation is
+for a case-insensitive comparison, PostgreSQL's ``~*``, of a column holding ASCII text
+alone. **The module docstring is the authority** on what is
 translated, what is passed through as it is, and what is refused. Among the refusals is
 a pattern naming a character outside ASCII whose case mapping reaches ASCII
 (:data:`~opus_app.apps.tools.icu_regex.ASCII_FOLDING_CHARACTERS`): ICU folds the case of
@@ -830,14 +853,16 @@ behind the mult ids.
     the worker's copy (:mod:`~opus_app.apps.tools.import_constants`).
 
 :func:`~opus_app.apps.tools.db_utils.is_ascii_column`
-    Whether a table's column is in the ASCII character set, which its generated model
-    says by naming :data:`~opus_support.collation.ASCII_COLLATION` as the field's
-    ``db_collation``.
+    Whether a table's column holds ASCII, which its generated model says by naming
+    :data:`~opus_support.collation.ASCII_COLLATION`, the collation such a column has on
+    MySQL, as the field's ``db_collation``. The models serve both brands; on PostgreSQL
+    the same column is ``COLLATE "C"``
+    (:ref:`the application layout <dev_guide_import_db_pg_layout>`).
 
 :func:`~opus_app.apps.tools.db_utils.is_text_search_column`
-    Whether a column compares and sorts as MySQL's case-insensitive collations do: a
-    ``STRING`` field's column, or an ASCII column of a field with no form type. Those
-    are the columns a statement compares through the text conditions of
+    Whether a column compares and sorts without regard to case: a ``STRING`` field's
+    column, or an ASCII column of a field with no form type. Those are the columns a
+    statement compares through the text conditions of
     :mod:`~opus_app.apps.tools.sql_text`, and sorts by
     :func:`~opus_app.apps.tools.sql_text.text_sort_keys`; a string search compares any
     other column through its text form (:func:`~opus_app.apps.tools.sql_text.text_form`).

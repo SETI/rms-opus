@@ -89,13 +89,11 @@ what describes the server, and the others default to ``root`` with no password o
 user, password, brand and database come from the ``[database]`` table of the
 ``OPUS_CONFIG`` file -- which every run of the suite already has, since ``pytest-django``
 configures Django from it at collection -- so a configuration that already names your
-own MySQL server needs no second set of variables.
+own database server needs no second set of variables.
 
 Only those are taken from that file; the schema it names is never touched. Each run creates schemas named ``opus_import_test_<pid>`` and drops every one of
 them when the session ends, pass or fail, so nothing is left on the server to clean up.
-The account therefore needs every privilege on the schemas named
-``opus_import_test_%``: it creates and drops them, and in them creates, alters and drops
-tables and views (``obs_general`` is a view), and reads and writes their rows.
+The privileges the account needs for that are each brand's own, and are given below.
 
 There is no third source, and no guessing between the two. With ``OPUS_CONFIG`` pointing
 at ``tests/fixtures/opus_ci.toml`` -- which is what ``scripts/run-all-checks.sh`` sets
@@ -110,8 +108,9 @@ goldens are the same on both. Where the two servers ask a question differently -
 catalog read, a named lock, a JSON array, a statement that drops a key -- the test asks
 it through ``import_tests/tools/brand_sql.py``, which gives each brand's form, and
 ``import_tests/tools/schema_copy.py`` copies a schema either way. A test of something
-one brand alone has skips on the other. On PostgreSQL the variables also name the
-database to create the schemas in, which must exist::
+one brand alone has skips on the other. MySQL has no level above the schema, and
+ignores the database. On PostgreSQL the variables also name the database to
+create the schemas in, which must exist::
 
     OPUS_TEST_DB_BRAND=PostgreSQL OPUS_TEST_DB_HOST=<host or socket directory> \
     OPUS_TEST_DB_USER=<user> OPUS_TEST_DB_DATABASE=<database> \
@@ -127,6 +126,10 @@ connects meanwhile takes, and then puts back the setting the database had, or no
 The schema comparer's tests make a publication, a foreign-data wrapper with its server,
 and the extension ``citext``, and remove what they made; a test that would make one the
 database already has skips and leaves it as it is.
+
+On MySQL the account needs every privilege on the schemas named
+``opus_import_test_%``: it creates and drops them, and in them creates, alters and drops
+tables and views (``obs_general`` is a view), and reads and writes their rows.
 
 On PostgreSQL the account needs ``CREATE`` on that database, to create its schemas (and
 the comparer's publication and ``citext``), and to set ``session_replication_role``, which
@@ -216,10 +219,11 @@ coverage takes two commands, and under Python 3.12 several times as long;
 Capturing the SQL the import suite sends
 ----------------------------------------
 
-A change to the import's database layer is held to sending the statements it sent before.
-``import_tests/tools/sql_capture/`` is how that is shown: it records every statement a
-run of ``pytest import_tests`` sends to MySQL, grouped by test, and compares two
-recordings.
+A change to the import's database layer is held to sending MySQL the statements it sent
+before. ``import_tests/tools/sql_capture/`` is how that is shown: it records every
+statement a run of ``pytest import_tests`` sends through MySQL's driver, MySQLdb, grouped
+by test, and compares two recordings. It hooks that driver alone, so it records a run on
+MySQL; there is no counterpart for a run on PostgreSQL.
 
 Record with the plugin, naming an empty directory, and pin the hash seed so that a set of
 strings iterates in the same order in this process as it does in the pipeline's
@@ -278,7 +282,7 @@ the plugin writes the directory the run used, under every spelling the run may h
 each wherever it appears, in a statement, a parameter or a process's command line. Two
 runs given different ``--basetemp`` directories therefore compare equal as they are.
 
-A server-wide lock's name hashes the schema's name and what the lock is for. Every lock
+A named lock's name hashes the schema's name and what the lock is for. Every lock
 the import takes is named back from the schemas the capture holds, as the schema, its
 process id masked, and what the lock is for, so taking a different lock, or the same lock
 of another schema, in the same place is a difference. A lock made from anything else --
@@ -337,8 +341,8 @@ It runs **serially**, deliberately: every test shares one database, and some of 
 empty ``user_searches`` and ``search_results`` between tests, so ``-n`` would have workers
 pulling the ground out from under each other.
 
-**It runs on either brand**, whichever the configuration names; on PostgreSQL the
-schema is an import made there (:ref:`dev_guide_import_db_pg_layout`). The
+**It runs on either brand**, whichever the configuration names, against a schema an
+import made on that brand. The
 application asks its dialect for what differs, and the suite's own brand-specific
 plumbing -- the raw SQL a test arranges or reads state with, and the stand-in for a
 statement that runs out of time -- is in ``integration_tests/brand.py``. A test that
@@ -448,7 +452,9 @@ Two coverage configurations
   on MySQL and the ``Import Tests (PostgreSQL 16)`` job runs it on PostgreSQL. Neither
   run reaches the other brand's statements, so neither holds a floor: the ``Import
   Coverage`` job combines the two measurements, and ``fail_under`` is the floor its
-  ``coverage report`` has to stay at or above. Any one suite measured against this
+  ``coverage report`` has to stay at or above. The executed-functions check runs in the
+  MySQL job alone, since it reads the JSON report that job writes and the PostgreSQL job
+  writes none. Any one suite measured against this
   configuration reaches less of those four packages, which is why a plain
   ``pytest --cov`` has to pass ``--cov-fail-under=0`` to mean anything.
 

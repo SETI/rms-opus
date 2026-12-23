@@ -22,7 +22,7 @@ writes a query of its own takes each part whose form differs by brand from the d
 object (:ref:`dev_guide_import_db_step_queries`).
 
 The package's whole public surface is :func:`~opus_import.importdb.get_db`,
-:func:`~opus_import.importdb.lock_name`, which names a server-wide lock belonging to one
+:func:`~opus_import.importdb.lock_name`, which names a lock belonging to one
 schema (:meth:`~opus_import.importdb.super.ImportDBSuper.named_lock`), and
 :exc:`~opus_import.importdb.errors.ImportDBError`, the exception the layer raises. Its
 subclass, :exc:`~opus_import.importdb.errors.RollbackError`, is a failed transaction whose
@@ -247,20 +247,21 @@ to a name, and neither does any step.
 
 :meth:`~opus_import.importdb.connection.ImportDBConnection.foreign_keys_unchecked` is a context
 manager that turns the connection's foreign key checks off while its body runs and back
-on however the body ends. The brand supplies ``_set_foreign_key_checks(enabled)``, which
-the MySQL brand implements as ``SET SESSION foreign_key_checks``. PostgreSQL has no such
-switch short of the replication role, which only a superuser may take, so its brand's
-changes nothing and says so in
+on however the body ends, where the brand can. The brand supplies
+``_set_foreign_key_checks(enabled)``. The MySQL brand implements it as ``SET SESSION
+foreign_key_checks``, and there each table loads alone, as its own rows fill a
+transaction. PostgreSQL has no such switch short of the replication role, which only a
+superuser may take, so the PostgreSQL brand's changes nothing and says so in
 :attr:`~opus_import.importdb.connection.ImportDBConnection.keeps_foreign_keys_checked`:
-there every row is checked as it is written, and
+there each row is checked as it is written against the foreign keys its table has, and
 :class:`~opus_import.steps.do_import_index.TableRowSink` loads the rows waiting for each
 table a table's foreign keys reference before it loads that table's, so that a child's
-row never reaches the server before its parent's. Where the checks can be turned off
-each table loads alone, as its own rows fill a transaction. With the checks off a
+row never reaches the server before its parent's. With the checks off a
 write is not checked against the foreign keys and **a delete cascades nothing**, so the
 import turns them off for two things only: loading a bundle, whose orphans validation
 counts instead (:ref:`dev_guide_import_steps_do_validate`), and adding foreign keys in
-finalization, which is then an in-place change that does not read the rows already there
+finalization, which on MySQL is then an in-place change that does not read the rows
+already there
 (:meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_foreign_keys`). Every delete -- a
 bundle's before it is loaded, ``--delete-bundles``, the duplicate step -- runs with the
 checks on, so that ``cart``'s cascading foreign key removes the cart rows it would
@@ -296,15 +297,6 @@ table-level ``foreign_key``, ``primary_key``, ``unique`` and ``key`` entries inc
 (:ref:`dev_guide_table_schemas`), which is how ``cart`` has its cascading foreign key,
 and ``search_results`` its keys over two columns, from the start.
 
-Every table ``create_table`` creates samples
-:data:`~opus_import.importdb.mysql.STATS_SAMPLE_PAGES` leaf pages for its persistent
-statistics (``STATS_SAMPLE_PAGES``), in place of the server's default of 20. The
-optimizer chooses plans from those statistics, and 20 pages misjudge the row count of a
-table whose pages hold very different numbers of rows, such as ``obs_ring_geometry``,
-differently from one ``ANALYZE`` to the next, enough to switch the ring-radius search
-between a fast plan and a slow one. A table with fewer leaf pages is read whole; the
-larger sample lengthens the finalization's ``ANALYZE`` of the large tables.
-
 :func:`~opus_import.table_keys.add_secondary_indexes` is the complement over those
 tables: the declared keys the keep set leaves out, plain keys first and foreign keys
 last, plus a plain key on each foreign-key column no other key leads, so the index each
@@ -329,12 +321,12 @@ the connection that opened it logs on its behalf.
 keys, each table's in order on one connection, for **different tables at once** across
 up to ``workers`` siblings, one per thread, or one table at a time on the connection
 itself when ``serial`` asks for it or there is one worker. Each connection is prepared
-first (``_prepare_index_session``: the MySQL brand records the server's
-``innodb_ddl_buffer_size``, the connection's share of the sort memory and
-``innodb_ddl_threads``, and points ``innodb_tmpdir`` at ``[import] server_tmpdir`` when
-that is set), and before each statement sizes its sort memory to the statement's largest
-key, its share divided among the indexes the statement builds at once
-(``_size_index_sort``). Under a space budget a statement waits until its estimate fits
+first (``_prepare_index_session``), and its sort memory is sized before each statement
+for the statement's largest key and the indexes it builds at once
+(``_size_index_sort``). Both hooks are the brand's: the MySQL brand sets the session's
+sort memory and temporary directory (:ref:`dev_guide_import_db_mysql`), and the
+PostgreSQL brand leaves both to the server's settings
+(:ref:`dev_guide_import_db_postgresql`). Under a space budget a statement waits until its estimate fits
 beside the statements already running, and one larger than the whole budget is refused
 before anything runs. A failed statement stops its own table; the other tables finish,
 and the failures are raised together as one
@@ -420,7 +412,7 @@ is its own:
        delete it when the generation has none, in one transaction; a generation's switch
        and revert. A read-only run moves and deletes nothing.
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.named_lock`\ ``(name)``
-     - A context manager holding a server-wide named lock while its body runs, waiting
+     - A context manager holding a named lock while its body runs, waiting
        for it first. The lock belongs to the connection, so it survives the body's
        commits; a release that fails after a failed body does not replace the body's
        exception. A read-only run takes no lock.
@@ -475,7 +467,7 @@ the layers call. The docstrings in ``src/opus_import/importdb/`` give each full 
      - Make the next row a table's auto-increment key hands out take a given id; the
        re-created ``user_searches``.
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.try_named_lock`\ ``(name)``
-     - Take a server-wide named lock for the connection's life, without waiting, and
+     - Take a named lock for the connection's life, without waiting, and
        return whether it was granted. The server frees it when the connection closes,
        however the process holding it ends; the importers' and the writers' locks, and
        the generation commands' lock.
@@ -523,7 +515,8 @@ the layers call. The docstrings in ``src/opus_import/importdb/`` give each full 
        that every brand's timings name keys alike. Under a budget no statement's estimate
        passes it unless it adds one key that alone does. The MySQL brand estimates each
        key in order and takes the keys in order into one ``ALTER TABLE`` until the next
-       would pass the budget.
+       would pass the budget; the PostgreSQL brand gives each key a statement of its own,
+       its index and its ``upper()`` twin, with no estimate.
    * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_foreign_key_statement`\ ``(table_name, key)``
      - One statement that adds a foreign key.
    * - :meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_foreign_keys`\ ``(statements)``
@@ -620,9 +613,8 @@ between text columns whose values come from one source, ``EXISTS``, ``DISTINCT``
 ``MAX``, ``ORDER BY`` an integer, ``LIMIT``, a placeholder for every value -- and quotes
 every identifier with
 :meth:`~opus_import.importdb.connection.ImportDBConnection.quote_identifier`. Each part
-whose form differs by brand it takes from the database object, which gives MySQL the
-text MySQL has always been sent and PostgreSQL the form that selects, counts and orders
-the same rows:
+whose form differs by brand it takes from the database object, which gives each brand a
+form that selects, counts and orders the same rows on it:
 
 .. list-table::
    :header-rows: 1
@@ -635,10 +627,11 @@ the same rows:
      - ``SUM(<c> IS NULL)``, one per column
      - ``COUNT(*) - COUNT(<c>)``; both return the counts as integers, 0 over no rows
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.value_or_null_text`\ ``(column, field_type)``
-     - ``IFNULL(<c>, 'NULL')``
-     - The number's text through ``numeric``, which writes it as MySQL does (a ``real4``
-       to 6 significant digits, a ``real8`` with its shortest digits) except where
-       MySQL writes an exponent, under ``"C"``
+     - ``IFNULL(<c>, 'NULL')``: the server's text of the number, a ``real4`` to 6
+       significant digits and a ``real8`` with its shortest digits
+     - The number's text through ``numeric``, under ``"C"``: a ``real4`` to 6
+       significant digits and a ``real8`` with its shortest digits, never with the
+       exponent MySQL's text has for the largest and smallest values
    * - :meth:`~opus_import.importdb.super.ImportDBSuper.null_safe_equal`\ ``(column)``
      - ``<c> <=> %s``
      - ``<c> IS NOT DISTINCT FROM %s``
@@ -661,13 +654,15 @@ the same rows:
      - The column's type in the application layout, which is signed: 32,767 for
        ``mult.id``
 
-MySQL's schema collations compare text without regard to case. PostgreSQL's
-application layout compares an ASCII column byte by byte and any other text column
-with a nondeterministic collation, which ``LIKE`` refuses; every value is ASCII and
-none in an ASCII column ends in a space, so ``upper()`` under ``"C"`` equates and groups
-text as MySQL does, and orders an ASCII column as MySQL's ``ascii_general_ci`` does,
-``_`` after every letter. A step names no brand: the methods are the whole of what
-differs.
+A step equates and groups text without regard to case, and orders an ASCII column with
+``_`` after every letter. On MySQL the schema's collations do it -- ``utf8mb4_0900_ai_ci``,
+and ``ascii_general_ci`` for an ASCII column -- so the methods pass a column as it is.
+On PostgreSQL the application layout compares an ASCII column byte by byte and any other
+text column with a nondeterministic collation, which ``LIKE`` refuses, so the methods
+read ``upper()`` of the text under ``"C"``: every value is ASCII and none in an ASCII
+column ends in a space, so that equates and groups text without regard to case and
+orders it with ``_`` after every letter. A step names no brand: the methods are the
+whole of what differs.
 
 .. _dev_guide_import_db_definition:
 
@@ -707,10 +702,9 @@ The PostgreSQL table layout
 :mod:`opus_import.importdb.pg_layout` is the one definition of what an OPUS table is on
 PostgreSQL: each column's type and collation, the indexes and their ``upper()`` twins,
 the foreign keys, the ``obs_general`` view, and the name of every object. Its rules read
-a neutral description of the tables, so that two sources describe them and get one
-layout: the import's table schemas, and the MySQL catalog of a dump, which the
-benchmark harness's PostgreSQL copy reads (:ref:`dev_guide_benchmarks`). It sends
-nothing to a server.
+a neutral description of the tables, which no brand owns, rather than the table schemas
+themselves; :mod:`~opus_import.importdb.pg_layout.schema_files` reads the import's table
+schemas into that description. It sends nothing to a server.
 
 :mod:`~opus_import.importdb.pg_layout.model`
     The description: a :class:`~opus_import.importdb.pg_layout.model.Table` of
@@ -725,7 +719,7 @@ nothing to a server.
     the plain columns of one table. The description is checked as it is built: a key on
     a column the table lacks, or an integer of no width, is refused.
 :mod:`~opus_import.importdb.pg_layout.names`
-    Every name is made from its table and columns, never from MySQL's key names: a
+    Every name is made from its table and columns, never from a key's own name: a
     primary key ``<table>__pkey``, a unique index ``<table>__<columns>__key``, any other
     index ``<table>__<columns>__idx``, an ``upper()`` twin its index's name and
     ``__upper``, a foreign key ``<table>__<columns>__fkey``, an identity's sequence
@@ -763,10 +757,10 @@ nothing to a server.
     The adapter from the table schemas. It reads each through
     :func:`~opus_import.importdb.definition.table_definition`, so a ``field_type`` is a
     kind and a size, ``pi_form_type`` the search role, and an empty default no default.
-    It describes each table as the import leaves it on MySQL: every declared key, each
+    It describes each table as a finished import leaves it: every declared key, each
     ``CONSTRAINT ... UNIQUE`` entry as a unique key, and for a foreign key whose columns
-    lead no key, a plain key on them, which the import adds to an observation or mult
-    table and MySQL adds to any other; ``obs_general`` is the table
+    lead no key, a plain key on them, which finalization adds to an observation or mult
+    table (:ref:`dev_guide_import_db_keys`); ``obs_general`` is the table
     ``obs_general_rows``, its view listing every column but the generation columns. For
     the brand, which creates a table at a time, it lays one table out in the application
     layout, and says which of the layout's indexes, twins and foreign keys stand for
@@ -793,7 +787,8 @@ every caller goes through one of two helpers around it:
 
 - ``_run`` sends one statement as a unit of its own. Its ``failure`` names what failed
   for the fatal log line, or is None when the caller reads the error and decides what to
-  log, as the schema's ``USE`` and the lock-waiting ``RENAME`` do. ``commit=False`` sends
+  log, as the MySQL brand's ``USE`` of the schema and each brand's lock-waiting rename
+  do. ``commit=False`` sends
   a session setting without a commit, so that setting it never ends a transaction the
   caller holds open.
 - ``_statements`` is a context manager around a unit of several statements, or of one
@@ -823,8 +818,14 @@ Transactions, retries and isolation
 
 Several import processes can write one schema at once
 (:ref:`dev_guide_import_steps_registry`), so every import connection sets its session to
-``READ COMMITTED`` as it connects: a locking read locks only the rows it returns and
-takes no gap locks.
+``READ COMMITTED`` as it connects: a locking read locks only the rows it returns, and on
+MySQL takes no gap locks either.
+
+A wait for a row lock is bounded on each brand, and a wait that runs out is a failure
+``retrying`` reads as retryable (below). On MySQL the server's
+``innodb_lock_wait_timeout`` bounds it, which the import leaves as the server sets it,
+50 seconds by default; on PostgreSQL the session's ``lock_timeout`` does, which the brand
+sets to the same 50 seconds (:ref:`dev_guide_import_db_postgresql`).
 
 Outside a transaction each statement commits as it runs.
 :meth:`~opus_import.importdb.connection.ImportDBConnection.transaction` makes every statement the
@@ -878,8 +879,10 @@ Read-only runs
 ``mutates=True`` down to ``_execute``. A read-only run therefore **still executes
 non-mutating statements** -- it really reads the database -- and logs each mutating one
 with a ``[SIM]`` marker instead of running it. A read-only run's bulk loads take the
-``INSERT`` path, so they write no scratch file, and it leaves ``local_infile`` and
-``sql_log_bin`` alone; it sets the session's ``sql_mode`` as every connection does. Log
+``INSERT`` path on either brand. On MySQL it therefore writes no scratch file, and it
+leaves ``local_infile`` and ``sql_log_bin`` alone, though it sets the session's
+``sql_mode`` as every MySQL connection does; on PostgreSQL its session is set as every
+connection's is, as it connects. Log
 messages branch on the flag too, so a
 dropped table reads as ``[SIM] Dropped table`` rather than ``Dropped table``. A
 read-only run against a schema the server does not have fails as it connects rather
@@ -913,6 +916,153 @@ inner operation does not clear an outer one's record. Because ``_exit`` runs on 
 too, an operation that fails leaves neither the handler installed nor the nesting stack
 unbalanced.
 
+.. _dev_guide_import_db_brand_statements:
+
+The brands side by side
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Both brands give the layers and the steps the same results, each by means of its own.
+The values a caller reads and sends, what a failure means, the named locks and the
+writes of rows are set side by side here; each brand's own section, after this one, says
+the rest.
+
+**Values read and sent.** A caller reads a value in the same form from either brand: a
+single-precision number to six significant digits, a JSON value as its text, unparsed,
+and a date and time as a naive :class:`datetime.datetime`; and a :class:`bool` it sends
+is stored as the integer 1 or 0. MySQL's driver, mysqlclient, reads and sends values in
+those forms itself. The PostgreSQL brand registers loaders on its connection alone that
+read a ``real`` to six significant digits (:func:`opus_support.postgresql.mysql_float`),
+a ``json`` or ``jsonb`` value as its text, and a ``timestamp with time zone`` as a naive
+:class:`datetime.datetime` in UTC, and a dumper that sends a :class:`bool` as the
+``smallint`` 1 or 0, in a statement's parameters and in a copy's text alike: the layout
+has no ``boolean`` column, and an integer column refuses a ``boolean``. Every other value
+goes as psycopg sends it, and the column's type takes it as it stores it: a naive
+:class:`datetime.datetime` as a time in the session's zone, UTC; a NumPy number or
+string as the Python one it stands for.
+
+**Which failures mean what.** A failure of either brand's driver becomes an
+:exc:`~opus_import.importdb.errors.ImportDBError` raised from it, and the brand's own code
+for it -- MySQL's error number, PostgreSQL's SQLSTATE -- decides what
+:meth:`~opus_import.importdb.super.ImportDBSuper.retrying` and the callers of
+:meth:`~opus_import.importdb.super.ImportDBSuper.is_duplicate_key_error` do:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 25 45
+
+   * - MySQL
+     - PostgreSQL
+     - Read as
+   * - 1213, a deadlock
+     - ``40P01``, and ``40001``
+     - Retryable. ``40001`` is the SQLSTATE MySQL gives 1213, and PostgreSQL's failed
+       serialization, which no isolation level the import uses raises.
+   * - 1205, a lock wait timeout
+     - ``55P03``
+     - Retryable: the wait for a lock ran out
+       (:ref:`dev_guide_import_db_transactions`).
+   * - 1062, a duplicate key
+     - ``23505``
+     - A duplicate key.
+   * - 1049, an unknown database
+     - none
+     - On MySQL, an absent schema, which the constructor then creates unless the
+       connection is read-only. The PostgreSQL constructor finds an absent schema in the
+       catalog rather than by a failure, and an absent database fails the connection.
+   * - 1148, 2068, 3948, a refused ``LOAD DATA LOCAL``
+     - none
+     - On MySQL, a refused bulk load, which goes on with ``INSERT`` statements
+       (:ref:`dev_guide_import_db_bulk_load`). The PostgreSQL brand loads no file.
+
+**Named locks.** A named lock (:func:`~opus_import.importdb.lock_name`) behaves alike on
+both brands in what the callers rely on: it belongs to the connection, not to a
+transaction, so a commit or a rollback leaves it held; the server frees it when the
+connection ends, however its process ends; a connection may take it again, and frees it
+as many times; and a wait for one takes part in the server's deadlock detection. Where
+each brand's lock lives is in its section.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - Operation
+     - MySQL
+     - PostgreSQL
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.named_lock`
+     - ``GET_LOCK`` with no timeout, ``RELEASE_LOCK``
+     - ``pg_advisory_lock``, with ``lock_timeout`` set to no limit, transaction-locally,
+       for the wait alone; ``pg_advisory_unlock``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.try_named_lock`
+     - ``GET_LOCK`` with no wait
+     - ``pg_try_advisory_lock``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.release_named_lock`
+     - ``RELEASE_LOCK``
+     - ``pg_advisory_unlock``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.holds_named_lock`
+     - ``IS_USED_LOCK`` is ``CONNECTION_ID()``
+     - ``pg_locks`` shows the key granted to ``pg_backend_pid()``
+   * - :meth:`~opus_import.importdb.super.ImportDBSuper.named_lock_holder`
+     - ``IS_USED_LOCK``: a connection id, which ``KILL`` takes
+     - ``pg_locks``: a backend's process id, which ``pg_terminate_backend`` takes
+
+**Rows written.** Each write gives the caller the same on either brand: the same rows
+stored, the same count, the same effect on a key a stored row holds, in the same
+transactions. The statements differ:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 32 40
+
+   * - Operation
+     - MySQL
+     - PostgreSQL
+   * - ``insert_row``, ``insert_rows``
+     - ``INSERT ... VALUES``
+     - ``INSERT ... VALUES``; into a table with an identity column the row does not
+       give, ``RETURNING`` the identity, which ``last_insert_id`` then gives. A packet of
+       ``insert_rows``, ``upsert_rows`` or ``insert_rows_keeping_existing`` binds a
+       parameter per column per row, so of a table too wide for
+       :data:`~opus_import.importdb.rows.INSERT_PACKET_ROWS` rows within
+       :data:`~opus_import.importdb.postgresql.connection.MAX_BOUND_PARAMETERS` it
+       carries as many rows as fit
+   * - ``last_insert_id``
+     - ``LAST_INSERT_ID()``, the session's last generated key
+     - What the connection's last ``insert_row`` returned, or 0, kept by the connection
+       itself, so no other statement changes it
+   * - ``upsert_row``, ``upsert_rows``
+     - ``ON DUPLICATE KEY UPDATE``, every column but the key from the new row
+     - ``ON CONFLICT (<key>) DO UPDATE`` the same columns from ``EXCLUDED``. The key is
+       the table's one unique key in the layout of its packaged schema
+       (:func:`~opus_import.importdb.postgresql.writes.conflict_target`); a table with
+       another unique key beside its primary key, which no one target covers, or with
+       no packaged schema, is refused
+   * - ``insert_rows_keeping_existing``
+     - ``ON DUPLICATE KEY UPDATE key = key``
+     - ``ON CONFLICT DO NOTHING``, with no target, so a row meeting any unique key is
+       passed over and any other failure still fails
+   * - ``update_row``
+     - The rows matched, from the connection's info
+     - The row count, which is the rows matched: PostgreSQL writes every row an
+       ``UPDATE`` selects
+   * - ``conditional_update``
+     - The row count, the rows changed: the server compares a row's stored image with
+       its new one
+     - The caller's condition ``AND`` some column ``IS DISTINCT FROM`` its new value,
+       so the row count is the rows changed. Text is compared by its bytes (``COLLATE
+       "C"``), a ``real`` cast to ``real`` and a date and time to ``timestamp(0) with
+       time zone``, so a value equal once stored is no change (``_changed_rows_update``)
+   * - ``increment_counter``
+     - ``UPDATE ... = LAST_INSERT_ID(col + 1)``, then ``SELECT LAST_INSERT_ID()``
+     - ``UPDATE ... RETURNING`` the value set
+   * - ``repoint_cart``
+     - ``UPDATE`` and ``DELETE`` with ``JOIN``, the OPUS ids matched under the
+       column's collation, which ignores case
+     - ``UPDATE ... FROM`` and ``DELETE ... USING``, on one cursor in one transaction,
+       the OPUS ids matched by ``folded_text``
+   * - ``delete_joined_rows``
+     - ``DELETE c FROM ... JOIN``
+     - ``DELETE ... USING``
+
 .. _dev_guide_import_db_mysql:
 
 MySQL: ImportDBMySQL
@@ -922,10 +1072,35 @@ MySQL: ImportDBMySQL
 :class:`~opus_import.importdb.mysql_queries.MySQLQueries` gives the parts of a step's own
 queries (:ref:`dev_guide_import_db_step_queries`).
 
-The brand that implements the whole interface. It renders what the layers hand it -- a table definition,
-keys, packets of rows, a bulk-load chunk -- as MySQL, reads MySQL's catalog, and writes
-whole the operations no layer shares. Four things about it are worth knowing before
-changing anything.
+The OPUS tables are one MySQL database, which the configuration's ``schema`` names; MySQL
+has no level above it, and the brand ignores the configuration's ``database``. It
+renders what the layers hand it -- a table definition, keys, packets of rows, a bulk-load
+chunk -- as MySQL, reads MySQL's catalog, and writes whole the operations no layer
+shares. It implements every member of the interface.
+
+**Connecting.** The constructor connects without naming a database and then issues
+``USE``; an unknown-database error makes it **create the schema** and retry, which is
+why an import into a new schema needs no ``CREATE DATABASE`` first. A read-only
+connection never creates it: an unknown database fails the run, with a fatal message
+naming the schema. It then primes a
+cache of every table name, reads the server version, and sets a strict SQL mode and the
+``READ COMMITTED`` isolation level -- failing the run if it cannot do either. Last, it sets the session up for the import's writes:
+it chooses the bulk-load path (:ref:`dev_guide_import_db_bulk_load`), and where the
+server keeps a binary log it issues
+``SET sql_log_bin = 0``, so the import's rows are not written to it a second time. An
+account without the privilege for that gets one info line naming ``--skip-log-bin`` and
+the grant instead, and the import goes on. The import's own connection is never closed
+explicitly -- there is no destructor and no context manager -- and each statement is run
+through its own cursor and committed immediately, except inside
+:meth:`~opus_import.importdb.connection.ImportDBConnection.transaction`, where the statements
+commit together when the transaction ends; the index build closes the sibling
+connections it opens.
+
+The driver is imported defensively, so the module still imports without ``mysqlclient``
+installed and a package-wide sweep -- Sphinx autodoc, or a test collection -- does not
+fail on it. An instance built without the driver forces itself read-only and discards
+every statement rather than running it, so it reports no tables and reads no rows. **It
+is not a simulation anything can be driven through.**
 
 **Identifiers are validated, then quoted.** Every table, column and alias is matched
 against ``[A-Za-z0-9_]+`` before it is wrapped in backticks. Backticks quote an
@@ -959,28 +1134,94 @@ Each packet :meth:`~opus_import.importdb.rows.ImportDBRows.insert_rows` and
 :meth:`~opus_import.importdb.rows.ImportDBRows.upsert_rows` hand it, of at most
 :data:`~opus_import.importdb.rows.INSERT_PACKET_ROWS` rows, is one statement.
 
-**Connecting.** The constructor connects without naming a database and then issues
-``USE``; an unknown-database error makes it **create the schema** and retry, which is
-why an import into a new schema needs no ``CREATE DATABASE`` first. A read-only
-connection never creates it: an unknown database fails the run, with a fatal message
-naming the schema. It then primes a
-cache of every table name, reads the server version, and sets a strict SQL mode and the
-``READ COMMITTED`` isolation level -- failing the run if it cannot do either. Last, it sets the session up for the import's writes:
-it chooses the bulk-load path (below), and where the server keeps a binary log it issues
-``SET sql_log_bin = 0``, so the import's rows are not written to it a second time. An
-account without the privilege for that gets one info line naming ``--skip-log-bin`` and
-the grant instead, and the import goes on. The import's own connection is never closed
-explicitly -- there is no destructor and no context manager -- and each statement is run
-through its own cursor and committed immediately, except inside
-:meth:`~opus_import.importdb.connection.ImportDBConnection.transaction`, where the statements
-commit together when the transaction ends; the index build closes the sibling
-connections it opens.
+**The catalog.** ``_read_table_names`` reads the schema's base tables from
+``INFORMATION_SCHEMA.TABLES``, and ``_obs_general_type`` reads there whether
+``obs_general`` is a view, a table, or absent. ``_read_columns`` reads a table's columns
+from ``INFORMATION_SCHEMA.COLUMNS`` -- each column's name, default, nullability, type and
+character set -- and maps each type back to its ``field_type``
+(:ref:`dev_guide_import_db_type_mapping`), an unsigned integer to the ``u`` form, and a
+column in the ASCII character set carries ``field_charset`` ``ascii``. Any other type
+raises :exc:`NotImplementedError`.
 
-The driver is imported defensively, so the module still imports without ``mysqlclient``
-installed and a package-wide sweep -- Sphinx autodoc, or a test collection -- does not
-fail on it. An instance built without the driver forces itself read-only and discards
-every statement rather than running it, so it reports no tables and reads no rows. **It
-is not a simulation anything can be driven through.**
+**Named locks** are ``GET_LOCK``'s, which belong to the server: the name
+:func:`~opus_import.importdb.lock_name` gives holds a digest of the schema, so two
+schemas on one server never share a lock, and fits MySQL's 64 characters whatever the
+schema is called. Freeing a lock the connection does not hold returns 0 or NULL, with
+no warning.
+
+**Tables.** ``_create_table_statement`` renders the definition as one ``CREATE TABLE``,
+the keys it is created with among its clauses: each column's type from its
+``field_type`` (:ref:`dev_guide_import_db_type_mapping`); a text column in the schema's
+character set, ``utf8mb4``, or, with ``field_charset`` ``ascii``, in ``CHARACTER SET
+ascii COLLATE ascii_general_ci``; a plain or unique key named after its first column, as
+the server would name it, and a foreign key left for the server to name, with ``ON
+UPDATE CASCADE``. Every table is created with the InnoDB engine
+(``default_engine``) and samples
+:data:`~opus_import.importdb.mysql.STATS_SAMPLE_PAGES` leaf pages for its persistent
+statistics (``STATS_SAMPLE_PAGES``), in place of the server's default of 20. The
+optimizer chooses plans from those statistics, and 20 pages misjudge the row count of a
+table whose pages hold very different numbers of rows, such as ``obs_ring_geometry``,
+differently from one ``ANALYZE`` to the next, enough to switch the ring-radius search
+between a fast plan and a slow one. A table with fewer leaf pages is read whole; the
+larger sample lengthens the finalization's ``ANALYZE`` of the large tables. Dropping
+``obs_general`` drops its view before its table, ``obs_general_rows``, since the view
+reads the table.
+
+**Renames.** ``_rename_tables_statement`` is one ``RENAME TABLE`` naming every rename of
+the set, which MySQL applies atomically. A foreign key follows the table it references
+through a rename, and a key name the server generated from the old table name is renamed
+with it, so the table schemas are not read.
+
+**Waits for a table's lock.** A statement that changes a table's definition waits for the
+table's metadata lock as long as the session's ``lock_wait_timeout`` allows, a year by
+default. A rename and a bounded re-creation of the view (``_execute_waiting_for_locks``)
+lower it to the caller's bound for each attempt and put the session's value back after;
+an attempt that times out is logged and tried again.
+
+**The view.** ``create_obs_general_view`` is ``CREATE OR REPLACE ALGORITHM=MERGE SQL
+SECURITY INVOKER VIEW`` of ``obs_general_rows``, with the served generation's condition,
+its number written into the statement, when one is given; ``drop_obs_general_view``
+drops it when the schema has it.
+
+**Keys.** ``read_table_keys`` reads the plain, unique and primary keys from
+``INFORMATION_SCHEMA.STATISTICS`` and the foreign keys from ``KEY_COLUMN_USAGE`` joined
+to ``REFERENTIAL_CONSTRAINTS``; a ``FULLTEXT`` or spatial index is not a key.
+``add_keys_statements`` estimates each key's temporary space as ``rows x (key bytes +
+primary key bytes + 10) x 1.3``, with the rows ``INFORMATION_SCHEMA.TABLES`` counts, and
+takes the keys in order into one ``ALTER TABLE`` until the next would pass the budget.
+``index_space_budget`` is the free space of ``server_tmpdir``, or of the server's data
+directory when that is less, when the server's host is this computer (``localhost``,
+``127.0.0.1`` or ``::1``) and the space can be read, and None otherwise.
+``_prepare_index_session`` records the server's ``innodb_ddl_buffer_size``, the
+connection's share of the sort memory -- a quarter of the buffer pool divided by the
+workers -- and ``innodb_ddl_threads``, and points ``innodb_tmpdir`` at ``[import]
+server_tmpdir`` when that is set; ``_size_index_sort`` then sets
+``innodb_ddl_buffer_size`` before each statement to its largest key's estimated sort,
+within the share divided among the indexes the statement builds at once
+(:ref:`dev_guide_import_steps_create_indexes`). ``add_foreign_keys`` adds the foreign
+keys with ``foreign_key_checks`` off, an in-place change that reads none of the rows
+already there. ``set_next_id`` is ``ALTER TABLE ... AUTO_INCREMENT = n``, which the server
+takes past the largest id the table holds when ``n`` is no larger.
+
+**Rows read.** ``general_select`` runs ``SELECT <cmd>`` and returns every row.
+``stream_select`` runs the query through an unbuffered cursor (``SSCursor``) and fetches
+:data:`~opus_import.importdb.mysql.STREAM_FETCH_ROWS` rows at a time; the connection
+carries nothing else until the last row is read. ``list_junction_mismatches`` reads each
+list as rows with ``JSON_TABLE``. ``lock_row`` and ``lock_first_row`` are ``SELECT ...
+FOR UPDATE SKIP LOCKED``.
+
+**Sessions carried over.** ``carry_over_sessions`` copies another database's
+``django_session`` and ``cart`` rows from the same server, the expiry judged against
+``UTC_TIMESTAMP()`` and sessions and OPUS IDs compared by their columns' collations. The
+source named as this schema, compared without regard to case as a server with
+``lower_case_table_names`` set compares names, and a read-only connection are refused
+before any statement.
+
+**The idle timeout.**
+:meth:`~opus_import.importdb.super.ImportDBSuper.set_idle_timeout` sets the session's
+``wait_timeout``, which limits a connection idle outside a transaction and inside one.
+``interactive_timeout`` is left alone: the import does not connect as an interactive
+client.
 
 .. _dev_guide_import_db_postgresql:
 
@@ -1035,20 +1276,16 @@ host does not name one. Everything the session needs is given in the connection'
    * - Setting
      - Why
    * - ``search_path``, the schema alone, quoted
-     - Every unqualified name the layers send resolves in the schema, as a MySQL
-       connection's ``USE`` makes it.
+     - Every unqualified name the layers send resolves in the schema.
    * - ``TimeZone`` ``UTC``
-     - A ``timestamp with time zone`` is read and written in UTC, as a ``DATETIME``
-       holds the time.
+     - A ``timestamp with time zone`` is read and written in UTC
+       (:ref:`dev_guide_import_db_brand_statements`).
    * - ``default_transaction_isolation`` ``read committed``
      - What :ref:`dev_guide_import_db_transactions` asks of every connection.
    * - ``lock_timeout`` 50 seconds
-     - InnoDB's default ``innodb_lock_wait_timeout``, so that a wait for a row lock fails,
-       and :meth:`~opus_import.importdb.super.ImportDBSuper.retrying` runs its
-       transaction again, when it would on MySQL. A statement that changes a table's
-       definition lifts it, and a swap's rename and the view's bounded re-creation set
-       their own bound (below), as MySQL bounds a wait for a table's metadata lock by
-       ``lock_wait_timeout`` rather than by the row lock's wait; so does a wait for a
+     - The bound on a wait for a row lock (:ref:`dev_guide_import_db_transactions`). A
+       statement that changes a table's definition lifts it, and a swap's rename and the
+       view's bounded re-creation set their own bound (below); so does a wait for a
        named lock.
 
 The client encoding is UTF-8 and the application name ``opus_import``, which
@@ -1062,62 +1299,22 @@ PostgreSQL fails the second on the duplicate name. A read-only connection never
 creates the schema, and an absent schema fails the run. The database itself is never
 created. Last, it fills the cache of the schema's table names.
 
-**Values read as MySQL's driver gives them.** Loaders registered on the connection alone
-read a ``real`` to six significant digits (:func:`opus_support.postgresql.mysql_float`),
-as MySQL's client reads a ``FLOAT``; a ``json`` or ``jsonb`` value as its text, unparsed,
-as a ``JSON`` is read; and a ``timestamp with time zone`` as a naive
-:class:`datetime.datetime` in UTC, as a ``DATETIME`` is read. A dumper registered the
-same way sends a :class:`bool` as the ``smallint`` 1 or 0, as MySQL's driver sends it,
-in a statement's parameters and in a copy's text alike: the layout has no ``boolean``
-column, and an integer column refuses a ``boolean``. Every other value goes as psycopg
-sends it, and the column's type takes it as it stores it: a naive
-:class:`datetime.datetime` as a time in the session's zone, UTC; a NumPy number or
-string as the Python one it stands for.
-
-**Statements.** Outside a transaction each statement commits as it runs, as on MySQL:
-the connection is not in autocommit, and the statement layer commits each unit. A
-statement that fails outside a transaction is rolled back at once, because PostgreSQL
-refuses every later statement of a transaction one has failed in, where MySQL goes on;
-inside :meth:`~opus_import.importdb.connection.ImportDBConnection.transaction` the
+**Statements.** Outside a transaction each statement commits as it runs
+(:ref:`dev_guide_import_db_transactions`): the connection is not in autocommit, and the
+statement layer commits each unit. A statement that fails outside a transaction is
+rolled back at once, because PostgreSQL refuses every later statement of a transaction
+one has failed in, where MySQL goes on; inside
+:meth:`~opus_import.importdb.connection.ImportDBConnection.transaction` the
 transaction's own rollback does it, so a failure inside a transaction ends the whole
 transaction. Every identifier is matched against ``[A-Za-z0-9_]+``, refused past
 PostgreSQL's 63 bytes, which it would otherwise cut to name another object, and
 double-quoted in its exact case; ``obs_general`` is rendered as ``obs_general_rows``,
-except as a schema's name, which is quoted as it is.
-
-**Which failures mean what.** Any of psycopg's errors becomes an
+except as a schema's name, which is quoted as it is. Any of psycopg's errors becomes an
 :exc:`~opus_import.importdb.errors.ImportDBError` raised from it, with its text, and its
-SQLSTATE decides what :meth:`~opus_import.importdb.super.ImportDBSuper.retrying` and the
-callers of :meth:`~opus_import.importdb.super.ImportDBSuper.is_duplicate_key_error` do,
-where MySQL's error number does:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 30 25 45
-
-   * - MySQL
-     - PostgreSQL
-     - Read as
-   * - 1213, a deadlock
-     - ``40P01``, and ``40001``
-     - Retryable. ``40001`` is the SQLSTATE MySQL gives 1213, and PostgreSQL's failed
-       serialization, which no isolation level the import uses raises.
-   * - 1205, a lock wait timeout
-     - ``55P03``
-     - Retryable: ``lock_timeout`` ran out.
-   * - 1062, a duplicate key
-     - ``23505``
-     - A duplicate key.
-   * - 1049, an unknown database
-     - none
-     - The constructor finds an absent schema in the catalog rather than by a failure.
-       An absent database fails the connection.
-   * - 1148, 2068, 3948, a refused ``LOAD DATA LOCAL``
-     - none
-     - The brand loads no file.
+SQLSTATE says what it means (:ref:`dev_guide_import_db_brand_statements`).
 
 **The catalog.** ``_read_table_names`` reads the schema's base tables from
-``information_schema.tables``, as MySQL's does, and so does ``_obs_general_type``, which
+``information_schema.tables``, and so does ``_obs_general_type``, which
 says whether ``obs_general`` is a view, a table, or absent. ``_read_columns`` reads a
 table's or a view's columns from ``pg_catalog``: each column's name, its default's
 expression, its nullability as ``attnotnull`` holds it -- which a ``NOT NULL`` constraint
@@ -1134,44 +1331,13 @@ other, such as a number, as it is written. No column carries a ``field_charset``
 **Named locks** are session-level advisory locks on a 64-bit key: the first 16
 hexadecimal digits of the SHA-1 digest a :func:`~opus_import.importdb.lock_name` ends in,
 read as a signed integer (:func:`~opus_import.importdb.postgresql.locks.advisory_lock_key`).
-A name not from :func:`~opus_import.importdb.lock_name` has no key and is refused. They
-behave as ``GET_LOCK``'s locks do in what the callers rely on: a lock belongs to the
-connection, not to a transaction, so a commit or a rollback leaves it held; the server
-frees it when the connection ends, however its process ends; a connection may take it
-again, and frees it as many times; and a wait for one takes part in the server's
-deadlock detection.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 30 35 35
-
-   * - Operation
-     - MySQL
-     - PostgreSQL
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.named_lock`
-     - ``GET_LOCK`` with no timeout, ``RELEASE_LOCK``
-     - ``pg_advisory_lock``, with ``lock_timeout`` set to no limit, transaction-locally,
-       for the wait alone; ``pg_advisory_unlock``
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.try_named_lock`
-     - ``GET_LOCK`` with no wait
-     - ``pg_try_advisory_lock``
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.release_named_lock`
-     - ``RELEASE_LOCK``
-     - ``pg_advisory_unlock``
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.holds_named_lock`
-     - ``IS_USED_LOCK`` is ``CONNECTION_ID()``
-     - ``pg_locks`` shows the key granted to ``pg_backend_pid()``
-   * - :meth:`~opus_import.importdb.super.ImportDBSuper.named_lock_holder`
-     - ``IS_USED_LOCK``: a connection id, which ``KILL`` takes
-     - ``pg_locks``: a backend's process id, which ``pg_terminate_backend`` takes
-
+A name not from :func:`~opus_import.importdb.lock_name` has no key and is refused. An
+advisory lock is the database's: two databases on one server hold separate locks of one
+name, and two schemas of one database share every lock that names them both.
 ``pg_locks`` shows a 64-bit key as its high half in ``classid`` and its low half in
-``objid``, with ``objsubid`` 1. Two things differ from MySQL: an advisory lock is the
-database's, where ``GET_LOCK``'s is the server's, so two databases on one server hold
-separate locks of one name -- two schemas of one database share every lock that names
-them both, as two MySQL schemas on one server do; and freeing a lock the connection does
-not hold sends a warning to the client, which the import discards, where MySQL returns
-NULL silently. An advisory lock is the session's, not the transaction's, but PostgreSQL
+``objid``, with ``objsubid`` 1. Freeing a lock the connection does not hold sends a
+warning to the client, which the import discards. An advisory lock is the session's, not
+the transaction's, but PostgreSQL
 refuses every statement in a transaction a statement failed in: so freeing a lock, and
 asking whether this connection holds one, first rolls back a transaction the server has
 aborted, and a lock is freed whatever its body left the transaction in. A statement that
@@ -1194,8 +1360,10 @@ processes creating one table or one enum type never race, and creates the ICU co
 the layout gives text (``CREATE COLLATION IF NOT EXISTS``) when the table has such a
 column, so whichever table is created first creates it. With ``ignore_if_exists`` the
 table's statements are a ``DO`` block run only when ``to_regclass`` finds no table of the
-name once the lock is held. Dropping a table drops its enum types too, which PostgreSQL
-keeps apart from it; its sequence, indexes and constraints go with it.
+name once the lock is held. The brand sets nothing on a table's statistics; ``ANALYZE``
+gathers them as the server's own settings say. Dropping a table drops its enum types
+too, which PostgreSQL keeps apart from it; its sequence, indexes and constraints go with
+it.
 
 **Renames.** PostgreSQL renames none of a table's objects with it, so
 ``_rename_tables_statement`` lays each table out from its schema under its old name and
@@ -1210,7 +1378,7 @@ name the incoming objects take is free; the names a table's objects take under t
 and none is the name it has under the final one, which
 ``tests/opus_import/test_importdb_postgresql_ddl.py`` checks. A foreign key into a
 renamed table is named from the table it is on and follows the renamed table by its
-identity, as on MySQL. Every object the layout names must exist, so an observation or
+identity. Every object the layout names must exist, so an observation or
 mult table is renamed only once finalization has built its keys. Before anything is
 renamed, ``_check_table_objects`` reads each table's indexes, foreign keys out of it,
 owned sequences and enum types from the catalog and compares them with the ones its
@@ -1226,12 +1394,12 @@ appended, and swaps in as the first did.
 
 **Waits for a table's lock.** A statement that changes a table's definition, analyzes it
 or builds its keys, and the unbounded view, lifts ``lock_timeout`` for its own
-transaction and gives it back after, as MySQL's waits for a table's metadata lock
-``lock_wait_timeout``, a year by default. A rename and a bounded re-creation of the view
+transaction and gives it back after, so that it waits for the table's lock as long as it
+takes. A rename and a bounded re-creation of the view
 (``_execute_waiting_for_locks``) set ``lock_timeout`` to the caller's bound for each
 attempt; an attempt that times out, or that the server ends to break a deadlock with a
 reader, is rolled back whole, logged and tried again. While a rename waits, a reader that
-asks for one of its tables waits behind it, as on MySQL; once it commits, a reader's
+asks for one of its tables waits behind it; once it commits, a reader's
 next statement finds the new table under the name.
 
 **The view.** ``create_obs_general_view`` replaces ``obs_general`` with the layout's view
@@ -1266,97 +1434,40 @@ import's configuration grants it connections (``index_workers``), not the server
 memory or processors, so ``_prepare_index_session`` and ``_size_index_sort`` set
 nothing, and no estimate is made: ``index_space_budget`` is None, since ``server_tmpdir``
 names a directory of MySQL's server. ``set_next_id`` restarts the table's identity at
-the id given, or past the largest id the table holds when that is no larger, as MySQL's
-``AUTO_INCREMENT = n`` does; it reads the largest id and restarts the identity in one
-transaction that locks the table first, so that no row is inserted between the two.
+the id given, or past the largest id the table holds when that is no larger; it reads
+the largest id and restarts the identity in one transaction that locks the table first,
+so that no row is inserted between the two.
 
-**Rows written.** Each write gives the caller what MySQL's gives it: the same rows
-stored, the same count, the same effect on a key a stored row holds, in the same
-transactions. The statements differ:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 28 32 40
-
-   * - Operation
-     - MySQL
-     - PostgreSQL
-   * - ``insert_row``, ``insert_rows``
-     - ``INSERT ... VALUES``
-     - ``INSERT ... VALUES``; into a table with an identity column the row does not
-       give, ``RETURNING`` the identity, which ``last_insert_id`` then gives. A packet of
-       ``insert_rows``, ``upsert_rows`` or ``insert_rows_keeping_existing`` binds a
-       parameter per column per row, so of a table too wide for
-       :data:`~opus_import.importdb.rows.INSERT_PACKET_ROWS` rows within
-       :data:`~opus_import.importdb.postgresql.connection.MAX_BOUND_PARAMETERS` it
-       carries as many rows as fit
-   * - ``last_insert_id``
-     - ``LAST_INSERT_ID()``, the session's last generated key
-     - What the connection's last ``insert_row`` returned, or 0, kept by the connection
-       itself, so no other statement changes it
-   * - ``upsert_row``, ``upsert_rows``
-     - ``ON DUPLICATE KEY UPDATE``, every column but the key from the new row
-     - ``ON CONFLICT (<key>) DO UPDATE`` the same columns from ``EXCLUDED``. The key is
-       the table's one unique key in the layout of its packaged schema
-       (:func:`~opus_import.importdb.postgresql.writes.conflict_target`); a table with
-       another unique key beside its primary key, which no one target covers, or with
-       no packaged schema, is refused
-   * - ``insert_rows_keeping_existing``
-     - ``ON DUPLICATE KEY UPDATE key = key``
-     - ``ON CONFLICT DO NOTHING``, with no target, so a row meeting any unique key is
-       passed over and any other failure still fails
-   * - ``update_row``
-     - The rows matched, from the connection's info
-     - The row count, which is the rows matched: PostgreSQL writes every row an
-       ``UPDATE`` selects
-   * - ``conditional_update``
-     - The row count, the rows changed
-     - The caller's condition ``AND`` some column ``IS DISTINCT FROM`` its new value,
-       so the row count is the rows changed. Text is compared by its bytes (``COLLATE
-       "C"``), as MySQL compares a row's stored image with its new one, a ``real`` cast
-       to ``real`` and a date and time to ``timestamp(0) with time zone``, so a value
-       equal once stored is no change (``_changed_rows_update``)
-   * - ``increment_counter``
-     - ``UPDATE ... = LAST_INSERT_ID(col + 1)``, then ``SELECT LAST_INSERT_ID()``
-     - ``UPDATE ... RETURNING`` the value set
-   * - ``repoint_cart``
-     - ``UPDATE`` and ``DELETE`` with ``JOIN``, the OPUS ids matched under the
-       column's collation, which ignores case
-     - ``UPDATE ... FROM`` and ``DELETE ... USING``, on one cursor in one transaction,
-       the OPUS ids matched by ``folded_text``
-   * - ``delete_joined_rows``
-     - ``DELETE c FROM ... JOIN``
-     - ``DELETE ... USING``
-
-Before any row is sent, and before an update sends the values it assigns, the text is
-checked against the class of each column it fills
+**Text written.** Before any row is sent, and before an update sends the values it
+assigns, the text is checked against the class of each column it fills
 (:func:`~opus_import.importdb.postgresql.writes.text_problem`): a ``c_upper`` or
 ``icu_level1`` column holds ASCII alone, and a ``c_upper`` column no value that ends in a
-space, since its collation would compare such text otherwise than MySQL's does. A value
+space, since ``"C"`` compares a trailing space that a MySQL collation ignores, and the
+two brands would compare such text differently. A value
 that breaks either fails the write, logged, naming the table, the column, its class and
 the row's number in the write, and nothing of the write is sent. The classes are read
 once a table from the collations of its columns, and read again whenever the catalog's
 cache of the table is cleared.
 
-**What a caller can see differ.** A packet of upserts holding one key twice fails, where
-MySQL takes the later row; a keeping insert takes no lock on a stored row it passes
-over, nor a conditional update on a matched row it leaves; an enum takes its labels in
-their exact case alone; text holding a NUL is refused; a ``real`` takes NaN; a counter's
-update leaves ``last_insert_id`` as it was; and ``SUM`` over a ``smallint`` or
-``integer`` column gives an :class:`int` where MySQL's gives a :class:`decimal.Decimal`.
+**What a caller can see differ between the brands.** A packet of upserts holding one key
+twice fails on PostgreSQL, where MySQL takes the later row; a keeping insert takes no
+lock on a stored row it passes over, nor a conditional update on a matched row it
+leaves; an enum takes its labels in their exact case alone; text holding a NUL is
+refused; a ``real`` takes NaN; a counter's update leaves ``last_insert_id`` as it was;
+and ``SUM`` over a ``smallint`` or ``integer`` column gives an :class:`int` where
+MySQL's gives a :class:`decimal.Decimal`.
 
 **Rows read.** ``general_select`` runs ``SELECT <cmd>`` and returns every row, each value
 read as above. ``stream_select`` declares the query as a server-side cursor
 (:data:`~opus_import.importdb.postgresql.reads.STREAM_CURSOR_NAME`) and fetches
-:data:`~opus_import.importdb.postgresql.reads.STREAM_FETCH_ROWS` rows at a time, as
-MySQL's unbuffered cursor streams them. Outside a transaction, a stream that ends early
+:data:`~opus_import.importdb.postgresql.reads.STREAM_FETCH_ROWS` rows at a time.
+Outside a transaction, a stream that ends early
 -- a fetch the server fails, or a reader that closes it -- rolls its transaction back,
 so the connection is left idle and holds no lock on what it read.
 ``list_junction_mismatches`` reads each list as
-rows with ``jsonb_array_elements``, each element cast to an integer, in place of
-MySQL's ``JSON_TABLE``, and a column holding JSON that is not an array fails the
-comparison. ``lock_row`` and ``lock_first_row`` are ``SELECT ...
-FOR UPDATE SKIP LOCKED``, as on MySQL.
+rows with ``jsonb_array_elements``, each element cast to an integer, and a column
+holding JSON that is not an array fails the comparison. ``lock_row`` and
+``lock_first_row`` are ``SELECT ... FOR UPDATE SKIP LOCKED``.
 
 **A failure inside a transaction.** PostgreSQL ends a transaction at its first failed
 statement, so a caller that expects a failure must not go on inside the transaction it
@@ -1369,17 +1480,17 @@ catches it outside a transaction.
 **Sessions carried over.** ``carry_over_sessions`` copies another schema's
 ``django_session`` and ``cart`` rows: the source is a schema of the connection's own
 database, since a statement reaches no other database, and a source the database lacks
-fails the first read, before anything is written. The statements are MySQL's, with the
-source's tables qualified by its schema, the expiry judged against
-``statement_timestamp()``, sessions compared by their bytes and OPUS IDs by their bytes
-folded to upper case, as MySQL compares the two schemas' columns. The source named
-exactly as this schema, which PostgreSQL's names compare by their case, and a read-only
-connection are refused before any statement.
+fails the first read, before anything is written. The source's tables are qualified by
+its schema, the expiry is judged against ``statement_timestamp()``, and since each
+schema's text columns may have a collation of their own, sessions are compared by their
+bytes and OPUS IDs by their bytes folded to upper case. The source named exactly as this
+schema, which PostgreSQL's names compare by their case, and a read-only connection are
+refused before any statement.
 
 **The idle timeout.**
 :meth:`~opus_import.importdb.super.ImportDBSuper.set_idle_timeout` sets both
-``idle_session_timeout`` and ``idle_in_transaction_session_timeout``, since MySQL's one
-``wait_timeout`` limits a connection idle outside a transaction and inside one. A
+``idle_session_timeout`` and ``idle_in_transaction_session_timeout``, so that a
+connection idle outside a transaction and one idle inside one are both limited. A
 timeout past the largest PostgreSQL takes, about 24.8 days, is set to 0, which is no
 limit; a year (:data:`~opus_import.import_processes.LOCK_CONNECTION_IDLE_SECONDS`) is
 therefore no limit.
@@ -1393,8 +1504,8 @@ The bulk load
 rows: every ``obs_`` table's rows, ``obs_files``' among them. Its flow is every brand's
 -- the chunks, each chunk's transaction and guard, and the fall back to ``INSERT``
 statements from the chunk a server refuses on -- and the brand loads one chunk its
-fastest way (``_load_chunk``); what follows of the text, the scratch files and the check
-is the MySQL brand's, and the PostgreSQL brand's is at the end. :class:`~opus_import.steps.do_import_index.TableRowSink` loads a table
+fastest way (``_load_chunk``): MySQL by ``LOAD DATA LOCAL INFILE`` from a scratch file,
+PostgreSQL by ``COPY ... FROM STDIN``. :class:`~opus_import.steps.do_import_index.TableRowSink` loads a table
 each time ``[import] transaction_rows`` of its rows wait, and the rest at the end of
 :func:`~opus_import.steps.do_import_index.import_one_index`. Each chunk runs under the
 bundle's guard (:class:`~opus_import.import_processes.BundleGuard`, a
@@ -1406,7 +1517,13 @@ are not loaded: each is inserted the moment its value is met
 (:ref:`dev_guide_import_steps_do_import_mult`), because its value must never be written
 over another row's.
 
-**The text.** The rows are written as the text ``LOAD DATA`` reads by default: fields
+**Chunks.** The rows go in chunks of at most ``[import] transaction_rows`` (100,000 by
+default), each loaded and committed as one transaction, so a killed import rolls back at
+most one chunk, and a MySQL server holds at most one chunk's undo. The import log says
+which path each invocation took, on a line beginning ``Bulk load path:``, with the
+reason when it is the ``INSERT`` path.
+
+**MySQL: the text.** The rows are written as the text ``LOAD DATA`` reads by default: fields
 separated by tabs, rows ended by newlines, ``\N`` for NULL, and a backslash before each
 tab, newline, carriage return, NUL or backslash in a value. The statement names those
 rules beside ``CHARACTER SET utf8mb4``, which is required because it reads the file in
@@ -1418,17 +1535,14 @@ between readers, and these escapes do not.
 a JSON string included, as its text. A test in the import suite writes the same rows both
 ways into two tables and compares what the server stored.
 
-**Chunks and scratch files.** The rows go in chunks of at most ``[import]
-transaction_rows`` (100,000 by default), each loaded and committed as one transaction,
-so a killed import rolls back at most one chunk and the server holds at most one chunk's
-undo. Each chunk is written to a file of its own, made by :func:`tempfile.mkstemp` in
-``[import] scratch_dir`` (the system temporary directory by default) with the table's
-name as its prefix, so two imports sharing the directory never write or load each
-other's file. The rows are written to it one at a time from the list the import built,
-never copied into a second one, and the file is deleted when its load ends, whether the
-load succeeded or not.
+**MySQL: the scratch files.** Each chunk is written to a file of its own, made by
+:func:`tempfile.mkstemp` in ``[import] scratch_dir`` (the system temporary directory by
+default) with the table's name as its prefix, so two imports sharing the directory never
+write or load each other's file. The rows are written to it one at a time from the list
+the import built, never copied into a second one, and the file is deleted when its load
+ends, whether the load succeeded or not.
 
-**The check.** ``LOAD DATA LOCAL`` behaves as though ``IGNORE`` were given, even under
+**MySQL: the check.** ``LOAD DATA LOCAL`` behaves as though ``IGNORE`` were given, even under
 ``STRICT_ALL_TABLES``: a row whose primary or unique key is already present is skipped,
 and a value its column cannot hold is converted, each with a warning rather than an
 error. So after every load the server's counts for the statement are read -- the
@@ -1439,48 +1553,52 @@ warning's text from ``SHOW WARNINGS``. That check is the only thing that makes a
 reject a duplicate on this path. The counts belong to the connection's last statement,
 so another connection loading into the same tables at the same time cannot change them.
 
-**The path, and the fallback.** The connection is opened with ``local_infile`` allowed
+**MySQL: the path, and the fallback.** The connection is opened with ``local_infile`` allowed
 when ``[import] bulk_load`` is true, which is the default. The constructor then reads
 the server's ``local_infile``; if it is off, the import turns it on with ``SET GLOBAL
 local_infile = ON`` where the account may, and otherwise writes with ``INSERT``
 statements, as ``insert_rows`` does. A load the server or the connection refuses later
-(errors 1148, 2068 or 3948) does the same, from that chunk on. The import log says which
-path each invocation took, on a line beginning ``Bulk load path:``, with the reason when
-it is the ``INSERT`` path; that and the statement an operator would run are logged at
+(errors 1148, 2068 or 3948) does the same, from that chunk on. The ``Bulk load path:``
+line and the statement an operator would run are logged at
 info level, because a warning would read as a defect in the import rather than in the
-server's settings. :ref:`user_guide_installation_prereqs` lists the server settings an
-import benefits from.
+server's settings. :ref:`user_guide_database_server_settings_mysql` lists the server
+settings an import benefits from.
 
-**PostgreSQL.** Each chunk is one ``COPY <table> (<columns>) FROM STDIN`` in the text
+**PostgreSQL: the copy, the check and the path.** Each chunk is one ``COPY <table>
+(<columns>) FROM STDIN`` in the text
 format, its rows written through psycopg's copy API, each value dumped by the
 connection's adapters as a statement's parameter is; no file is written. The chunk's
 text is checked as an insert's is before the copy starts, and a value that fails it
-fails the load, naming the row by its number in the whole load. ``COPY ... FROM STDIN``
+fails the load, naming the row by its number in the whole load. ``COPY`` fails at once
+with the server's error on a duplicate key or a value its column cannot hold, and the
+chunk is rolled back; the load also checks that the server stored every row it was
+sent. ``COPY ... FROM STDIN``
 needs no setting, no file and no privilege beyond ``INSERT``, so nothing refuses it
 that would leave ``INSERT`` statements working: the brand raises no
 :exc:`~opus_import.importdb.bulk_load.BulkLoadRefusedError`, and the path is ``INSERT``
 statements only in a read-only run or under ``[import] bulk_load = false``, which the
-``Bulk load path:`` line says, as it says ``COPY FROM STDIN`` otherwise. Where MySQL's
-load skips a duplicate or converts a value with a warning, which the check reads back,
-``COPY`` fails at once with the server's error and the chunk is rolled back; the load
-also checks that the server stored every row it was sent.
+``Bulk load path:`` line says, as it says ``COPY FROM STDIN`` otherwise.
 
 .. _dev_guide_import_db_type_mapping:
 
 The type mapping
 ~~~~~~~~~~~~~~~~
 
-The MySQL brand's ``_column_clause``, which renders one column of a definition for
-:meth:`~opus_import.importdb.catalog.ImportDBCatalog.create_table`, is where a schema's
-``field_type`` becomes a MySQL type, and its ``_read_columns``, behind
-:meth:`~opus_import.importdb.catalog.ImportDBCatalog.table_info`, is the reverse.
-:ref:`dev_guide_table_schemas` lists the mapping. An unrecognized type raises
-:exc:`NotImplementedError` rather than being guessed at, in both directions. On
-PostgreSQL, :mod:`~opus_import.importdb.pg_layout.column_types` gives a ``field_type``
-its type, and the brand's ``_read_columns`` maps a type back to the ``field_type`` the
-layout gives it (:ref:`dev_guide_import_db_postgresql`); since the layout gives types
-of several ``field_type`` values one PostgreSQL type, that reverse is not the schema's
-``field_type`` for each column.
+Each brand maps a schema's ``field_type`` to a type of its own and reads it back, and
+neither guesses at a type it does not know. On MySQL, ``_column_clause``, which renders
+one column of a definition for
+:meth:`~opus_import.importdb.catalog.ImportDBCatalog.create_table`, is where a
+``field_type`` becomes a MySQL type, and ``_read_columns``, behind
+:meth:`~opus_import.importdb.catalog.ImportDBCatalog.table_info`, is the reverse;
+:ref:`dev_guide_table_schemas` lists the mapping, and an unrecognized type raises
+:exc:`NotImplementedError` in either direction. On PostgreSQL,
+:mod:`~opus_import.importdb.pg_layout.column_types` gives a ``field_type`` its type, and
+a ``field_type`` no rule maps is refused as
+:exc:`~opus_import.importdb.pg_layout.model.LayoutModelError`; the brand's
+``_read_columns`` maps a type back to the ``field_type`` the layout gives it, and raises
+:exc:`NotImplementedError` for any other (:ref:`dev_guide_import_db_postgresql`). Since
+the layout gives several ``field_type`` values one PostgreSQL type, that reverse is not
+the schema's ``field_type`` for each column.
 
 .. _dev_guide_import_db_import_util:
 

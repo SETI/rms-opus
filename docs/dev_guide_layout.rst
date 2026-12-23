@@ -89,14 +89,13 @@ directory has a chapter of its own, it is named beside it.
     │   │   │                             #   statements.py, connection.py, catalog.py,
     │   │   │                             #   rows.py, bulk_load.py and index_build.py;
     │   │   │                             #   definition.py (a table schema read as a
-    │   │   │                             #   neutral definition), errors.py, mysql.py,
+    │   │   │                             #   neutral definition), errors.py,
     │   │   │                             #   settings.py (the connection settings
-    │   │   │                             #   every brand takes), and pg_layout/ (the
-    │   │   │                             #   PostgreSQL table layout: types, indexes
-    │   │   │                             #   and names, from the table schemas or
-    │   │   │                             #   from a dump's MySQL catalog), and
-    │   │   │                             #   postgresql/ (the PostgreSQL brand, a
-    │   │   │                             #   layer a module)
+    │   │   │                             #   every brand takes); the MySQL brand,
+    │   │   │                             #   mysql.py and mysql_queries.py; and the
+    │   │   │                             #   PostgreSQL brand, postgresql/ (a layer
+    │   │   │                             #   a module) and pg_layout/ (its table
+    │   │   │                             #   layout: types, indexes and names)
     │   │   ├── obs/                      # the obs_* class hierarchy, one row per observation
     │   │   ├── steps/                    # the do_* steps; the do_import_* modules are
     │   │   │                             #   internals of do_import, not steps
@@ -120,8 +119,10 @@ directory has a chapter of its own, it is named beside it.
     │   │                         #   out, and running it from inside an installation a
     │   │                         #   deploy replaces is what that avoids
     │   │   └── server/                   # package data: the deploy and database
-    │   │                                 #   scripts (database/_postgresql.sh is what
-    │   │                                 #   dump_db.sh and load_db.sh do on
+    │   │                                 #   scripts (dump_db.sh and load_db.sh copy
+    │   │                                 #   a database to another server, through
+    │   │                                 #   mysqldump on MySQL and through
+    │   │                                 #   database/_postgresql.sh's pg_dump on
     │   │                                 #   PostgreSQL), the log-analyzer cron
     │   │                                 #   templates, and deploy.env.template, the
     │   │                                 #   contract for the secrets/deploy.env

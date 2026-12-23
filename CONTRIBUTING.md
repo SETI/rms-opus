@@ -108,11 +108,11 @@ jobs use, and `scripts/run-all-checks.sh` sets it for you.
 
 A bare `pytest` runs the holdings-free suite in `tests/` and nothing else. Two other
 suites are asked for by name: `import_tests/` runs the import pipeline end to end
-against a checked-in fixture of real, subsetted PDS metadata, needing a MySQL server but
-no holdings, and `integration_tests/` needs a database a real import has populated and,
-for some of them, the holdings behind it. The developer guide's **Testing** chapter
-covers all three -- what each needs, how to run it, and how to populate the database the
-integration suites want.
+against a checked-in fixture of real, subsetted PDS metadata, needing a MySQL or
+PostgreSQL server but no holdings, and `integration_tests/` needs a database a real
+import has populated and, for some of them, the holdings behind it. The developer
+guide's **Testing** chapter covers all three -- what each needs, how to run it, and how
+to populate the database the integration suites want.
 
 For more verbose output:
 

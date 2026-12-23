@@ -98,14 +98,17 @@ Defining the column
        table below.
    * - ``field_enum_options``
      - Required when ``field_type`` is ``enum``: the comma-separated, quoted list of
-       values, rendered straight into ``enum(...)``.
+       values, in order: the values of the column's ``enum(...)`` on MySQL and of its
+       enum type on PostgreSQL.
    * - ``field_charset``
-     - ``"ascii"`` on a ``varcharNNN`` or ``text`` column to store it as ``CHARACTER SET
-       ascii COLLATE ascii_general_ci``, which compares without case; any other value,
-       or the key on another type, is refused. A column without it takes the schema's
-       ``utf8mb4``. A value with a character outside ASCII fails the load that writes
-       it, and one holding DEL is an error and is stored without it.
-       :ref:`dev_guide_database_schema` says which columns carry it.
+     - ``"ascii"`` on a ``varcharNNN`` or ``text`` column to limit it to ASCII text,
+       compared without case: on MySQL the column is ``CHARACTER SET ascii COLLATE
+       ascii_general_ci``, and on PostgreSQL ``COLLATE "C"``. Any other value, or the
+       key on another type, is refused. On MySQL a column without it takes the
+       schema's ``utf8mb4``. A value with a character outside ASCII fails the write
+       that stores it, and one holding DEL is an error and is stored without it.
+       :ref:`dev_guide_database_schema_strings` says which columns carry it and how
+       each brand compares them.
    * - ``field_notnull``
      - True to declare the column ``NOT NULL``.
    * - ``field_default``
@@ -115,7 +118,8 @@ Defining the column
        A ``NOT NULL`` column whose default would be ``NULL`` gets no ``DEFAULT``
        clause at all.
    * - ``field_autoincrement``
-     - True to add ``AUTO_INCREMENT``.
+     - True to number the table's rows in the column: ``AUTO_INCREMENT`` on MySQL, an
+       identity column on PostgreSQL.
    * - ``field_key``
      - ``"primary"``, ``"unique"``, ``"foreign"``, or ``true`` for an ordinary index;
        any other value is refused. ``"foreign"`` requires ``field_key_foreign``. A
@@ -138,8 +142,11 @@ Defining the column
        bundles can produce the same OPUS ID, and both copies are loaded before
        finalization keeps one.
    * - ``constraint``
-     - Raw SQL inserted into the ``CREATE TABLE`` in place of a column definition. An
-       entry carrying it defines no column.
+     - A named unique key, written ``CONSTRAINT <name> UNIQUE (<column>,...)``, the one
+       form :func:`~opus_import.importdb.definition.table_definition` reads; any other is
+       refused. On MySQL the ``CREATE TABLE`` carries it as written; on PostgreSQL it
+       is a unique index named from its table and columns. An entry carrying it defines
+       no column.
    * - ``foreign_key``
      - A table-level foreign key, in an entry of its own that defines no column:
        ``{"foreign_key": {"columns": [...], "references": ["<table>", "<column>", ...],
@@ -181,58 +188,82 @@ Defining the column
    * - ``comments``
      - A note for whoever reads the schema. Nothing consumes it.
 
-The ``field_type`` values, and the SQL each produces, are decided by the MySQL brand:
-the fixed ones by :data:`opus_import.importdb.mysql.MYSQL_FIELD_TYPE_SQL`, a width type
-such as ``varchar40`` by :data:`opus_import.importdb.mysql.MYSQL_WIDTH_FIELD_TYPE`, and
-``enum`` (:data:`opus_import.importdb.mysql.MYSQL_ENUM_FIELD_TYPE`), whose values come
-from ``field_enum_options``. A value none of them recognizes raises
-:exc:`NotImplementedError` rather than being guessed at.
+Each ``field_type`` names a type on each brand. On MySQL the fixed ones are rendered by
+:data:`opus_import.importdb.mysql.MYSQL_FIELD_TYPE_SQL`, a width type such as
+``varchar40`` by :data:`opus_import.importdb.mysql.MYSQL_WIDTH_FIELD_TYPE`, and ``enum``
+(:data:`opus_import.importdb.mysql.MYSQL_ENUM_FIELD_TYPE`), whose values come from
+``field_enum_options``; a value none of them recognizes raises
+:exc:`NotImplementedError`. On PostgreSQL
+:data:`opus_import.importdb.pg_layout.schema_files.FIELD_TYPE_KINDS` and
+:data:`opus_import.importdb.pg_layout.schema_files.VARCHAR_FIELD_TYPE` read each as a
+kind of value and a size, which :mod:`opus_import.importdb.pg_layout.column_types` gives
+a type; a value they do not recognize raises
+:exc:`~opus_import.importdb.pg_layout.model.LayoutModelError`. Neither brand guesses at a
+type it does not know.
 
 .. list-table::
    :header-rows: 1
 
    * - ``field_type``
      - MySQL type
+     - PostgreSQL type
      - Notes
    * - ``int1`` ``int2`` ``int3`` ``int4`` ``int8``
      - ``tinyint`` ``smallint`` ``mediumint`` ``int`` ``bigint``
+     - ``smallint`` ``smallint`` ``integer`` ``integer`` ``bigint``
      -
    * - ``uint1`` ``uint2`` ``uint3`` ``uint4`` ``uint8``
      - the same, ``unsigned``
-     -
+     - the same as the signed type of the width
+     - PostgreSQL has no unsigned integers. Two columns whose values pass the signed
+       type of their width are wider there: ``obs_files.size`` is ``bigint`` and
+       ``import_bundle.bundle_number`` ``integer``
+       (:data:`~opus_import.importdb.pg_layout.column_types.WIDENED_INTEGER_COLUMNS`).
    * - ``real4`` ``real8``
      - ``float`` ``double``
+     - ``real`` ``double precision``
      -
    * - ``varcharNNN``
      - ``varchar(NNN)``
+     - ``varchar(NNN)``
      - The most characters a value may have is part of the type name. The import
-       truncates a longer value and logs an error.
+       truncates a longer value and logs an error. On PostgreSQL a column whose
+       ``pi_form_type`` is ``GROUP`` or ``MULTIGROUP`` holds mult ids, and takes the
+       type of ``mult.id`` instead.
    * - ``text``
+     - ``text``
      - ``text``
      -
    * - ``enum``
      - ``enum(...)``
+     - an enum type, ``<table>__<column>``
      - Needs ``field_enum_options``.
    * - ``mult_idx``
      - ``smallint unsigned``
+     - ``smallint``
      - The id of a ``mult`` row of this column's mult field; in a junction table, of the
        ``mult_list`` column's field.
    * - ``mult_list``
      - ``JSON``
+     - ``jsonb``
      - A list of ids of ``mult`` rows of this column's mult field, for a column an
        observation can have several values of. The column has a junction table.
    * - ``json``
      - ``JSON``
+     - ``jsonb``
      - Arbitrary JSON that is not a list of mult ids.
    * - ``flag_yesno`` ``flag_onoff``
      - ``smallint unsigned``
+     - ``smallint``
      - Stored exactly like ``mult_idx``: the "Yes"/"No"/"N/A" and "On"/"Off"/"N/A"
        values are ``mult`` rows like any other enumerated value.
    * - ``datetime``
      - ``datetime``
-     -
+     - ``timestamp(0) with time zone``
+     - A time in UTC.
    * - ``binary32``
      - ``binary(32)``
+     - ``bytea``
      - A SHA-256 digest, stored as its bytes.
 
 Filling the column
@@ -376,8 +407,9 @@ discovers them from the data. Three keys of a column change that:
     gives. An entry's id and value are what the observations hold and mean, so once
     stored they do not change: an edit to an entry changes its label, pin, display or
     grouping, and an entry that gives a stored id another value, or a stored value
-    another id, is an error. No entry may give the id 65535, which a pinned field's
-    absent value takes when its list has none.
+    another id, is an error. No entry may give the largest id ``mult.id`` holds --
+    65535 on MySQL, 32767 on PostgreSQL -- which a pinned field's absent value takes
+    when its list has none.
 
 ``mult_overrides``
     Sets the presentation of values the import discovers, on a column that has no
@@ -449,10 +481,12 @@ one of four kinds, told apart by its keys -- a column (``field_name``), a link
   non-empty list of column names, a table and one column for each of them, and an
   ``on_delete`` of ``"cascade"`` or ``"restrict"``; a ``primary_key``, ``unique`` or
   ``key`` entry is a non-empty list of column names.
-* Every ``field_type`` is one ``create_table`` renders. The renderer and the test read
-  the same constants, ``MYSQL_FIELD_TYPE_SQL`` and ``MYSQL_WIDTH_FIELD_TYPE`` in
-  :mod:`opus_import.importdb.mysql`, so the two cannot disagree. An ``enum`` column, and
-  only one, carries ``field_enum_options``.
+* Every ``field_type`` is one MySQL's ``create_table`` renders. The renderer and the
+  test read the same constants, ``MYSQL_FIELD_TYPE_SQL`` and ``MYSQL_WIDTH_FIELD_TYPE``
+  in :mod:`opus_import.importdb.mysql`, so the two cannot disagree. An ``enum`` column,
+  and only one, carries ``field_enum_options``. For PostgreSQL,
+  ``tests/opus_import/test_pg_layout.py`` lays every import table schema out together,
+  which refuses a ``field_type`` the layout's rules do not map.
 * Every ``field_key`` is one ``create_table`` renders, and a foreign key, and only a
   foreign key, names its table and column. The flags are booleans.
 * A column with a ``param_info`` row carries the keys that step reads without a default;
@@ -460,8 +494,8 @@ one of four kinds, told apart by its keys -- a column (``field_name``), a link
   entry of ``param_info_ranges.json``.
 * Every ``mult_options`` row has the seven values of
   :class:`~opus_import.import_util.MultOption`, typed as it says, with distinct ids. Each
-  id fits ``mult.id`` below 65535, and each pin and group pin is an integer, never a
-  string.
+  id is below the largest ``mult.id`` on both brands, and each pin and group pin is an
+  integer, never a string.
 * Every ``mult_overrides`` entry is an object with a ``value`` and only the members
   ``label``, ``display``, ``grouping`` and ``pin``, on a column that holds mult ids and
   has no ``mult_options``.

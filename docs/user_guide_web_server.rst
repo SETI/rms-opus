@@ -384,7 +384,7 @@ The vhost
 for the same reason: a request mostly waits on the database.
 
 ``WSGIApplicationGroup %{GLOBAL}`` puts the application in the main interpreter, which is
-what C extensions -- the MySQL driver among them -- want.
+what C extensions -- the database drivers among them -- want.
 
 ``Timeout`` is how long Apache waits on a request here, and the same rule holds as for
 gunicorn's ``--timeout``: ``[django] search_build_timeout`` has to be at least 30 seconds

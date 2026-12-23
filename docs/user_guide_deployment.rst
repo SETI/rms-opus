@@ -13,9 +13,10 @@ searches bounded and the log reports current.
 The scripts are the same ones the installation chapter wrote out with
 ``opus_deploy_scripts``, in the deploy directory beside their ``secrets/deploy.env``.
 Paths below are relative to that directory, and ``/opt/opus`` stands for whatever
-``OPUS_DIR`` names. On PostgreSQL every OPUS database this chapter speaks of is a schema
-of the database ``OPUS_DB_DATABASE`` names (:ref:`user_guide_installation_postgresql`),
-and everything said of one holds of the schema.
+``OPUS_DIR`` names. Every OPUS database this chapter speaks of is a MySQL database on
+MySQL, and on PostgreSQL a schema of the database ``OPUS_DB_DATABASE`` names
+(:ref:`user_guide_installation_database`), and everything said of one holds of the
+schema.
 
 .. _deployment_server:
 
@@ -353,10 +354,9 @@ installation or generation, naming the command that starts it; a failed cache re
 a warning, and the deploy goes on.
 
 ``database/`` holds ``dump_db.sh`` and ``load_db.sh``, which copy a finished database to
-a second server. On MySQL the first writes ``<database>.sql`` into ``OPUS_DB_DUMP_DIR`` from
-``OPUS_DB_HOST``, or ``<dump name>.sql`` when a second name is given
-(``dump_db.sh <database> <dump name>``); the second loads a dump into
-``OPUS_PEER_DB_HOST``, under a second name when one is given
+a second server. The first dumps a database of ``OPUS_DB_HOST`` into ``OPUS_DB_DUMP_DIR``,
+under a second name when one is given (``dump_db.sh <database> <dump name>``); the
+second loads a dump into ``OPUS_PEER_DB_HOST``, under a second name when one is given
 (``load_db.sh <dumped database> <new database>``) and under the dump's name otherwise, and
 refuses a database that is already there. Neither knows the name of any machine. Both run
 scripts, ``run_full_opus_import.sh`` and ``run_incremental_opus_update.sh``, end with
@@ -364,17 +364,34 @@ them, by the same ``deploy.env`` variables: the first when ``OPUS_DB_DUMP_DIR`` 
 directory, and the second as well when there is a peer. A full import dumps and loads its
 new database under its own name; an update dumps the served database under a new name,
 which its log gives, so a dump taken of the served database before the update is left as
-it was, and loads it under that name. The dump is one consistent snapshot that takes no table
-locks (``mysqldump --single-transaction``), so a database being served is dumped whole
-while the site goes on writing carts and searches to it.
+it was, and loads it under that name. Each brand's copy is made with that brand's own
+client programs, which have to be on the ``PATH``
+(:ref:`user_guide_installation_database`).
+
+.. _user_guide_deployment_mysql_copy:
+
+**On MySQL** (``OPUS_DB_BRAND='MySQL'``) the two copy a MySQL database of the server,
+with ``mysqldump`` and ``mysql``.
+
+- ``dump_db.sh`` writes ``mysqldump``'s dump of the database, ``<database>.sql`` or
+  ``<dump name>.sql``. It is one consistent snapshot that takes no table locks
+  (``mysqldump --single-transaction``), so a database being served is dumped whole while
+  the site goes on writing carts and searches to it.
+- ``load_db.sh`` refuses a dump that is not there. It creates the database under the name
+  it is given before it loads anything, which fails, with nothing loaded, when the second
+  server already has a database of that name, and then loads the dump into it with
+  ``mysql``. The ``obs_general`` view runs with its reader's rights, and the load drops
+  from it the name of the first server's account that defined it, which the second
+  server may not have.
+
 ``scripts/import/clone_database.sh`` in the repository copies one MySQL database to
 another on the same server.
 
 .. _user_guide_deployment_postgresql_copy:
 
 **On PostgreSQL** (``OPUS_DB_BRAND='PostgreSQL'``) the two copy a schema of the database
-``OPUS_DB_DATABASE`` names, with PostgreSQL's own client programs, which have to be on the
-``PATH`` (:ref:`user_guide_installation_postgresql`). The second server runs the first's
+``OPUS_DB_DATABASE`` names, with ``pg_dump``, ``pg_restore`` and ``psql``
+(:ref:`user_guide_installation_postgresql`). The second server runs the first's
 major release or a later one, and the client programs are of a major release no earlier
 than the first server's and no later than the second's -- the second server's own
 release always fits. ``pg_dump`` dumps no server later than itself; its documentation
@@ -384,8 +401,8 @@ not have.
 
 - ``dump_db.sh`` writes ``pg_dump``'s archive of the schema, ``<database>.dump`` or
   ``<dump name>.dump``, the schema's tables, view, types, collation and identities with
-  their next values. It is one consistent snapshot as well, and the site goes on
-  writing carts and searches while it runs. ``pg_dump`` holds a share lock on each table
+  their next values. It is one consistent snapshot, and the site goes on writing carts
+  and searches while it runs. ``pg_dump`` holds a share lock on each table
   until it ends, which lets every read and write of rows through but makes a statement
   that needs the table to itself -- one that alters, renames, drops or truncates it --
   wait for it.
@@ -405,9 +422,9 @@ not have.
   it loaded, which a dump does not carry. A failure of that last step fails the load as
   well, saying the schema is loaded and its statistics are still to gather.
 
-Both connect as ``OPUS_DB_USER``, and give its password to the client programs in a
-password file of their own, readable by the deploy account alone, which they delete when
-they end; it never appears on a command line.
+On PostgreSQL both connect as ``OPUS_DB_USER``, and give its password to the client
+programs in a password file of their own, readable by the deploy account alone, which
+they delete when they end; it never appears on a command line.
 
 .. _user_guide_deployment_checks:
 
@@ -914,9 +931,20 @@ An importer that dies (killed, or out of memory) on the computer it runs on is n
 within seconds: its bundle's rows are deleted, the bundle goes back to the queue, and
 another importer is started in its place. One whose computer loses power or its network
 is noticed only when the database server gives up on its connection, about two hours
-later with Linux's default keepalive settings; running ``KILL <id>`` on the server,
-with the ``<id>`` that ``SELECT IS_USED_LOCK('<lock>')`` returns for the lock the
-importer's log names, frees it at once. A bundle whose importer dies twice is marked
+later with Linux's default keepalive settings. Ending its connection on the server frees
+it at once. On MySQL that is ``KILL <id>``, with the ``<id>`` that ``SELECT
+IS_USED_LOCK('<lock>')`` returns for the lock the importer's log names. On PostgreSQL it
+is ``SELECT pg_terminate_backend(<pid>)``, with the ``<pid>`` that holds that lock, an
+advisory lock whose key is the first 16 hexadecimal digits of the digest the lock's name
+ends in; in the database ``OPUS_DB_DATABASE`` names::
+
+    SELECT pid FROM pg_locks
+     WHERE locktype = 'advisory' AND objsubid = 1 AND granted
+       AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+       AND ((classid::bigint << 32) | objid::bigint)
+           = ('x' || '<the first 16 digits>')::bit(64)::bigint;
+
+A bundle whose importer dies twice is marked
 failed instead. A failed bundle stops the run before the database is finished, naming
 the bundle and its importer's log; after the fix, ``opus_import_all --requeue <bundle>`` and running
 ``opus_import_all`` again import only what is left. Ctrl-C once (or ``kill -INT`` under

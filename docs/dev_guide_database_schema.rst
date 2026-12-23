@@ -6,7 +6,9 @@ The Database Schema
 This page describes the database schema for OPUS 3.x: every table, and what each of its
 columns means.
 
-OPUS uses MySQL 8.0.19 or later, or PostgreSQL 16 or later (`String Columns and Character Sets`_ says how PostgreSQL's text columns differ). MySQL is a relational database based on SQL (Structured Query Language). A relational database is one where data is stored in a collection of *tables*, each of which has pre-defined *columns* with specified data types. The actual data is stored in each table in *rows*, much like in a spreadsheet, and each *row* contains an instance of each *column*. Columns that do not have data available may be marked by storing the special value ``NULL``, if the column's properties are set to permit it. The relational part comes when tables cross-reference each other. For example, a column in one table could be used to select rows from another table. Such an operation is called a *join*, and many tables can be joined together. The joining of tables is the fundamental concept of relational databases. To fully understand the OPUS database it is strongly recommended that you become familiar with relational databases and the SQL language before continuing.
+OPUS runs on MySQL 8.0.19 or later or on PostgreSQL 16 or later, whichever ``[database] brand`` names. Both are relational databases based on SQL (Structured Query Language). A relational database is one where data is stored in a collection of *tables*, each of which has pre-defined *columns* with specified data types. The actual data is stored in each table in *rows*, much like in a spreadsheet, and each *row* contains an instance of each *column*. Columns that do not have data available may be marked by storing the special value ``NULL``, if the column's properties are set to permit it. The relational part comes when tables cross-reference each other. For example, a column in one table could be used to select rows from another table. Such an operation is called a *join*, and many tables can be joined together. The joining of tables is the fundamental concept of relational databases. To fully understand the OPUS database it is strongly recommended that you become familiar with relational databases and the SQL language before continuing.
+
+The tables, their columns and their keys are the same on both brands: the import creates them from one set of table schemas (:ref:`dev_guide_table_schemas`). Each brand gives a column the type that holds its values (`Column Types on Each Brand`_) and compares text by its own means (`String Columns and Character Sets`_). The table listings on this page are the output of MySQL's ``DESC``, so the types they show are MySQL's; on PostgreSQL, ``psql``'s ``\d`` lists a table's columns.
 
 OPUS stores metadata in a series of ``obs_*`` tables. Each ``obs_*`` table generally corresponds to one of the "Constraints" menus visible in the browser UI. For example, ``obs_general`` corresponds to "General Constraints" and ``obs_wavelength`` corresponds to "Wavelength Constraints". This one-to-one correspondence between tables and UI metadata categories is an integral part of the design of OPUS, and if a metadata field is moved to a different "Constraints" category, the table design must also be changed.
 
@@ -21,21 +23,21 @@ It's important to understand that OPUS has its own concept of metadata types ind
 
 OPUS understands the following high-level field types:
 
-* ``STRING``: A single arbitrary string. It is represented in the database with a SQL ``varcharNNN`` data type (a string with a maximum length), in the ASCII character set when every value in the holdings is ASCII (`String Columns and Character Sets`_). When searching, the string can be matched exactly or by various types of pattern matching (e.g. ``begins``, ``ends``, ``contains``, ``excludes``, or ``regex``). When displaying metadata, the string is simply shown as-is. Examples:
+* ``STRING``: A single arbitrary string. It is represented in the database with a SQL ``varcharNNN`` data type (a string with a maximum length), limited to ASCII when every value in the holdings is ASCII (`String Columns and Character Sets`_). When searching, the string can be matched exactly or by various types of pattern matching (e.g. ``begins``, ``ends``, ``contains``, ``excludes``, or ``regex``). When displaying metadata, the string is simply shown as-is. Examples:
 
   * ``Volume ID`` = ``"HSTU0_5392"``
   * ``Primary File Spec`` = ``"HSTU0_5392/DATA/VISIT_03/U2930301T.LBL"``
   * ``PI Name`` = ``"Spencer, John R."``
-* ``GROUP``: A selection in a list of possible options. ``GROUP`` is also referred to as a "mult", meaning multiple choice. In the database, a ``GROUP`` is stored as a single integer (using the SQL ``smallint unsigned`` data type), which is the id of a row of the special ``mult`` table, which will be described below. When searching, the user can select one or more checkboxes from the group. Any observation that matches one of the selected checkboxes will be given as a result. When displaying metadata, the integer is converted to a string by looking up its ``mult`` row and the row's label is shown. Examples:
+* ``GROUP``: A selection in a list of possible options. ``GROUP`` is also referred to as a "mult", meaning multiple choice. In the database, a ``GROUP`` is stored as a single integer (``smallint unsigned`` on MySQL, ``smallint`` on PostgreSQL), which is the id of a row of the special ``mult`` table, which will be described below. When searching, the user can select one or more checkboxes from the group. Any observation that matches one of the selected checkboxes will be given as a result. When displaying metadata, the integer is converted to a string by looking up its ``mult`` row and the row's label is shown. Examples:
 
   * ``Mission`` = ``Galileo`` (stored in the database as the value ``1``)
   * ``Saturn Orbit Number (By Checkbox)`` = ``044`` (stored in the database as the value ``23``)
   * ``Body Occultation Flag`` = ``N/A`` (stored in the database as the value ``0``)
-* ``MULTIGROUP``: Multiple selections in a list of possible options. This is similar to a ``GROUP``, except that instead of having a single option selected represented as an integer, the database contains a JSON list (using the SQL ``JSON`` data type) containing, potentially, multiple integers. This type is used when a single observation can apply to more than one entry in the group, such as ``Intended Target Name`` (where one observation can be intended for multiple targets in PDS4) or ``Nominal Target Class`` (where multiple intended targets results in multiple target classes). Searching by the user is performed the same way as with a ``GROUP``, except that the matching is done against any of the entries in the list, not just a single integer. If any of the entries match, the observation is returned as a search result. Each ``MULTIGROUP`` column has a junction table holding one row per entry of each observation's list, which the search and the counts of the field's values read (:ref:`dev_guide_database_schema_junction_tables`). When displaying metadata, each entry in the list is converted to a string by looking up its ``mult`` row and then they are joined together by commas. The functionality provided by ``MULTIGROUP`` is a strict superset of ``GROUP``. A ``GROUP`` stores its value in the observation's own row, where a ``MULTIGROUP`` needs its junction table beside the list, so the two types are kept apart. Examples:
+* ``MULTIGROUP``: Multiple selections in a list of possible options. This is similar to a ``GROUP``, except that instead of having a single option selected represented as an integer, the database contains a JSON list (``JSON`` on MySQL, ``jsonb`` on PostgreSQL) containing, potentially, multiple integers. This type is used when a single observation can apply to more than one entry in the group, such as ``Intended Target Name`` (where one observation can be intended for multiple targets in PDS4) or ``Nominal Target Class`` (where multiple intended targets results in multiple target classes). Searching by the user is performed the same way as with a ``GROUP``, except that the matching is done against any of the entries in the list, not just a single integer. If any of the entries match, the observation is returned as a search result. Each ``MULTIGROUP`` column has a junction table holding one row per entry of each observation's list, which the search and the counts of the field's values read (:ref:`dev_guide_database_schema_junction_tables`). When displaying metadata, each entry in the list is converted to a string by looking up its ``mult`` row and then they are joined together by commas. The functionality provided by ``MULTIGROUP`` is a strict superset of ``GROUP``. A ``GROUP`` stores its value in the observation's own row, where a ``MULTIGROUP`` needs its junction table beside the list, so the two types are kept apart. Examples:
 
   * ``Intended Target Name`` = ``Jupiter,Amalthea``
   * ``Nominal Target Class`` = ``Planet,Regular Satellite``
-* ``RANGE``: Either a single integer or floating point value (a "single column range", if the observation only has a single relevant value) or a pair of integers or floating point values (a "dual-column range" if the observation has a range of values represented by minimum and maximum). The value(s) are stored in the database using the appropriate SQL data type, such as ``tinyint``, ``smallint``, ``mediumint``, ``int``, ``bigint``, ``float``, or ``double``. In either case the UI provides the user with a pair of minimum/maximum search boxes.
+* ``RANGE``: Either a single integer or floating point value (a "single column range", if the observation only has a single relevant value) or a pair of integers or floating point values (a "dual-column range" if the observation has a range of values represented by minimum and maximum). The value(s) are stored in the database as an integer or a floating-point number of the width the values need (`Column Types on Each Brand`_). In either case the UI provides the user with a pair of minimum/maximum search boxes.
 
   * For searching:
 
@@ -66,6 +68,22 @@ OPUS understands the following high-level field types:
 
 Many numerical fields can be interpreted in different units. In these cases, there is a default unit that is stored in the database (for example, ``km``) and the values are converted to/from this default unit as needed. This is also the case for fields that are numerical in nature but whose printed representation is something more complicated, like date/time strings (store as Ephemeris Time) or the various Spacecraft Clock Counts (stored in an internal floating point representation).
 
+.. _dev_guide_database_schema_column_types:
+
+Column Types on Each Brand
+--------------------------
+
+Each brand types a column from the ``field_type`` its table schema gives it (:ref:`dev_guide_table_schemas` lists them). MySQL's types come from :data:`opus_import.importdb.mysql.MYSQL_FIELD_TYPE_SQL`, and PostgreSQL's from the import's PostgreSQL layout (:ref:`dev_guide_import_db_pg_layout`):
+
+* **Integers.** On MySQL, the type of the declared width: ``tinyint``, ``smallint``, ``mediumint``, ``int`` or ``bigint``, ``unsigned`` where the schema says so. On PostgreSQL, which has no unsigned integers, the signed type of the width: ``smallint`` for one or two bytes, ``integer`` for three or four, ``bigint`` for eight. Two columns hold values past the signed type of their width and take a wider one on PostgreSQL: ``obs_files.size`` is ``bigint`` and ``import_bundle.bundle_number`` ``integer``. A mult id is ``smallint unsigned`` on MySQL and ``smallint`` on PostgreSQL, so the largest id is 65535 on MySQL and 32767 on PostgreSQL.
+* **Floating-point numbers.** ``float`` or ``double`` on MySQL, ``real`` or ``double precision`` on PostgreSQL: the same four- and eight-byte IEEE formats.
+* **Text.** ``varchar(NNN)`` or ``text`` on both, with the brand's character set and collation (`String Columns and Character Sets`_). A mult field's column that its schema declares as text holds the mult ids as digits on MySQL, and takes ``mult.id``'s integer type on PostgreSQL.
+* **Enumerations.** An ``enum(...)`` column on MySQL; on PostgreSQL an enum type of the column's own, named ``<table>__<column>``, with the same values in the same order.
+* **JSON.** ``JSON`` on MySQL, ``jsonb`` on PostgreSQL.
+* **Dates and times.** ``datetime`` on MySQL, ``timestamp with time zone`` on PostgreSQL. Both hold UTC.
+* **Binary.** ``binary(32)`` on MySQL, ``bytea`` on PostgreSQL.
+* **Row numbers.** A column the table numbers its rows in is ``AUTO_INCREMENT`` on MySQL and an identity column on PostgreSQL, ``GENERATED BY DEFAULT AS IDENTITY`` with a sequence named ``<table>__<column>__seq``.
+
 The ``obs_*`` Tables
 --------------------
 
@@ -92,7 +110,7 @@ The columns that identify an observation are stored once, in ``obs_general``: it
 
 .. _dev_guide_database_schema_obs_general_rows:
 
-``obs_general`` is a view, and ``obs_general_rows`` its table. The observation rows live in the base table ``obs_general_rows``, each with the import generation that added it, ``added_generation``, and the one that retired it, ``removed_generation``, ``NULL`` while none has. ``obs_general`` is a view of the rows in the generation the database serves, ``schema_version.generation``: a row added at or before it and not retired at or before it. The view lists every column of the table but those two. While every row is in the served generation -- after a fresh import, and after a purge -- it selects them all, with no condition:
+``obs_general`` is a view, and ``obs_general_rows`` its table. The observation rows live in the base table ``obs_general_rows``, each with the import generation that added it, ``added_generation``, and the one that retired it, ``removed_generation``, ``NULL`` while none has. ``obs_general`` is a view of the rows in the generation the database serves, ``schema_version.generation``: a row added at or before it and not retired at or before it. The view lists every column of the table but those two. While every row is in the served generation -- after a fresh import, and after a purge -- it selects them all, with no condition. On MySQL:
 
 ::
 
@@ -100,14 +118,22 @@ The columns that identify an observation are stored once, in ``obs_general``: it
       SELECT <every column but added_generation and removed_generation>
       FROM obs_general_rows
 
-While a generation is pending, or a switch's retired rows wait for the purge, it selects the served generation's rows, the generation written as a number, here 4:
+On PostgreSQL:
+
+::
+
+    CREATE VIEW obs_general WITH (security_invoker = true) AS
+      SELECT <every column but added_generation and removed_generation>
+      FROM obs_general_rows
+
+On both brands the view runs with the privileges of whoever reads it. While a generation is pending, or a switch's retired rows wait for the purge, it selects the served generation's rows, the generation written as a number, here 4:
 
 ::
 
       ... FROM obs_general_rows
       WHERE added_generation <= 4 AND (removed_generation IS NULL OR removed_generation > 4)
 
-The commands that change which rows the view shows re-create it: ``--begin-generation``, before the pending generation is recorded; ``--switch-generation`` and ``--revert-generation``, while the web service is stopped; ``--purge-generations`` and ``--abandon-generation``, once no other generation's rows remain (:ref:`dev_guide_import_steps_do_generation`). MySQL merges the view into each statement that names it, so the web application reads ``obs_general`` as a table, through ``obs_general_rows``'s keys; with no condition, a statement reads the table exactly as it would read the table itself. The child tables', ``cart``'s and the junction tables' foreign keys reference ``obs_general_rows``. The import reads and writes the base table under the name ``obs_general`` (:ref:`dev_guide_import_generations`), and creates the view whenever it creates the table. The child tables carry no generation, so while ``obs_general_rows`` holds rows outside the served generation, a statement that reads a child table outside a search's results joins the view on ``obs_general_id``. Neither generation column has a key: nearly every row passes the test, and the import finds a bundle's rows through ``bundle_id``. :mod:`opus_import.generations` names the view, the table and the generation columns.
+The commands that change which rows the view shows re-create it: ``--begin-generation``, before the pending generation is recorded; ``--switch-generation`` and ``--revert-generation``, while the web service is stopped; ``--purge-generations`` and ``--abandon-generation``, once no other generation's rows remain (:ref:`dev_guide_import_steps_do_generation`). The database expands the view into each statement that names it -- MySQL because the view is ``ALGORITHM=MERGE``, PostgreSQL because it rewrites a reference to a view into the view's query -- so the web application reads ``obs_general`` as a table, through ``obs_general_rows``'s keys; with no condition, a statement reads the table exactly as it would read the table itself. The child tables', ``cart``'s and the junction tables' foreign keys reference ``obs_general_rows``. The import reads and writes the base table under the name ``obs_general`` (:ref:`dev_guide_import_generations`), and creates the view whenever it creates the table. The child tables carry no generation, so while ``obs_general_rows`` holds rows outside the served generation, a statement that reads a child table outside a search's results joins the view on ``obs_general_id``. Neither generation column has a key: nearly every row passes the test, and the import finds a bundle's rows through ``bundle_id``. :mod:`opus_import.generations` names the view, the table and the generation columns.
 
 Here is the schema of the ``obs_general_rows`` table:
 
@@ -225,7 +251,7 @@ Tables can be joined together to retrieve all of the metadata for one or more ob
     |         4 | ISS_C44SA_APPRMOVU002_PRIME |
     +-----------+-----------------------------+
 
-Generally speaking, you can think of the OPUS schema as having only one ``obs`` table and one row per OPUS ID with a huge number of columns encoding all of the possible metadata that could be needed. However, this would be inefficient to store (e.g. why store New Horizons metadata for a Cassini mission? You would just have to fill the columns with NULLs), so instead we break the information across multiple tables and only populate the rows in the tables as necessary, allowing MySQL's efficient JOIN functionality to combine everything together when needed.
+Generally speaking, you can think of the OPUS schema as having only one ``obs`` table and one row per OPUS ID with a huge number of columns encoding all of the possible metadata that could be needed. However, this would be inefficient to store (e.g. why store New Horizons metadata for a Cassini mission? You would just have to fill the columns with NULLs), so instead we break the information across multiple tables and only populate the rows in the tables as necessary, allowing the database's joins to combine everything together when needed.
 
 .. _dev_guide_database_schema_mult:
 
@@ -271,10 +297,10 @@ The fields are:
   before the first. A value new to the field takes the next one, so a field's first
   value is 0. It only goes up: an id the counter handed out is never handed out again,
   even once finalization deletes its row. A pinned field's ids are not the counter's
-  but the ones its list gives, and 65535 for an absent value the list lacks (``mult``,
-  below). With several processes importing at once, an id taken for a value another
-  process stored first is left unused, so a field's ids may have gaps; the id-width
-  check counts ``last_id``, not the rows.
+  but the ones its list gives, and the largest id for an absent value the list lacks
+  (``mult``, below). With several processes importing at once, an id taken for a value
+  another process stored first is left unused, so a field's ids may have gaps; the
+  id-width check counts ``last_id``, not the rows.
 
 Bundle registration numbers the fields once in each database. The first registration
 gives every mult field of the packaged ``obs_*.json`` schemas an id, 1, 2, 3, ..., in
@@ -306,12 +332,12 @@ The fields are:
   are numbered within a field: a field's ids start at 0, and a value the import finds
   takes the next id of the field's ``last_id`` counter. A pinned field's ids are the ones
   its ``mult_options`` gives, written by bundle registration; if its list has no absent
-  value and an observation needs one, the import adds it under 65535, an id no list may
-  give. A stored row keeps its id and its value, so no observation row has to be
-  rewritten when a value is renamed. Finalization deletes the values no observation
-  holds. An id the counter handed out is not handed out again; a pinned field's absent
-  value, deleted once no observation holds it, is added under 65535 again when an
-  import needs it.
+  value and an observation needs one, the import adds it under the largest id a column
+  can hold, an id no list may give. A stored row keeps its id and its value, so no
+  observation row has to be rewritten when a value is renamed. Finalization deletes the
+  values no observation holds. An id the counter handed out is not handed out again; a
+  pinned field's absent value, deleted once no observation holds it, is added under that
+  id again when an import needs it.
 * ``value``: The value as the import read it. The absent value is
   stored as the empty string, never ``NULL``.
 * ``label``: The string to display in the UI.
@@ -326,10 +352,10 @@ The fields are:
   together under a common, collapsible header.
 
 The primary key is ``(field_id, id)``, and ``(field_id, value)`` is a unique key. The
-unique key compares values with the server's collation, which ignores case and accents,
-so two values that differ only in case are one value. The largest id a column can hold is
-65535 on MySQL and 32767 on PostgreSQL; an import that would need a larger id stops with
-an error naming the field.
+unique key compares values with the column's collation, which ignores case and accents
+on both brands, so two values that differ only in case are one value. The largest id a
+column can hold is 65535 on MySQL and 32767 on PostgreSQL; an import that would need a
+larger id stops with an error naming the field.
 
 The ``mult_group`` table holds the groups:
 
@@ -412,33 +438,41 @@ NULL and NOT NULL Columns
 
 Some columns (like ``OPUS ID``) must always contain a valid value, while others (like ``Right Ascension``) may have values missing for some observations. For safety and database integrity, we prevent columns that must always be valid from having ``NULL`` values by setting the ``NOT NULL`` column property. Other columns do not have this property set and allow ``NULL`` values. The validate step of the import process identifies columns that permit NULLs and yet have no NULL values and issues the suggestion that those columns be modified to be ``NOT NULL``.
 
+.. _dev_guide_database_schema_strings:
+
 String Columns and Character Sets
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Every string column is a ``varchar(NNN)``, which stores as many characters as a value has, up to ``NNN``, or a ``text``. No column is a fixed-width ``char``.
 
-A string column takes the schema's character set, ``utf8mb4``, whose collation ``utf8mb4_0900_ai_ci`` compares without case or accents. A column whose schema entry carries ``"field_charset": "ascii"`` is ``CHARACTER SET ascii COLLATE ascii_general_ci`` instead: it compares without case, as the default does, and it costs one byte a character where ``utf8mb4`` may cost four, in the row, in every index entry and in every sort. The ASCII columns are these:
+OPUS compares text without regard to case. A column whose schema entry carries ``"field_charset": "ascii"`` is an ASCII column: it holds ASCII text alone. The ASCII columns are these:
 
 * every ``opus_id`` and ``bundle_id`` column, and ``obs_files.instrument_id``;
 * ``cart.session_id``, which holds Django's session key;
 * every column whose ``pi_form_type`` is ``STRING``, whose values are all ASCII in the complete holdings, and which is an identifier rather than free text.
 
-``grep -l '"field_charset": "ascii"' src/opus_import/table_schemas/*.json`` lists the schemas that have one. Free text stays ``utf8mb4``, because a PDS4 label is UTF-8 and a name or a note may hold any character: the ``mult`` table's ``value`` and ``label``, the dictionary, ``param_info``, ``obs_pds.note`` and ``obs_mission_hubble.hst_pi_name``.
+``grep -l '"field_charset": "ascii"' src/opus_import/table_schemas/*.json`` lists the schemas that have one. The other text columns hold free text: the ``mult`` table's ``value`` and ``label``, the dictionary, ``param_info``, ``obs_pds.note`` and ``obs_mission_hubble.hst_pi_name``.
 
-A value with a character outside ASCII cannot be stored in an ASCII column: the import's load of its row fails, naming the column and the row. Nor can the ASCII character DEL: the import logs an error for a value holding it, which fails its bundle, and stores the value without it, so even a run that ignores errors stores none.
+A value with a character outside ASCII cannot be stored in an ASCII column: the import's write of its row fails, naming the column and the row. Nor can the ASCII character DEL: the import logs an error for a value holding it, which fails its bundle, and stores the value without it, so even a run that ignores errors stores none.
 
-MySQL refuses to compare an ASCII column with text holding any other character, so the web application folds a caller's text before it compares it with one (:func:`~opus_app.apps.tools.sql_builder.ascii_comparable`), as the accent-blind ``utf8mb4_0900_ai_ci`` would: it decomposes the text and drops the accents, so ``VGÍSS_6210`` finds ``VGISS_6210``. A ``regex`` search keeps a compatibility character, such as the full-width ``．``, from becoming the ASCII operator it resembles: its text is decomposed canonically, which drops the accents alone. A character with no ASCII form, such as ``ß`` or ``°``, or a compatibility character in a ``regex`` search, becomes DEL, which no stored value holds: a search for it with ``matches``, ``contains``, ``begins``, ``ends`` or ``regex`` finds nothing, one with ``excludes`` finds every row, and an OPUS ID holding it is unknown. The folding applies where the column's generated model names the ASCII collation (:func:`~opus_app.apps.tools.db_utils.is_ascii_column`).
+On MySQL, a string column takes the schema's character set, ``utf8mb4``, which holds any Unicode character, and its collation, ``utf8mb4_0900_ai_ci``, which compares without case or accents. An ASCII column is ``CHARACTER SET ascii COLLATE ascii_general_ci``: it compares without case, and it costs one byte a character where ``utf8mb4`` may cost four, in the row, in every index entry and in every sort.
 
-An ASCII column pads with spaces when it compares, as ``utf8mb4_0900_ai_ci`` does not, so a value with trailing spaces equals the value without them.
+On PostgreSQL, a text column's collation follows its class in the import's layout (:ref:`dev_guide_import_db_pg_layout`). Every ASCII column and every string-search column (one whose ``pi_form_type`` is ``STRING``) is ``COLLATE "C"``, and each of its indexes has a twin on ``upper(column)``. Every other text column has ``case_accent_insensitive``, a nondeterministic ICU collation the import creates in the schema, which compares without case or accents; a mult field's text column is an integer instead (`Column Types on Each Brand`_). The comparisons below agree across the two brands only for ASCII text, so on PostgreSQL every text value is ASCII, free text too, and a value in a ``"C"`` column ends in no space: the import checks each row before it writes it, and fails the write, naming the table, the column and the row, on a value that breaks either rule.
 
-The two collations sort punctuation differently. ``ascii_general_ci`` compares the characters' codes with the letters folded to upper case, so ``_`` sorts after every letter and digit, and ``-`` and ``/`` before them; ``utf8mb4_0900_ai_ci`` sorts every punctuation mark before the letters and digits. ``VGISS_6210`` therefore sorts before ``VG_2810``.
+The web application compares a caller's text with a column as follows:
 
-On PostgreSQL the same comparisons are made by other means (:ref:`dev_guide_import_db_pg_layout`). Every ASCII column and every string-search column, whatever its MySQL character set, is ``COLLATE "C"``, holds ASCII text with no trailing space, and has each of its indexes twinned on ``upper(column)``: the application compares it with a caller's text, by equality or ``LIKE``, through ``upper()``, which ignores case; matches a regular expression with ``~*``, which ignores case too unless the pattern turns case folding off; and sorts it by ``upper(column)`` and then the column. That is ``ascii_general_ci``'s order for an ASCII column; a string-search column that MySQL holds in ``utf8mb4`` sorts in the same ASCII order, which differs from ``utf8mb4_0900_ai_ci``'s where two values first differ in a punctuation mark, a symbol or a digit. A caller's text is folded for an ASCII column as it is on MySQL, and for a string-search column that MySQL holds in ``utf8mb4`` toward the ASCII text ``utf8mb4_0900_ai_ci`` would find equal to it (:func:`~opus_app.apps.tools.sql_text.search_comparable`). Every other text column, but a text column of mult ids, which becomes an integer, has a case- and accent-insensitive ICU collation. Both reproduce MySQL's comparisons only for ASCII text, so the import fails a write, and the load that makes a copy fails, on a text value outside ASCII. The rules of that layout -- each column's class, type and collation, the indexes and their twins, and the name of every object -- are the import's own (:ref:`dev_guide_import_db_pg_layout`), read from these table schemas or from the MySQL catalog of a copied import alike, which give the same layout. An integer column there takes the signed type of its declared width, with two columns widened, since an unsigned MySQL column may hold more than the signed type of its width: ``obs_files.size`` to ``bigint``, which the file sizes need, and ``import_bundle.bundle_number`` to ``integer``, since every registration takes numbers that are not given out again.
+* **Case.** On MySQL the column's collation ignores case. On PostgreSQL the application compares a ``"C"`` column with a caller's text, by equality or ``LIKE``, through ``upper()`` of both, and matches a regular expression with ``~*``, which ignores case too unless the pattern turns case folding off.
+* **Accents, in an ASCII column.** The application folds a caller's text to ASCII before it compares it with an ASCII column, the same way on both brands (:func:`~opus_app.apps.tools.sql_builder.ascii_comparable`): MySQL refuses to compare an ASCII column with text holding any other character, and on PostgreSQL the column holds nothing else. The folding decomposes the text and drops the accents, so ``VGÍSS_6210`` finds ``VGISS_6210``. A ``regex`` search keeps a compatibility character, such as the full-width ``．``, from becoming the ASCII operator it resembles: its text is decomposed canonically, which drops the accents alone. A character with no ASCII form, such as ``ß`` or ``°``, or a compatibility character in a ``regex`` search, becomes DEL, which no stored value holds: a search for it with ``matches``, ``contains``, ``begins``, ``ends`` or ``regex`` finds nothing, one with ``excludes`` finds every row, and an OPUS ID holding it is unknown. The folding applies where the column's generated model names the ASCII collation (:func:`~opus_app.apps.tools.db_utils.is_ascii_column`).
+* **Accents, in a string-search column that is not ASCII.** On MySQL the caller's text is compared as it is, and ``utf8mb4_0900_ai_ci`` ignores the accents. On PostgreSQL the application folds the caller's text to the ASCII text an accent-blind comparison finds equal to it (:func:`~opus_app.apps.tools.sql_text.search_comparable`): it decomposes the text, drops the accents, and gives a Latin letter that Unicode does not decompose, such as ``ø``, its ASCII form, ``o``; a character with no ASCII form matches no stored value.
+* **Trailing spaces.** In an ASCII column a value with trailing spaces equals the value without them on both brands: on MySQL ``ascii_general_ci`` pads with spaces when it compares, and on PostgreSQL the column holds no trailing space and the caller's text is compared without its own. In a string-search column that is not ASCII, trailing spaces count on both brands.
+* **Regular expressions.** A ``regex`` search takes a pattern in ICU's syntax. MySQL runs ICU itself. On PostgreSQL the application translates the pattern into PostgreSQL's own syntax, and refuses a construct it has no translation for (:mod:`opus_app.apps.tools.icu_regex`).
+
+The brands sort some punctuation differently. On MySQL, ``ascii_general_ci`` compares the characters' codes with the letters folded to upper case, so ``_`` sorts after every letter and digit, and ``-`` and ``/`` before them; ``utf8mb4_0900_ai_ci`` sorts every punctuation mark before the letters and digits. In an ASCII column ``VGISS_6210`` therefore sorts before ``VG_2810``. On PostgreSQL a ``"C"`` column sorts by ``upper(column)`` and then by the column, which is ``ascii_general_ci``'s order. An ASCII column therefore sorts alike on the two brands, and a string-search column that is not ASCII sorts differently where two values first differ in a punctuation mark, a symbol or a digit.
 
 The Use of SQL Indexes
 ~~~~~~~~~~~~~~~~~~~~~~
 
-SQL indexes are never required, but are useful for performance enhancement. A column that has an index will theoretically be faster to search on and to join with. As such, we try to make every metadata column have an associated index. Unfortunately, MySQL has a limit of 64 indexes for each table, so some tables with a large number of metadata fields (like ``obs_ring_geometry``) are unable to have indexes for all columns. In these cases we remove indexes for the columns that are least likely to be used in searches.
+SQL indexes are never required, but are useful for performance enhancement. A column that has an index will theoretically be faster to search on and to join with. As such, we try to make every metadata column have an associated index. The table schemas give a table the same keys on both brands, and MySQL allows at most 64 indexes on a table, so some tables with a large number of metadata fields (like ``obs_ring_geometry``) are unable to have indexes for all columns. In these cases we remove indexes for the columns that are least likely to be used in searches. On PostgreSQL, each index on a ``COLLATE "C"`` column has an ``upper()`` twin besides (`String Columns and Character Sets`_).
 
 The Surface Geometry Tables
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1046,4 +1080,4 @@ The fields are:
 * ``started_at`` and ``progress_at``: When the process started, and, for an importer, when it last committed a chunk of rows, in UTC. A writer's ``progress_at`` stays at its start.
 * ``state``: ``running`` from its start; ``exited`` once it has exited; ``lost`` once a recovery of lost importers found its lock free while the row was ``running``, for a writer as for an importer.
 
-Whether a process is alive is not in the table: it is whether the server-wide named lock :func:`opus_import.import_processes.importer_lock_name` names is held, which the server frees when the process's lock connection closes. ``--scorched-earth`` drops the table.
+Whether a process is alive is not in the table: it is whether the named lock :func:`opus_import.import_processes.importer_lock_name` names is held -- ``GET_LOCK``'s lock, which is the server's, on MySQL; a session advisory lock, which is the database's, on PostgreSQL -- which the server frees when the process's lock connection closes. ``--scorched-earth`` drops the table.

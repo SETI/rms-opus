@@ -231,7 +231,7 @@ logged at debug level as ``Ignoring registration of <bundle>`` and never registe
 bundle OPUS imports whose primary index file is missing, or whose label declares no row
 count, refuses the whole registration, naming the bundle and the label, and nothing is
 registered. A PDS4 index OPUS reads has no label, so its own rows are counted instead.
-Registration holds a server-wide lock, so two registrations never hand out overlapping
+Registration holds a named lock on the schema, so two registrations never hand out overlapping
 ranges.
 
 **An unfinished registry is never finalized or marked ready.** While any bundle in the
@@ -581,7 +581,7 @@ process, in order:
        observation with its OPUS ID, is not restored. It also undoes a switch that stopped
        part way.
 
-Each generation command holds a server-wide named lock on the schema while it runs, and
+Each generation command holds a named lock on the schema while it runs, and
 is refused while another holds it. Every invocation that writes a schema with a version
 row -- the pending generation or the served rows: an import, a registration, a requeue, a
 delete, ``--finalize``, ``--create-indexes``, ``--create-param-info``,
@@ -821,10 +821,11 @@ checked-in mini-holdings fixture, which needs a MySQL or PostgreSQL server and n
 A full-holdings run
 -------------------
 
-A complete import is long -- one measured 3,032 seconds, about 51 minutes, with six
-importers sharing 24 workers at an ``[import] cpu_fraction`` of 0.8, on the Ring-Moon
-Systems Node's development workstation -- and it replaces everything a user sees, so it
-is done into a new schema and switched over afterwards rather than in place.
+A complete import is long -- with six importers sharing 24 workers, on the Ring-Moon
+Systems Node's development workstation with the database server's memory held to
+24 GiB, one measured 2,902 seconds on MySQL, about 48 minutes, and one 2,182 seconds on
+PostgreSQL, about 36 minutes -- and it replaces everything a user sees, so it is done
+into a new schema and switched over afterwards rather than in place.
 
 The sequence itself is an installed command, :mod:`opus_import.import_all`, run as
 ``opus_import_all``. With no step named it is the **coordinator**, which runs the whole
@@ -1020,15 +1021,17 @@ How an importer is known to be alive
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 No timeout decides it. Each importer records itself as a row of ``import_process`` and
-holds a server-wide named lock for its whole life, on a connection opened for that alone
+holds a named lock for its whole life, on a connection opened for that alone
 and never reconnected (:mod:`opus_import.import_processes`). The server frees the lock
 when that connection closes, however the process ends, so any computer can ask the
 server whether an importer is alive. A process that exits or is killed closes it at
 once. A computer that loses power or its network cannot close it, and the server frees
 the lock only when it finds the connection dead, which for an idle connection is when
 the server's TCP keepalive gives up: about two hours and ten minutes on Linux's defaults,
-since the lock connection's idle timeout is a year. Until then the importer counts as
-alive; ``KILL`` of its lock connection on the server frees the lock at once. A server
+since the lock connection's idle timeout is a year on MySQL and none on PostgreSQL,
+which takes no timeout that long. Until then the importer counts as alive; ending its
+lock connection on the server -- ``KILL`` on MySQL, ``pg_terminate_backend`` on
+PostgreSQL -- frees the lock at once. A server
 restart frees every lock, so each bundle in flight is recovered, with a loss counted. The row is committed only once the lock is held, so
 no reader sees a ``running`` row whose lock is free unless its importer is gone.
 

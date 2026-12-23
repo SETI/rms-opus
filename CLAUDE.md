@@ -7,9 +7,9 @@ context knows where to look.
 ## What this is
 
 rms-opus is OPUS, the search tool for the PDS Ring-Moon Systems Node. It is one
-pip-installable distribution containing an import pipeline that populates a MySQL
-database from PDS3/PDS4 holdings, and a Django web application serving the public
-OPUS API and UI.
+pip-installable distribution containing an import pipeline that populates a database
+from PDS3/PDS4 holdings, and a Django web application serving the public OPUS API and
+UI. Both run on MySQL or on PostgreSQL, whichever `[database] brand` names.
 
 ## Layout and entry points
 
@@ -47,7 +47,8 @@ Three suites, selected by path:
 
 - `pytest` — the holdings-free unit suite (`tests/`), the default run.
 - `pytest import_tests` — the import pipeline end to end against the checked-in
-  mini-holdings fixture. Needs a reachable MySQL server; no PDS holdings.
+  mini-holdings fixture. Needs a reachable MySQL or PostgreSQL server; no PDS
+  holdings.
 - `pytest integration_tests` — the golden-response API suite against a populated
   database. Needs the terabyte holdings and a full import behind it, so it runs on
   the Ring-Moon Systems Node's own hardware rather than anywhere else.

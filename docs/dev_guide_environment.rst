@@ -7,19 +7,22 @@ Prerequisites
 -------------
 
 * **Python 3.12 or later**. The test matrix runs 3.12 through 3.15.
-* **MySQL 8.0.19 or later**, with a user allowed to create and drop databases. The
-  import pipeline creates every OPUS table itself, and writes its multi-row upserts
-  with the ``AS new`` row alias that 8.0.19 added.
-* **The MySQL client development headers**, because ``mysqlclient`` ships no Linux
-  wheel and is compiled during the install. On Debian or Ubuntu::
+* **A database server, MySQL 8.0.19 or later or PostgreSQL 16 or later**, to import
+  into, run the web application on, or run a suite that needs a database on;
+  ``[database] brand`` names the one in use. MySQL needs a user allowed to create and
+  drop databases: the import pipeline creates every OPUS table itself, and writes its
+  multi-row upserts with the ``AS new`` row alias that 8.0.19 added
+  (:ref:`user_guide_installation_mysql`). PostgreSQL needs a server built with ICU, and
+  the account and the database :ref:`user_guide_installation_postgresql` gives. :ref:`dev_guide_testing` says what
+  the import suite needs on each brand beyond them.
+* **The MySQL client development headers**, on either brand, because the
+  ``mysqlclient`` driver is part of every installation, ships no Linux wheel and is
+  compiled during the install. On Debian or Ubuntu::
 
       sudo apt-get install pkg-config default-libmysqlclient-dev build-essential
 
-* **A PostgreSQL server, 16 or later and built with ICU**, only to import into
-  PostgreSQL, run the web application on it, or run a suite on it; the ``dev`` extra
-  brings its driver. :ref:`user_guide_installation_postgresql` gives the account and the
-  database it needs, and :ref:`dev_guide_testing` what the import suite needs beyond
-  them.
+  The PostgreSQL driver, ``psycopg``, comes with the ``dev`` extra, and its binary
+  build needs no PostgreSQL headers.
 * **memcached**, if you want the web application's caching to behave the way a server
   does. It is not needed to run the tests.
 * **wkhtmltopdf**, only if you want the help pages' PDF downloads to work, and only a

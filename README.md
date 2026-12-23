@@ -51,19 +51,30 @@ on: the packages carry no API stability guarantees.
 
 ## Installation
 
-`rms-opus` requires **Python 3.12 or later** and **MySQL 8.0.19 or later**. It also
-needs the MySQL client development headers, because its MySQL driver has no Linux
-wheel and is compiled during the install:
+`rms-opus` requires **Python 3.12 or later** and a database server, **MySQL 8.0.19 or
+later** or **PostgreSQL 16 or later**; `[database] brand` in the configuration file
+names the one in use. It also needs the MySQL client development headers on either
+brand, because its MySQL driver is part of every installation, has no Linux wheel and
+is compiled during the install:
 
 ```bash
 sudo apt-get install pkg-config default-libmysqlclient-dev build-essential
 ```
 
-Then:
+Then, on MySQL:
 
 ```bash
 pip install rms-opus
 ```
+
+or, on PostgreSQL, with the `postgresql` extra, which adds its driver:
+
+```bash
+pip install 'rms-opus[postgresql]'
+```
+
+The [installation guide](https://rms-opus.readthedocs.io/en/latest/user_guide_installation.html)
+says what each database server needs.
 
 OPUS reads one TOML configuration file and has **no default location for it**: the
 `OPUS_CONFIG` environment variable must name the file in the environment of every OPUS

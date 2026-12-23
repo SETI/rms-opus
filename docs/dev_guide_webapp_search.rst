@@ -79,9 +79,10 @@ autocomplete that takes seconds is worse than one that answers approximately.
 **Any field's choices may be asked for**, not only a ``STRING`` field's. The partial
 value is matched against a column
 :func:`~opus_app.apps.tools.db_utils.is_text_search_column` does not name through the
-column's text form (:func:`~opus_app.apps.tools.sql_text.text_form`), as MySQL converts
-it, and the choices read from a column the model declares as text
-(:func:`~opus_app.apps.tools.db_utils.is_text_column`) are strings on both brands.
+column's text form (:func:`~opus_app.apps.tools.sql_text.text_form`): on MySQL the column
+itself, which the server converts to text where it compares it with text, and on
+PostgreSQL the column cast to text. The choices read from a column the model declares as
+text (:func:`~opus_app.apps.tools.db_utils.is_text_column`) are strings on both brands.
 
 **The matched portion is highlighted** by re-applying the user's pattern to each
 suggestion. It uses the third-party ``regex`` module rather than :mod:`re`, because that
@@ -235,9 +236,9 @@ the functions that do it.
     the dialect's
     :meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.refresh_planner_statistics`
     refreshes the planner's statistics of ``search_results.search_id``, so the
-    statements that join the new search are planned for its size: on PostgreSQL an
-    ``ANALYZE`` of that column, skipped when it would wait for the table's lock, and on
-    MySQL nothing, since InnoDB counts a key's rows from the index. PostgreSQL analyzes
+    statements that join the new search are planned for its size: on MySQL nothing,
+    since InnoDB counts a key's rows from the index, and on PostgreSQL an ``ANALYZE`` of
+    that column, skipped when it would wait for the table's lock. PostgreSQL analyzes
     the table only for a role it allows to, such as the table's owner; for another role
     it warns that it is skipping the table, the statement succeeds without waiting for
     the lock, and the statistics stay as they were.
@@ -551,14 +552,16 @@ Regenerating it
 ~~~~~~~~~~~~~~~
 
 ``scripts/models/create_opus_models.sh``, run from the repository root against a fully
-imported database. It runs Django's ``inspectdb``, applies the prefixing and the
+imported MySQL database. It runs Django's ``inspectdb``, applies the prefixing and the
 foreign-key repairs -- every relation to ``ObsGeneral`` is given
 ``related_name='%(class)s_general_id'`` and ``db_column='obs_general_id'``, whether
 ``inspectdb`` wrote it as a foreign key or, for a table whose primary key is
 ``obs_general_id``, as a one-to-one field -- makes ``UserSearches.search_hash`` a
-``BinaryField`` (``inspectdb``
-reads a ``BINARY`` column as text, which would not return a digest's bytes unaltered),
-and formats the result.
+``BinaryField`` (``inspectdb`` reads MySQL's ``BINARY`` column as text, which would not
+return a digest's bytes unaltered), names an ASCII column's ``ascii_general_ci``
+collation by :data:`~opus_support.collation.ASCII_COLLATION`, and formats the result.
+The repairs read MySQL's ``inspectdb`` output, which is why the script runs against a
+MySQL database; the models it writes serve both brands.
 
 Consequences worth knowing:
 
