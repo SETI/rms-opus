@@ -15,14 +15,14 @@ Prerequisites
   (:ref:`user_guide_installation_mysql`). PostgreSQL needs a server built with ICU, and
   the account and the database :ref:`user_guide_installation_postgresql` gives. :ref:`dev_guide_testing` says what
   the import suite needs on each brand beyond them.
-* **The MySQL client development headers**, on either brand, because the
-  ``mysqlclient`` driver is part of every installation, ships no Linux wheel and is
-  compiled during the install. On Debian or Ubuntu::
+* **The MySQL client development headers**, because the ``dev`` extra brings both
+  database drivers. MySQL's, ``mysqlclient``, comes with the ``mysql`` extra, ships no
+  Linux wheel and is compiled during the install. On Debian or Ubuntu::
 
       sudo apt-get install pkg-config default-libmysqlclient-dev build-essential
 
-  The PostgreSQL driver, ``psycopg``, comes with the ``dev`` extra, and its binary
-  build needs no PostgreSQL headers.
+  PostgreSQL's, ``psycopg``, comes with the ``postgresql`` extra, and its binary build
+  needs no PostgreSQL headers.
 * **memcached**, if you want the web application's caching to behave the way a server
   does. It is not needed to run the tests.
 * **wkhtmltopdf**, only if you want the help pages' PDF downloads to work, and only a
@@ -49,7 +49,8 @@ A development checkout
 which ``pip-audit`` checks along with everything else installed. The ``dev`` extra
 installs the test suite's dependencies, every checking tool this repository gates on,
 (through ``rms-opus[docs]``) Sphinx and its extensions, and (through
-``rms-opus[postgresql]``) the PostgreSQL driver, so one install covers everything below.
+``rms-opus[mysql]`` and ``rms-opus[postgresql]``) the MySQL and PostgreSQL drivers, so
+one install covers everything below.
 
 This chapter is the **development** installation. Bringing up a server -- installing the
 released distribution from PyPI, writing a configuration file, creating a database and
@@ -273,8 +274,9 @@ report.
 
 **Package** is the release path minus the upload: it builds the source distribution and
 the wheel, validates them with ``twine check --strict`` and ``pyroma``, then installs
-the wheel into a fresh virtual environment outside the checkout and runs its console
-scripts and checks the package data they read. Running it on every push is what keeps
+the wheel, with the ``mysql`` extra of ``tests/fixtures/opus_ci.toml``'s brand, into a
+fresh virtual environment outside the checkout and runs its console scripts and checks
+the package data they read. Running it on every push is what keeps
 the release from being the first thing to discover a packaging change. What it cannot
 cover is the upload itself, the API tokens, and what PyPI makes of the metadata on
 receipt; only a real publish exercises those.
@@ -289,8 +291,9 @@ refactor did not change what OPUS answers.
 
 The unit, import and integration jobs all install the same thing a developer does,
 ``pip install -e ".[dev]"`` -- **Run Lint** adds the ``benchmarks`` extra, so that the
-checkers see the harness as it runs, **Docs** installs ``".[docs]"`` and **Package**
-deliberately installs the built wheel instead of the project. No job installs from a
+checkers see the harness as it runs, **Docs** installs ``".[docs,mysql]"``, because the
+build sets Django up against ``tests/fixtures/opus_ci.toml``, whose brand is MySQL, and
+**Package** deliberately installs the built wheel instead of the project. No job installs from a
 lock file, so the integration job logs ``pip freeze``, which is where to look when a
 check that passed yesterday fails today.
 

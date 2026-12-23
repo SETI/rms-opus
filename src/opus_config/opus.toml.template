@@ -23,9 +23,9 @@
 [database]
 
 # The brand of the back-end SQL database: "MySQL" or "PostgreSQL". The import
-# pipeline and the web application both run on either. An installation on PostgreSQL
-# needs the distribution's postgresql extra, rms-opus[postgresql], which brings the
-# driver. Optional; the default is "MySQL".
+# pipeline and the web application both run on either. Each brand's driver comes
+# with its extra of the distribution: an installation on MySQL needs rms-opus[mysql],
+# and one on PostgreSQL rms-opus[postgresql]. Optional; the default is "MySQL".
 brand = "MySQL"
 
 # The host the OPUS and dictionary schemas live on. Usually "localhost".

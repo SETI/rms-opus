@@ -1078,7 +1078,11 @@ renders what the layers hand it -- a table definition, keys, packets of rows, a 
 chunk -- as MySQL, reads MySQL's catalog, and writes whole the operations no layer
 shares. It implements every member of the interface.
 
-**Connecting.** The constructor connects without naming a database and then issues
+**Connecting.** The brand connects with mysqlclient, the driver the ``mysql`` extra
+installs, and nothing else. The driver is imported defensively, so :mod:`opus_import`
+imports without it; the brand constructed without it raises
+:exc:`~opus_import.importdb.errors.ImportDBError` naming the extra to install. The
+constructor connects without naming a database and then issues
 ``USE``; an unknown-database error makes it **create the schema** and retry, which is
 why an import into a new schema needs no ``CREATE DATABASE`` first. A read-only
 connection never creates it: an unknown database fails the run, with a fatal message
@@ -1095,12 +1099,6 @@ through its own cursor and committed immediately, except inside
 :meth:`~opus_import.importdb.connection.ImportDBConnection.transaction`, where the statements
 commit together when the transaction ends; the index build closes the sibling
 connections it opens.
-
-The driver is imported defensively, so the module still imports without ``mysqlclient``
-installed and a package-wide sweep -- Sphinx autodoc, or a test collection -- does not
-fail on it. An instance built without the driver forces itself read-only and discards
-every statement rather than running it, so it reports no tables and reads no rows. **It
-is not a simulation anything can be driven through.**
 
 **Identifiers are validated, then quoted.** Every table, column and alias is matched
 against ``[A-Za-z0-9_]+`` before it is wrapped in backticks. Backticks quote an

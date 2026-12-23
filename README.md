@@ -53,25 +53,25 @@ on: the packages carry no API stability guarantees.
 
 `rms-opus` requires **Python 3.12 or later** and a database server, **MySQL 8.0.19 or
 later** or **PostgreSQL 16 or later**; `[database] brand` in the configuration file
-names the one in use. It also needs the MySQL client development headers on either
-brand, because its MySQL driver is part of every installation, has no Linux wheel and
-is compiled during the install:
+names the one in use. Each brand's driver comes with an extra of the distribution, and
+an installation takes the extra of the brand it runs on.
+
+On MySQL, the `mysql` extra brings `mysqlclient`, which has no Linux wheel and is
+compiled during the install, so it needs the MySQL client development headers first:
 
 ```bash
 sudo apt-get install pkg-config default-libmysqlclient-dev build-essential
+pip install 'rms-opus[mysql]'
 ```
 
-Then, on MySQL:
-
-```bash
-pip install rms-opus
-```
-
-or, on PostgreSQL, with the `postgresql` extra, which adds its driver:
+On PostgreSQL, the `postgresql` extra brings `psycopg`, whose binary build carries its
+own client library, so it needs no system package:
 
 ```bash
 pip install 'rms-opus[postgresql]'
 ```
+
+A plain `pip install rms-opus` has neither driver.
 
 The [installation guide](https://rms-opus.readthedocs.io/en/latest/user_guide_installation.html)
 says what each database server needs.
@@ -87,7 +87,7 @@ export OPUS_CONFIG=$PWD/opus.toml
 ```
 
 Running the import pipeline needs the PDS holdings mounted. `memcached` and its
-`pymemcache` client are optional and are not installed by `pip install rms-opus` --
+`pymemcache` client are optional and are not installed with `rms-opus` --
 without them OPUS falls back to Django's per-process local-memory cache. The
 [deployment guide](https://rms-opus.readthedocs.io/en/latest/user_guide_deployment.html)
 covers both.
@@ -139,10 +139,12 @@ people querying an OPUS server, and the
 [developer guide](https://rms-opus.readthedocs.io/en/latest/dev_guide.html) for people
 working on OPUS itself.
 
-To build it locally, install the docs extra and run Sphinx:
+To build it locally, install the docs extra and run Sphinx. Unless `OPUS_CONFIG` names
+a configuration, the build sets Django up against a dummy one whose brand is MySQL, so
+it takes the `mysql` extra, and with it the MySQL client development headers above:
 
 ```bash
-pip install -e ".[docs]"
+pip install -e ".[docs,mysql]"
 cd docs && make html
 ```
 

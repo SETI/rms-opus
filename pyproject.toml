@@ -12,7 +12,6 @@ dependencies = [
   "django>=5.2,<6",
   "jinja2",
   "markupsafe",
-  "mysqlclient",
   "numpy>=1.26",
   "pdfkit",
   "pillow>=10.1",
@@ -171,22 +170,31 @@ dev = [
   "pyroma>=4.2",
   "vulture>=2.14",
   "rms-opus[docs]",
-  # psycopg, so the PostgreSQL backend's code is type-checked and its unit tests and
-  # the suites' PostgreSQL runs import the driver from a dev install alone.
+  # Both database drivers, so each brand's code is type-checked and its unit tests and
+  # the suites' runs on that brand import the driver from a dev install alone.
+  "rms-opus[mysql]",
   "rms-opus[postgresql]",
 ]
 # What the benchmark harness (benchmarks/) runs with, beyond the dev tools: gunicorn
 # is the web server it starts, psutil lists the processes whose memory it samples,
 # and pymemcache is the memcached client the web application probes for and caches
 # through, without which the application falls back to its local-memory cache and the
-# harness refuses to run. The postgresql extra is the client for the PostgreSQL server
-# the harness owns beside its MySQL one (benchmarks/pg_server.py). The lint job installs
-# the extra, so the checkers see the harness's imports.
+# harness refuses to run. The mysql and postgresql extras are the clients for the two
+# servers the harness owns (benchmarks/bench_server.py and benchmarks/pg_server.py).
+# The lint job installs the extra, so the checkers see the harness's imports.
 benchmarks = [
   "gunicorn>=23",
   "psutil>=5.9",
   "pymemcache>=4",
+  "rms-opus[mysql]",
   "rms-opus[postgresql]",
+]
+# What OPUS needs to run on MySQL: mysqlclient, the driver Django's mysql backend and
+# the import pipeline's MySQL brand use. It ships no Linux wheel, so installing it
+# compiles it, which needs a C compiler, pkg-config and the MySQL client development
+# headers.
+mysql = [
+  "mysqlclient",
 ]
 # What OPUS needs to run on PostgreSQL: psycopg, the driver Django's postgresql backend
 # and the import pipeline's PostgreSQL brand use. Its binary extra carries its own

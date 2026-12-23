@@ -7,10 +7,11 @@ The web application needs a database an import has already populated, on MySQL o
 PostgreSQL, whichever the configuration's ``[database] brand`` names. Everything below
 assumes one; :ref:`dev_guide_import_running` is how to get one, and
 :ref:`user_guide_installation` is how to bring up a server from nothing. Each brand needs
-its driver: ``mysqlclient`` for MySQL, which every installation of OPUS carries, and
-``psycopg`` for PostgreSQL, which the ``postgresql`` extra brings
-(``pip install "rms-opus[postgresql]"``) and the ``dev`` extra includes
-(:ref:`dev_guide_environment`).
+its driver, which its extra brings and the ``dev`` extra includes
+(:ref:`dev_guide_environment`): ``mysqlclient`` for MySQL, from the ``mysql`` extra
+(``pip install "rms-opus[mysql]"``), and ``psycopg`` for PostgreSQL, from the
+``postgresql`` extra (``pip install "rms-opus[postgresql]"``). Without the configured
+brand's driver, Django stops as it sets up, with an error naming the driver.
 
 The environment
 ---------------

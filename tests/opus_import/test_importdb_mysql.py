@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 import warnings
 from decimal import Decimal
 from pathlib import Path
@@ -23,22 +25,36 @@ from typing import Any
 import pytest
 
 import opus_import
-from opus_import import bundle_registry, import_processes
+from opus_import import bundle_registry, import_processes, importdb
 from opus_import.importdb.bulk_load import BULK_LOAD_PATH_INSERT
 from opus_import.importdb.errors import ImportDBError, RollbackError
 from opus_import.importdb.settings import ConnectionSettings
 from opus_import.importdb.super import ImportDBSuper
 
-# mysqlclient is a runtime dependency, but `importdb/mysql.py` guards its own import so
-# the package stays importable without it. Skip the whole module rather than failing
+# mysqlclient is the mysql extra's, and `importdb/mysql.py` guards its own import so the
+# package stays importable without it. Skip the whole module rather than failing
 # collection in an environment that does not have the driver.
 MySQLdb = pytest.importorskip('MySQLdb')
 
+from opus_import.importdb import mysql  # noqa: E402 - follows the skip
 from opus_import.importdb.mysql import (  # noqa: E402 - follows the skip
     BULK_LOAD_PATH_FILE,
     ImportDBMySQL,
     load_data_text,
 )
+
+#: A program that imports the import pipeline with MySQLdb unimportable, then asks for
+#: the MySQL brand and prints what it raised.
+_WITHOUT_MYSQLDB = """
+import sys
+sys.modules['MySQLdb'] = None
+import opus_import.cli
+from opus_import import importdb
+try:
+    importdb.get_db('MySQL', 'host', 'db', 'opus_test', 'user', 'secret')
+except importdb.ImportDBError as error:
+    print(error)
+"""
 
 
 class _SilentConnection:
@@ -1108,6 +1124,40 @@ class _Logger:
         self.messages.append((level, message))
 
 
+def test_the_pipeline_imports_without_the_driver() -> None:
+    """In a process that cannot import MySQLdb, asking for the brand names the extra."""
+    result = subprocess.run(
+        [sys.executable, '-c', _WITHOUT_MYSQLDB],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == mysql.NO_DRIVER_MESSAGE + '\n'
+
+
+def test_without_the_driver_the_brand_names_the_extra_to_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It refuses rather than simulating, and connects to nothing."""
+    monkeypatch.setattr(mysql, 'MYSQLDB_AVAILABLE', False)
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(MySQLdb, 'connect', lambda **kwargs: calls.append(kwargs))
+    logger = _Logger()
+    with pytest.raises(ImportDBError, match=r'pip install "rms-opus\[mysql\]"'):
+        importdb.get_db(
+            'MySQL',
+            'host',
+            'db',
+            'opus_test',
+            'user',
+            'secret',
+            logger=logger,
+        )
+    assert logger.messages == [('fatal', mysql.NO_DRIVER_MESSAGE)]
+    assert calls == []
+
+
 def test_a_connection_reads_at_read_committed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every import connection, siblings included, sets the session's isolation level."""
     conn = _ScriptedConnection({'SELECT VERSION()': [('8.0.36',)], 'SELECT @@GLOBAL': [(1, 0)]})
@@ -1756,24 +1806,6 @@ def test_the_carry_over_refuses_a_read_only_connection_before_any_statement() ->
             'fatal',
             'Failed to carry sessions and carts over from `opus_served`: '
             'the connection is read-only, so nothing would be copied',
-        )
-    ]
-
-
-def test_the_carry_over_refuses_to_run_without_the_driver(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Without MySQLdb nothing could be copied, so it fails rather than reporting no rows."""
-    monkeypatch.setattr('opus_import.importdb.mysql.MYSQLDB_AVAILABLE', False)
-    db = _ConnectedDB(_ScriptedConnection())
-    db.logger = _Logger()
-    with pytest.raises(ImportDBError, match='the MySQLdb driver is not installed'):
-        db.carry_over_sessions('opus_served')
-    assert db.logger.messages == [
-        (
-            'fatal',
-            'Failed to carry sessions and carts over from `opus_served`: '
-            'the MySQLdb driver is not installed',
         )
     ]
 

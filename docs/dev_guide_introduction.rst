@@ -266,9 +266,10 @@ The dependencies worth knowing about before reading any code:
   own libraries for
   finding files in the holdings and for reading PDS3 labels and index tables.
 * **rms-julian** -- time conversions, which :mod:`opus_support.time_parsing` builds on.
-* **mysqlclient** -- the MySQL driver, a dependency of every installation on either
-  brand. It has no Linux wheel, so installing OPUS compiles it and needs the MySQL
-  client development headers.
+* **mysqlclient** -- the MySQL driver, which the ``mysql`` extra installs for an
+  installation that runs on MySQL, and the ``dev`` extra for development. It has no
+  Linux wheel, so installing it compiles it and needs the MySQL client development
+  headers.
 * **psycopg** -- the PostgreSQL driver, which the ``postgresql`` extra installs for an
   installation that runs on PostgreSQL, and the ``dev`` extra for development. Its
   binary build carries its own client library, so it needs no PostgreSQL headers.

@@ -20,11 +20,11 @@ after every load, since such a load skips a duplicate key and turns a value it c
 store into a warning rather than failing. Where the server refuses local files, the load
 writes ``INSERT`` statements instead, and the import log says which path ran.
 
-The driver is imported defensively, so that the module still imports without
-``mysqlclient`` installed and a package-wide sweep -- Sphinx autodoc, or a test
-collection -- does not fail on it. An instance built without the driver forces itself
-read-only and discards every statement rather than running or logging it, so it reports
-no tables and reads no rows; it is not a simulation anything can be driven through.
+The driver, ``mysqlclient``, is the ``mysql`` extra's, so it is imported defensively:
+the module imports without it, and a package-wide sweep -- Sphinx autodoc, or a test
+collection -- does not fail on it. The brand constructed without it raises
+`opus_import.importdb.errors.ImportDBError` naming the extra to install
+(`NO_DRIVER_MESSAGE`).
 """
 
 from __future__ import annotations
@@ -66,6 +66,12 @@ if TYPE_CHECKING:
     from opus_import.importdb.super import DBRow, ResultRow, SchemaColumn
 
 ERR_UNKNOWN_DATABASE = 1049
+
+#: What a MySQL brand constructed without its driver says, naming what to install.
+NO_DRIVER_MESSAGE = (
+    'The MySQL brand needs the mysqlclient driver, which the "mysql" extra '
+    'installs: pip install "rms-opus[mysql]"'
+)
 
 #: The SQL type each fixed ``field_type`` of a table schema renders as. Two more forms
 #: are rendered by `ImportDBMySQL._column_clause` itself: a width type (`MYSQL_WIDTH_FIELD_TYPE`), and
@@ -322,8 +328,7 @@ class ImportDBMySQL(MySQLQueries):
 
     Attributes:
         default_engine: The storage engine every table is created with.
-        mysql_version: The server's version string, or ``'Simulated'`` when the driver is
-            absent.
+        mysql_version: The server's version string.
         bulk_load_path: How `bulk_load_rows` writes rows: `BULK_LOAD_PATH_FILE` or
             `BULK_LOAD_PATH_INSERT`.
     """
@@ -363,9 +368,9 @@ class ImportDBMySQL(MySQLQueries):
             transaction_rows: The most rows one bulk load writes in one transaction.
 
         Raises:
-            ImportDBError: If the server cannot be reached, the schema can be neither
-                used nor created, the schema is absent on a read-only connection, or the
-                session's SQL mode cannot be set.
+            ImportDBError: If mysqlclient is not installed, the server cannot be reached,
+                the schema can be neither used nor created, the schema is absent on a
+                read-only connection, or the session's SQL mode cannot be set.
             ValueError: If `transaction_rows` is less than 1, before anything connects.
         """
         super().__init__(
@@ -382,36 +387,25 @@ class ImportDBMySQL(MySQLQueries):
         self._ddl_buffer_size: int | None = None
         with self._operation('__init__'):
             if not MYSQLDB_AVAILABLE:
-                self.read_only = True
-                self.logger.log(
-                    'warning',
-                    'Python package MySQLdb not available - simulating all database accesses!',
-                )
+                self._log_failure(NO_DRIVER_MESSAGE)
+                raise ImportDBError(NO_DRIVER_MESSAGE)
 
             self.default_engine = 'INNODB'
 
-            if not MYSQLDB_AVAILABLE:
-                self.conn = None
-                self.logger.log(
-                    'info',
-                    f'[SIM] Connected to MySQL server "{self.db_hostname}" '
-                    + f'as "{self.settings.user}"',
+            with self._statements(
+                f'Unable to connect to MySQL server "{self.db_hostname}"', commit=False
+            ):
+                self.conn = MySQLdb.connect(
+                    host=self.db_hostname,
+                    user=self.settings.user,
+                    passwd=self.settings.password,
+                    local_infile=self.bulk_load,
                 )
-            else:
-                with self._statements(
-                    f'Unable to connect to MySQL server "{self.db_hostname}"', commit=False
-                ):
-                    self.conn = MySQLdb.connect(
-                        host=self.db_hostname,
-                        user=self.settings.user,
-                        passwd=self.settings.password,
-                        local_infile=self.bulk_load,
-                    )
-                self.logger.log(
-                    'info',
-                    f'Connected to MySQL server "{self.db_hostname}" as "{self.settings.user}"',
-                )
-                self._use_schema()
+            self.logger.log(
+                'info',
+                f'Connected to MySQL server "{self.db_hostname}" as "{self.settings.user}"',
+            )
+            self._use_schema()
 
             self.logger.log('info', f'  Using database "{self.db_schema}"')
 
@@ -419,32 +413,29 @@ class ImportDBMySQL(MySQLQueries):
             self.table_names('all')
             assert self._table_names is not None
 
-            if not MYSQLDB_AVAILABLE:
-                self.mysql_version = 'Simulated'
-            else:
-                cmd = 'SELECT VERSION()'
-                res = self._execute_and_fetchall(cmd, '__init__')
-                self.mysql_version = res[0][0]
-                self.logger.log('info', f'  MySQL version: {self.mysql_version}')
+            cmd = 'SELECT VERSION()'
+            res = self._execute_and_fetchall(cmd, '__init__')
+            self.mysql_version = res[0][0]
+            self.logger.log('info', f'  MySQL version: {self.mysql_version}')
 
-                cmd = (
-                    "set sql_mode = 'NO_ZERO_DATE,NO_ZERO_IN_DATE,"
-                    'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,'
-                    'STRICT_ALL_TABLES'
-                )
-                if self.mysql_version[0] == '5':
-                    cmd += ',NO_AUTO_CREATE_USER'
-                cmd += "'"
-                self._run(cmd, failure='Failed to set STRICT_ALL_TABLES mode')
+            cmd = (
+                "set sql_mode = 'NO_ZERO_DATE,NO_ZERO_IN_DATE,"
+                'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,'
+                'STRICT_ALL_TABLES'
+            )
+            if self.mysql_version[0] == '5':
+                cmd += ',NO_AUTO_CREATE_USER'
+            cmd += "'"
+            self._run(cmd, failure='Failed to set STRICT_ALL_TABLES mode')
 
-                # Several import processes write one schema at once, so a locking read
-                # locks only the rows it returns and takes no gap locks.
-                self._run(
-                    'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED',
-                    failure='Failed to set the READ COMMITTED isolation level',
-                )
+            # Several import processes write one schema at once, so a locking read
+            # locks only the rows it returns and takes no gap locks.
+            self._run(
+                'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED',
+                failure='Failed to set the READ COMMITTED isolation level',
+            )
 
-                self._prepare_import_session()
+            self._prepare_import_session()
 
     def _use_schema(self) -> None:
         """Make the schema the connection's default, creating it first if it is absent.
@@ -526,25 +517,6 @@ class ImportDBMySQL(MySQLQueries):
             else:
                 self.logger.log('info', "  The import's writes skip the binary log")
 
-    def _execute(
-        self,
-        cmd: str,
-        param_list: Sequence[Any] | None = None,
-        cur: Any = None,
-        mutates: bool = False,
-    ) -> None:
-        """Execute one statement, or do nothing at all when the driver is absent.
-
-        Parameters:
-            cmd: The statement, parameterized as `StatementRunner._execute` requires.
-            param_list: The parameters its placeholders consume, or None.
-            cur: An open cursor to run on, or None to open one and commit afterwards.
-            mutates: True if the statement changes the database.
-        """
-        if not MYSQLDB_AVAILABLE:
-            return
-        super()._execute(cmd, param_list, cur=cur, mutates=mutates)
-
     def _run_statement(self, cur: Any, cmd: str, param_list: Sequence[Any] | None) -> None:
         """Run one statement on a MySQLdb cursor.
 
@@ -571,32 +543,6 @@ class ImportDBMySQL(MySQLQueries):
         if MYSQLDB_AVAILABLE and isinstance(error, MySQLdb.Error):
             return ImportDBError(error)
         return None
-
-    def _execute_and_fetchall(
-        self, cmd: str, func_name: str, param_list: Sequence[Any] | None = None
-    ) -> Sequence[ResultRow]:
-        """Execute one query and return every row of its result.
-
-        Parameters:
-            cmd: The query, parameterized as `StatementRunner._execute` requires.
-            func_name: The calling method's name, used in the failure message.
-            param_list: The parameters its placeholders consume, or None.
-
-        Returns:
-            The result rows, in the order the server returned them, or no rows at all
-            when the driver is absent.
-
-        Raises:
-            ImportDBError: If the server rejects the query.
-        """
-        if not MYSQLDB_AVAILABLE:
-            return []
-        return super()._execute_and_fetchall(cmd, func_name, param_list)
-
-    def _simulates_writes(self) -> bool:
-        """Return whether a write is logged rather than sent: in a read-only run, or always
-        when the driver is absent."""
-        return not MYSQLDB_AVAILABLE or self.read_only
 
     def quote_identifier(self, s: str) -> str:
         """Return `s` backtick-quoted for use as an identifier.
@@ -657,8 +603,7 @@ class ImportDBMySQL(MySQLQueries):
         """Return the names of the schema's base tables, from ``INFORMATION_SCHEMA``.
 
         Returns:
-            The names, in whatever case and order the server returns them; none when the
-            driver is absent.
+            The names, in whatever case and order the server returns them.
 
         Raises:
             ImportDBError: If the server rejects the query.
@@ -1343,7 +1288,7 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
         Raises:
             ImportDBError: If the server refuses a setting.
         """
-        if not MYSQLDB_AVAILABLE or self.read_only:
+        if self.read_only:
             return
         res = self._execute_and_fetchall(
             "SHOW VARIABLES WHERE `Variable_name` IN ('innodb_ddl_buffer_size', "
@@ -1478,10 +1423,9 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
             ImportDBError: Before any statement, if the source's name is not a safe
                 identifier, if it names this schema (compared without regard to case, as a
                 server with ``lower_case_table_names`` set compares them), whose emptying
-                would empty the source, or if the connection is read-only or the MySQLdb
-                driver is not installed, so that nothing could be copied; or if the server
-                rejects a statement, for instance because the source lacks one of the
-                tables. Each is logged.
+                would empty the source, or if the connection is read-only, so that
+                nothing would be copied; or if the server rejects a statement, for
+                instance because the source lacks one of the tables. Each is logged.
         """
         with self._operation('carry_over_sessions'):
             try:
@@ -1496,8 +1440,6 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
                 refusal = f'{source} is the schema it would write into'
             elif self.read_only:
                 refusal = 'the connection is read-only, so nothing would be copied'
-            elif not MYSQLDB_AVAILABLE:
-                refusal = 'the MySQLdb driver is not installed'
             if refusal is not None:
                 message = f'Failed to carry sessions and carts over from {source}: {refusal}'
                 self._log_failure(message)
@@ -1595,7 +1537,7 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
         )
 
     def close(self) -> None:
-        """Close the connection; an instance without the driver has none to close."""
+        """Close the connection, if it is open."""
         if self.conn is not None:
             self.conn.close()
             self.conn = None
@@ -2061,14 +2003,11 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
             param_list: The parameters its placeholders consume.
 
         Yields:
-            One tuple per row, in the order the query named its columns; no rows at all
-            when the driver is absent.
+            One tuple per row, in the order the query named its columns.
 
         Raises:
             ImportDBError: If the server rejects the query or the read fails.
         """
-        if not MYSQLDB_AVAILABLE:
-            return
         with (
             self._operation('stream_select'),
             self._statements('Failed in stream_select'),
@@ -2167,26 +2106,6 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
             )
             res = self._execute_and_fetchall(cmd, 'find_column_max')
         return res[0][0]
-
-    def _commit(self) -> None:
-        """Commit the connection's open transaction; nothing when the driver is absent.
-
-        Raises:
-            ImportDBError: If the server does not commit it, raised from the driver's
-                error, so that `ImportDBSuper.retrying` reads its code.
-        """
-        if MYSQLDB_AVAILABLE:
-            super()._commit()
-
-    def _rollback(self) -> None:
-        """Roll back the connection's open transaction; nothing when the driver is absent.
-
-        Raises:
-            ImportDBError: If the server does not roll it back, raised from the driver's
-                error.
-        """
-        if MYSQLDB_AVAILABLE:
-            super()._rollback()
 
     @staticmethod
     def _error_code(exc: BaseException) -> int | None:
@@ -2413,8 +2332,6 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
         Raises:
             ImportDBError: If the server rejects the statement.
         """
-        if not MYSQLDB_AVAILABLE:
-            return
         with self._operation('set_idle_timeout'):
             # A session setting, not a change to commit: run without a commit.
             self._run(

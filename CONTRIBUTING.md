@@ -17,7 +17,11 @@ See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
    cd rms-opus
    ```
 
-3. Create a virtual environment and install the package with dev dependencies:
+3. Create a virtual environment and install the package with dev dependencies. The
+   `dev` extra brings both database drivers, through the `mysql` and `postgresql`
+   extras, and the MySQL one, `mysqlclient`, is compiled during the install, so the
+   MySQL client development headers come first (on Debian or Ubuntu,
+   `sudo apt-get install pkg-config default-libmysqlclient-dev build-essential`):
 
    ```bash
    python -m venv --upgrade-deps venv

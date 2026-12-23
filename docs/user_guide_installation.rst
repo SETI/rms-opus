@@ -12,7 +12,8 @@ and fill in one file of settings; the scripts do the rest, and they are the same
 that upgrade the server afterwards.
 
 There is nothing to clone and nothing to build. Every installation the scripts create is
-a virtual environment with the released ``rms-opus`` distribution in it, from PyPI.
+a virtual environment with the released ``rms-opus`` distribution in it, from PyPI, with
+the extra of its database brand, which brings that brand's driver.
 
 For a **development checkout** rather than a server, read :ref:`dev_guide_environment`
 instead; it is shorter, and it installs from source.
@@ -94,11 +95,16 @@ the import needs in order to run, and the server that answers searches needs its
 sized from the imported database. :ref:`user_guide_database_server` gives both, for each
 brand, with what each setting does for OPUS.
 
-**The MySQL client development headers**, on either brand, because the ``mysqlclient``
-driver is part of every installation, ships no Linux wheel and is compiled during every
-install. On Debian or Ubuntu::
+**What the brand's driver needs.** Each installation takes the extra of the brand
+``OPUS_DB_BRAND`` names, which brings that brand's Python driver. On MySQL it is
+``mysqlclient``, from the ``mysql`` extra, which ships no Linux wheel and is compiled as
+each installation is built, so it needs the MySQL client development headers. On Debian
+or Ubuntu::
 
     sudo apt-get install pkg-config default-libmysqlclient-dev build-essential
+
+On PostgreSQL it is ``psycopg``, from the ``postgresql`` extra, whose binary build carries
+its own client library, so it needs no package.
 
 **A Unix account for OPUS**, which the web server's workers run as and which every deploy
 script has to be run as. Everything a deploy creates belongs to whoever ran it, including
@@ -226,9 +232,10 @@ server's own, which are ``utf8mb4`` and ``utf8mb4_0900_ai_ci`` by default: leave
 
 **The client programs** ``mysqldump`` and ``mysql``, for the machine that runs the deploy
 scripts: the scripts in ``database/`` copy a database to a second server with them
-(:ref:`copying a database <user_guide_deployment_mysql_copy>`). The Python driver,
-``mysqlclient``, is part of every installation, and is compiled as it is installed
-(:ref:`user_guide_installation_prereqs`).
+(:ref:`copying a database <user_guide_deployment_mysql_copy>`). The Python driver
+needs the MySQL client development headers: a deploy with the MySQL brand installs
+``rms-opus[mysql]``, the distribution with its extra that brings ``mysqlclient``, which
+is compiled as it is installed (:ref:`user_guide_installation_prereqs`).
 
 **The account.** The import creates each OPUS database itself, and every table in it, so
 the account OPUS connects as needs to create and drop databases, tables and views
@@ -423,7 +430,9 @@ distribution once, by hand, into an environment of its own::
     python -m pip install "rms-opus==<release>"
 
 ``opus`` there is the account from the prerequisites, and ``<release>`` the release you
-are deploying.
+are deploying. This environment runs the scripts and connects to no database, so it is
+the distribution alone, with neither brand's driver; each installation the scripts build
+takes its brand's extra.
 
 **To install a revision with no release** -- a branch under review, a tag or a commit --
 name it in place of the release. Here pip is run by hand, so it takes pip's full direct
@@ -741,9 +750,10 @@ then deploys the database that produced::
     opus_config_template
     install -m 600 opus.toml.template /opt/opus/partial.toml
     # ... fill it in: schema = "<database>", a name of your own, and the same paths
-    #     deploy.env names -- and on PostgreSQL the brand and the database it names,
-    #     with the PostgreSQL driver in this environment, from
-    #     python -m pip install "rms-opus[postgresql]==<release>".
+    #     deploy.env names -- and on PostgreSQL the brand and the database it names.
+    #     This environment needs the brand's driver, from the brand's extra:
+    #     python -m pip install "rms-opus[mysql]==<release>" on MySQL, or
+    #     python -m pip install "rms-opus[postgresql]==<release>" on PostgreSQL.
 
     # Each command runs only if the one before it succeeded, so a failed step stops
     # here rather than leaving a database marked ready and deployed. The last line is
@@ -870,10 +880,9 @@ entirely.
        that brand's server, creates the OPUS database if it is absent -- on MySQL the
        database ``schema`` names, on PostgreSQL the schema ``schema`` names in
        ``database`` -- and sends every statement, its steps' own queries included, in that
-       brand's form (:ref:`user_guide_installation_import_brands`). The MySQL driver is
-       part of every installation; an installation that runs on PostgreSQL installs the
-       distribution with its ``postgresql`` extra, ``rms-opus[postgresql]``, which brings
-       the PostgreSQL driver, and the deploy does that for it.
+       brand's form (:ref:`user_guide_installation_import_brands`). Each brand's
+       driver comes with the distribution's extra of that brand, ``rms-opus[mysql]`` or
+       ``rms-opus[postgresql]``, and the deploy installs the one the brand names.
    * - ``host``
      - yes
      - The host the OPUS schema lives on. From ``OPUS_DB_HOST``.

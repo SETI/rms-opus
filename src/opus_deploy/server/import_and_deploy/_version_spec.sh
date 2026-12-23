@@ -39,9 +39,10 @@
 # opus_requirement [<version spec>] [<brand>]
 #     Prints the requirement pip installs for the spec: "rms-opus<specifier>" for a
 #     PEP 440 specifier or none, "rms-opus @ git+<OPUS_GIT_REPOSITORY>@<ref>" for a git
-#     ref, and "rms-opus @ git+<repository>@<ref>" for a direct reference. With the brand
-#     PostgreSQL the distribution is "rms-opus[postgresql]", its extra that brings the
-#     PostgreSQL driver; with any other brand, or none, it is "rms-opus".
+#     ref, and "rms-opus @ git+<repository>@<ref>" for a direct reference. The brand
+#     chooses the distribution's extra, which brings that brand's driver: with MySQL
+#     the distribution is "rms-opus[mysql]", and with PostgreSQL "rms-opus[postgresql]".
+#     With no brand, or any other, it is "rms-opus", which has neither driver.
 #
 # version_spec_revision <version spec>
 #     Prints the revision a git spec names: "<ref>" for the short form and
@@ -92,9 +93,14 @@ opus_requirement() {
     local spec=${1:-}
     local distribution=rms-opus
     local revision
-    if [[ ${2:-} == PostgreSQL ]]; then
-        distribution='rms-opus[postgresql]'
-    fi
+    case ${2:-} in
+        MySQL)
+            distribution='rms-opus[mysql]'
+            ;;
+        PostgreSQL)
+            distribution='rms-opus[postgresql]'
+            ;;
+    esac
     if [[ ${spec} == @* ]]; then
         revision=$(version_spec_revision "${spec}")
         if [[ ${revision} == https://* ]]; then

@@ -110,7 +110,13 @@ everything else the chain needs underneath it, it creates.
    letting that reach the switch.
 
    OPUS_DB_BRAND says which database server OPUS imports into and serves
-   from: MySQL or PostgreSQL. A deploy.env without it means MySQL.
+   from: MySQL or PostgreSQL. A deploy.env without it means MySQL. Each
+   installation a deploy builds takes that brand's extra of the distribution,
+   which brings its driver: rms-opus[mysql] on MySQL, rms-opus[postgresql] on
+   PostgreSQL. The environment of step 1 connects to no database, so it is
+   the distribution alone. On MySQL the driver, mysqlclient, is compiled as
+   each installation is built, so the server needs the MySQL client
+   development headers; the installation chapter names the packages.
 
    On MySQL each OPUS database is a MySQL database, which the import creates
    itself, so the account OPUS_DB_USER names needs to create databases, to
