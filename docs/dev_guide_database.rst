@@ -9,7 +9,7 @@ their only other common ground is :mod:`opus_config` and :mod:`opus_support`. Th
 it the thing to understand first, which is why it comes before both of them here.
 
 It is one schema, which the import writes: a MySQL database, or a schema of a PostgreSQL
-database in the layout the PostgreSQL brand gives each table
+database, where the column types, collations and indexes differ
 (:ref:`dev_guide_import_db_pg_layout`). Observation metadata lives in the ``obs_*``
 tables, one row per observation and one table per group of fields the user interface
 offers as a "Constraints" menu; the enumerated values those rows point at live in the
