@@ -154,8 +154,11 @@ SCOPE_SPECIFIED=false
 # pip-audit's accepted advisories, each with its reason. PYSEC-2026-2860
 # (CVE-2025-26240) is pdfkit's, with no fixed release: pdfkit renders the help
 # pages' PDFs, and the only HTML it is given is OPUS's own help pages, so the
-# vulnerable path takes no outside input. The CI lint job passes the same list.
-: "${OPUS_PIP_AUDIT_IGNORES:=PYSEC-2026-2860}"
+# vulnerable path takes no outside input. CVE-2026-137940
+# (GHSA-rr9w-vmjp-9cg9) is pillow's, with no fixed release: ImageMath's integer
+# divide and modulo trap on INT32_MIN and -1, and nothing in OPUS calls
+# ImageMath. The CI lint job passes the same list.
+: "${OPUS_PIP_AUDIT_IGNORES:=PYSEC-2026-2860 CVE-2026-137940}"
 
 # Get script directory and project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
