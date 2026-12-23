@@ -315,8 +315,9 @@ class SchemaDefinition:
             The definition.
 
         Raises:
-            CopyError: If the text is not a JSON object, or the layout version is not the
-                one this module writes.
+            CopyError: If the text is not a JSON object, the layout version is not the one
+                this module writes, or a name holds `NAME_SEPARATOR`
+                (`require_separable_names`).
         """
         try:
             content = json.loads(text)
@@ -328,7 +329,7 @@ class SchemaDefinition:
             raise CopyError(
                 f'definition format {content.get("format")!r} is not {DEFINITION_FORMAT}'
             )
-        return cls(
+        definition = cls(
             schema=content['schema'],
             charset=content['charset'],
             collation=content['collation'],
@@ -337,6 +338,8 @@ class SchemaDefinition:
             views=tuple(_view_from_json(entry) for entry in content['views']),
             index_build=dict(content['index_build']),
         )
+        require_separable_names(definition)
+        return definition
 
     @classmethod
     def load(cls, directory: Path) -> SchemaDefinition:
@@ -718,6 +721,30 @@ def read_index_build(connection: Any) -> dict[str, int]:
     return values
 
 
+def require_separable_names(definition: SchemaDefinition) -> None:
+    """Refuse a definition holding a name the metrics of a load could not tell apart.
+
+    Parameters:
+        definition: The definition.
+
+    Raises:
+        CopyError: If a table, view or key name holds `NAME_SEPARATOR`, naming each.
+    """
+    named: list[Table | View] = [*definition.tables, *definition.views]
+    dotted = [f'{found.name!r}' for found in named if NAME_SEPARATOR in found.name]
+    dotted += [
+        f'key {key.name!r} of {table.name!r}'
+        for table in definition.tables
+        for key in table.keys
+        if NAME_SEPARATOR in key.name
+    ]
+    if len(dotted) > 0:
+        raise CopyError(
+            f'these names hold {NAME_SEPARATOR!r}, which the timings and sizes of a load '
+            f'join names with, so that two of them could not be told apart: {", ".join(dotted)}'
+        )
+
+
 def read_definition(connection: Any, schema: str) -> SchemaDefinition:
     """Read a schema's definition: every base table and view, without rows.
 
@@ -759,17 +786,5 @@ def read_definition(connection: Any, schema: str) -> SchemaDefinition:
         views=_read_views(connection, schema),
         index_build=read_index_build(connection),
     )
-    named: list[Table | View] = [*definition.tables, *definition.views]
-    dotted = [f'{found.name!r}' for found in named if NAME_SEPARATOR in found.name]
-    dotted += [
-        f'key {key.name!r} of {table.name!r}'
-        for table in definition.tables
-        for key in table.keys
-        if NAME_SEPARATOR in key.name
-    ]
-    if len(dotted) > 0:
-        raise CopyError(
-            f'these names hold {NAME_SEPARATOR!r}, which the timings and sizes of a load '
-            f'join names with, so that two of them could not be told apart: {", ".join(dotted)}'
-        )
+    require_separable_names(definition)
     return definition

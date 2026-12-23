@@ -434,8 +434,9 @@ def load_postgresql(
     table by table in name order: the secondary and unique indexes, the ``upper()``
     twins the profile or the layout calls for (`upper_twins`), the
     foreign keys (added unchecked, then validated), the views, the identity restarts,
-    and ``VACUUM (FREEZE, ANALYZE)``. Each index build is given the bytes and processes
-    the import's rule gives MySQL's for that one key (`benchmarks.brand_copy._index_rule`).
+    and ``VACUUM (FREEZE, ANALYZE)``. Each index build is given the bytes the import's
+    rule gives MySQL's for that one key, and that rule's processes as the limit on its
+    workers (`benchmarks.brand_copy._index_rule`).
     The builds run with ``trace_sort`` on, so the workers each actually launched are
     counted from its messages (`launched_workers`). Last, the schema's comment is set to
     the load's completion record (`benchmarks.brand_copy._record`).
