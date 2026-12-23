@@ -9,9 +9,13 @@ servers are not a before and an after.
 
 A session's **server** is its label's brand and the major and minor version the result
 records in ``server_version`` (`server_name`), such as ``postgresql 19.0``; a file that
-records no version is its brand alone. So the two servers may be MySQL and one
-PostgreSQL, or two versions of PostgreSQL. The first, the baseline, is MySQL when one of
-the two is, and otherwise the server of the first file given.
+records no version is its brand alone. A PostgreSQL web session's server also names the
+origin of the schema it served (`served_origin`): ``postgresql 16.16 import-built`` for
+a schema an import built there, ``postgresql 16.16 copy`` for a copy of a MySQL import.
+So the two servers may be MySQL and one PostgreSQL, two versions of PostgreSQL, or one
+PostgreSQL server serving a schema an import built beside a copy. The first, the
+baseline, is MySQL when one of the two is, and otherwise the server of the first file
+given.
 
 A session's figure for a metric is its median over the session's runs (for the
 concurrency scenario's p95, the pooled p95), as `benchmarks.compare.summarize` gives it.
@@ -24,12 +28,15 @@ either it is ``too few sessions``, since one session says nothing of a server's 
 noise.
 
 The files are refused (`check_brands`) unless they are of one change, side and scale,
-each holds web runs, they are sessions of exactly two servers, and they share every
-entry of `SHARED_KEYS`, those of `REQUIRED_KEYS` among them, which a MySQL run records
-only when held to its memory scope. The sessions of one server must share the server
-settings `benchmarks.results.PINNED_SERVER_SETTINGS` names, such as MySQL's buffer pool
-size. The sessions of one PostgreSQL server must share one copy, and the copies of two
-PostgreSQL servers must be loads of one dump in one layout and schema (`COPY_KEYS`).
+each holds web runs, they are sessions of exactly two servers, each records the entries
+of `REQUIRED_KEYS`, which a MySQL run records only when held to its memory scope, and
+they share every entry of `SHARED_KEYS`. The sessions of one server must share the
+server settings `benchmarks.results.PINNED_SERVER_SETTINGS` names, such as MySQL's
+buffer pool size, and one schema served; the two servers must serve one schema too,
+unless either serves a schema an import built, whose name is its own import's
+(`check_served_schemas`). The PostgreSQL sessions of one version must not mix the two
+origins beside a third server; the sessions of one copy server must share one copy, and
+the copies of two must be loads of one dump in one layout and schema (`COPY_KEYS`).
 """
 
 from __future__ import annotations
@@ -38,6 +45,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from benchmarks.results import BRANDS, ResultError, median, parse_label, pinned_settings
+from benchmarks.web_pg_served import COPY_ORIGIN, IMPORT_ORIGIN
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -46,13 +54,17 @@ if TYPE_CHECKING:
 #: The brands, in the order the tables give them: the baseline first.
 MYSQL, POSTGRESQL = BRANDS
 
+#: The environment entry naming the schema the application was served.
+SERVED_SCHEMA = 'served_schema'
+
 #: The environment entries every file of a comparison must record: the memory limit
 #: read from the server's scope, and the schema the application was served.
-REQUIRED_KEYS = ('server_scope_memory_max_bytes', 'served_schema')
+REQUIRED_KEYS = ('server_scope_memory_max_bytes', SERVED_SCHEMA)
 
 #: The environment entries every file of a comparison must share: one commit, one set of
-#: scenarios and states, one server model and cache, one memory limit, and one schema
-#: served. The memory budget is shared too, as the web runs record it (`check_budgets`).
+#: scenarios and states, one server model and cache, and one memory limit. The memory
+#: budget is shared too, as the web runs record it (`check_budgets`), and the schema
+#: served as `check_served_schemas` says.
 SHARED_KEYS = (
     'git_sha',
     'git_dirty',
@@ -64,8 +76,12 @@ SHARED_KEYS = (
     'warm_states',
     'cache_backend',
     'memcached_limit_maxbytes',
-    *REQUIRED_KEYS,
+    'server_scope_memory_max_bytes',
 )
+
+#: The ``served_origin`` a PostgreSQL web run records, and the word a server's name gives
+#: it: a schema an import built, or a copy of a MySQL import.
+ORIGIN_WORDS = {IMPORT_ORIGIN: 'import-built', COPY_ORIGIN: 'copy'}
 
 #: The memory budget a command's runs were sized from. A file's environment holds the
 #: latest command's, which an import appended under the label may have changed; a web
@@ -105,6 +121,113 @@ def server_name(path: Path, content: Mapping[str, Any]) -> str:
     return f'{brand} {str(version).split()[0]}'
 
 
+def served_origin(content: Mapping[str, Any]) -> str | None:
+    """Return the origin of the schema a result file's web runs served.
+
+    Parameters:
+        content: The result file.
+
+    Returns:
+        The ``served_origin`` its ``web_measurement`` records: `IMPORT_ORIGIN` or
+        `COPY_ORIGIN` on PostgreSQL, None on MySQL or where none is recorded.
+    """
+    measurement = content['environment'].get('web_measurement')
+    if not isinstance(measurement, dict):
+        return None
+    origin = measurement.get('served_origin')
+    return None if origin is None else str(origin)
+
+
+def web_server_name(path: Path, content: Mapping[str, Any]) -> str:
+    """Name the server a result file's web sessions ran on, with the origin they served.
+
+    Parameters:
+        path: The file, whose label names the brand.
+        content: Its content.
+
+    Returns:
+        `server_name`, followed on PostgreSQL by the word `ORIGIN_WORDS` gives the
+        origin (`served_origin`), such as ``postgresql 16.16 import-built``.
+
+    Raises:
+        ResultError: If a PostgreSQL file records no origin its runs served.
+    """
+    name = server_name(path, content)
+    if parse_label(path.name).brand != POSTGRESQL:
+        return name
+    origin = served_origin(content)
+    if origin not in ORIGIN_WORDS:
+        raise ResultError(
+            f'{path.name} records no served_origin in its web_measurement, so does not say '
+            'whether its runs served a schema an import built or a copy: time it again'
+        )
+    return f'{name} {ORIGIN_WORDS[origin]}'
+
+
+def check_served_schemas(
+    results: Sequence[tuple[Path, Mapping[str, Any]]], servers: Sequence[str]
+) -> None:
+    """Refuse web sessions that did not serve the schemas a comparison sets side by side.
+
+    Each server's sessions serve one schema. The two servers serve one schema too, as a
+    MySQL schema and its PostgreSQL copy share a name, unless either serves a schema an
+    import built, which is named after its own import's session.
+
+    Parameters:
+        results: Each result file's path and content.
+        servers: Each file's server (`web_server_name`).
+
+    Raises:
+        ResultError: Naming the schemas, if one server's sessions served more than one,
+            or the two servers served different ones where neither is import-built.
+    """
+    served: dict[str, set[str]] = {}
+    for (_path, content), server in zip(results, servers, strict=True):
+        served.setdefault(server, set()).add(str(content['environment'][SERVED_SCHEMA]))
+    for server, schemas in served.items():
+        if len(schemas) > 1:
+            raise ResultError(f'the {server} sessions served different schemas: {sorted(schemas)}')
+    import_built = any(served_origin(content) == IMPORT_ORIGIN for _path, content in results)
+    together = set().union(*served.values())
+    if not import_built and len(together) > 1:
+        raise ResultError(
+            f'the sessions differ in {SERVED_SCHEMA}: {sorted(together)}; only a schema an '
+            'import built may be set beside a schema of another name'
+        )
+
+
+def check_origins(results: Sequence[tuple[Path, Mapping[str, Any]]]) -> None:
+    """Refuse PostgreSQL web sessions of one version that mix the two origins beside a third.
+
+    One PostgreSQL server serving a schema an import built and a copy is two servers of
+    a comparison, which then has room for no other; beside MySQL or another version the
+    sessions of one PostgreSQL version must all serve one origin.
+
+    Parameters:
+        results: Each result file's path and content.
+
+    Raises:
+        ResultError: Naming the version and the files of each origin.
+    """
+    names = [server_name(path, content) for path, content in results]
+    if len(set(names)) < 2:
+        return
+    by_version: dict[str, dict[str | None, list[str]]] = {}
+    for (path, content), name in zip(results, names, strict=True):
+        if parse_label(path.name).brand == POSTGRESQL:
+            by_version.setdefault(name, {}).setdefault(served_origin(content), []).append(path.name)
+    for name, origins in by_version.items():
+        if len(origins) > 1:
+            raise ResultError(
+                f'the {name} sessions mix a schema an import built with a copy beside '
+                'another server: '
+                + '; '.join(
+                    f'{ORIGIN_WORDS.get(str(origin), origin)}: {", ".join(files)}'
+                    for origin, files in origins.items()
+                )
+            )
+
+
 def check_brands(
     results: Sequence[tuple[Path, Mapping[str, Any]]],
     *,
@@ -123,7 +246,8 @@ def check_brands(
         scoped_by: The command line that records the entries of `required` on MySQL.
 
     Returns:
-        Each file's server (`server_name`), in the order given.
+        Each file's server, in the order given: for web runs `web_server_name`, which
+        names a PostgreSQL session's origin, and otherwise `server_name`.
 
     Raises:
         ResultError: If a file is given twice, which would count its sessions twice; the
@@ -133,8 +257,9 @@ def check_brands(
             the sessions of one server differ in a setting of
             `benchmarks.results.PINNED_SERVER_SETTINGS`; the sessions of one
             PostgreSQL server name more than one copy; or two
-            PostgreSQL servers' copies differ in an entry of `COPY_KEYS`. Each message
-            names what differs.
+            PostgreSQL servers' copies differ in an entry of `COPY_KEYS`. For web runs,
+            also as `check_origins`, `web_server_name` and `check_served_schemas` raise.
+            Each message names what differs.
     """
     resolved = [path.resolve() for path, _ in results]
     repeated = sorted({str(path) for path in resolved if resolved.count(path) > 1})
@@ -145,11 +270,17 @@ def check_brands(
     for (path, _), label in zip(results, labels, strict=True):
         if (label.pr, label.side, label.scale) != (first.pr, first.side, first.scale):
             raise ResultError(f'{path.name} is not of the same change, side and scale')
-    servers = [server_name(path, content) for path, content in results]
+    web = kind == WEB_KIND
+    if web:
+        check_origins(results)
+    name = web_server_name if web else server_name
+    servers = [name(path, content) for path, content in results]
     distinct = list(dict.fromkeys(servers))
     if len(distinct) == 1:
         brand = first.brand
         other = POSTGRESQL if brand == MYSQL else f'{MYSQL} or another {POSTGRESQL} version'
+        if web and brand == POSTGRESQL:
+            other += ' or origin'
         raise ResultError(
             f'a comparison of brands needs a {other} session; all are of {distinct[0]}'
         )
@@ -185,9 +316,11 @@ def check_brands(
             raise ResultError(
                 f'the {server} sessions ran with different server settings: {sorted(recorded)}'
             )
+    if web:
+        check_served_schemas(results, servers)
     copies: dict[str, list[Any]] = {}
     for (path, content), server in zip(results, servers, strict=True):
-        if parse_label(path.name).brand == POSTGRESQL:
+        if parse_label(path.name).brand == POSTGRESQL and served_origin(content) != IMPORT_ORIGIN:
             copies.setdefault(server, []).append(content['environment'].get('copy'))
     for server, served in copies.items():
         if len({repr(copy) for copy in served}) > 1:
@@ -351,24 +484,45 @@ def _session_rows(
         servers: Each file's server.
 
     Returns:
-        The table's lines: each file's server, web runs, range of load averages, memory
-        limit, largest ``memory.peak`` and largest pages left cached by a cold start.
+        The table's lines: each file's server, schema served (`served_description`), web
+        runs, range of load averages, memory limit, largest ``memory.peak`` and largest
+        pages left cached by a cold start.
     """
     lines = [
-        '| File | Server | Runs | Load average | memory.max | Largest memory.peak | '
-        'Most pages cached after a cold start |',
-        '|---|---|---|---|---|---|---|',
+        '| File | Server | Schema served | Runs | Load average | memory.max | '
+        'Largest memory.peak | Most pages cached after a cold start |',
+        '|---|---|---|---|---|---|---|---|',
     ]
     for (path, content), server in zip(results, servers, strict=True):
         runs = [run for run in content['runs'] if run['kind'] == WEB_KIND]
         loads = [float(run['load_average_1m']) for run in runs]
         cold = _largest(content, ['cold_start', '*', 'cached_pages_after_eviction'])
         lines.append(
-            f'| {path.name} | {server} | {len(runs)} | {min(loads):.2f} to {max(loads):.2f} | '
+            f'| {path.name} | {server} | {served_description(content)} | {len(runs)} | '
+            f'{min(loads):.2f} to {max(loads):.2f} | '
             f'{content["environment"]["server_scope_memory_max_bytes"]} | '
             f'{format_figure(_largest(content, ["memory_scope", "peak_bytes"]))} | {format_figure(cold)} |'
         )
     return lines
+
+
+def served_description(content: Mapping[str, Any]) -> str:
+    """Describe the schema a result file's web runs served, for the sessions table.
+
+    Parameters:
+        content: The result file.
+
+    Returns:
+        The schema; on PostgreSQL, after the word `ORIGIN_WORDS` gives its origin, and
+        followed by the database holding it.
+    """
+    environment = content['environment']
+    schema = f'`{environment[SERVED_SCHEMA]}`'
+    origin = served_origin(content)
+    if origin is None:
+        return schema
+    database = environment['web_measurement'].get('served_database')
+    return f'{ORIGIN_WORDS.get(origin, origin)} {schema} in `{database}`'
 
 
 def render_brands(

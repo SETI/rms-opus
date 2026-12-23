@@ -13,8 +13,14 @@ _COUNTER = 'web.db-cold.landing.server.Innodb_buffer_pool_reads'
 _COPY = {'database': 'opus_port', 'schema': 'bench_x', 'layout': 'application', 'dump': 'd'}
 
 
-def _result(brand: str, values: list[float], **changes: Any) -> dict[str, Any]:
-    """Return a web result of a brand whose runs hold one landing time each."""
+def _result(
+    brand: str, values: list[float], *, origin: str = 'copy', **changes: Any
+) -> dict[str, Any]:
+    """Return a web result of a brand whose runs hold one landing time each.
+
+    A PostgreSQL result served a copy of ``bench_x``, or with `origin` ``import`` a schema
+    an import built in ``opus_import_x``.
+    """
     environment: dict[str, Any] = {
         'git_sha': 'abc',
         'git_dirty': False,
@@ -31,7 +37,12 @@ def _result(brand: str, values: list[float], **changes: Any) -> dict[str, Any]:
         'served_schema': 'bench_x',
     }
     if brand == 'postgresql':
-        environment['copy'] = _COPY
+        copy = origin == 'copy'
+        environment['copy'] = _COPY if copy else None
+        environment['web_measurement'] = {
+            'served_origin': origin,
+            'served_database': _COPY['database'] if copy else 'opus_import_x',
+        }
     environment.update(changes)
     runs = []
     for position, value in enumerate(values):
@@ -77,7 +88,10 @@ def test_each_brand_s_figure_sits_beside_the_other_s() -> None:
     assert '1 web metrics are held by the mysql sessions alone:' in table
     assert '- `server.Innodb_buffer_pool_reads`: 1' in table
     # The sessions table carries each file's largest peak and its cold start's figure.
-    assert '| 2026-12-18_PR-PGport_before_test_postgresql_p1.json | postgresql | 2 |' in table
+    assert (
+        '| 2026-12-18_PR-PGport_before_test_postgresql_p1.json | postgresql copy | copy `bench_x` in `opus_port` | 2 |'
+        in table
+    )
     assert table.count('| 100 | 90 | 7 |') == 2
 
 
@@ -212,12 +226,12 @@ def test_two_postgresql_versions_are_set_side_by_side() -> None:
     ]
     table = _render(results)
     assert (
-        '| Metric | postgresql 19.0 | sessions | spread | postgresql 16.16 | sessions | spread | '
-        'postgresql 16.16 / postgresql 19.0 | apart |'
+        '| Metric | postgresql 19.0 copy | sessions | spread | postgresql 16.16 copy | sessions | '
+        'spread | postgresql 16.16 copy / postgresql 19.0 copy | apart |'
     ) in table
     assert f'| `{_LANDING}` | 1.1 | 2 | 18.2% | 2.2 | 2 | 18.2% | 2 | yes |' in table
     assert (
-        '| 2026-12-18_PR-PGport_before_test_postgresql_a16.json | postgresql 16.16 | 2 |' in table
+        '| 2026-12-18_PR-PGport_before_test_postgresql_a16.json | postgresql 16.16 copy |' in table
     )
 
 
@@ -228,7 +242,7 @@ def test_mysql_is_the_baseline_whichever_file_comes_first() -> None:
         (_path('mysql', 'm1'), _versioned('mysql', '8.0.46', [1.0])),
     ]
     table = _render(results)
-    assert '| Metric | mysql 8.0.46 | sessions | spread | postgresql 16.16 |' in table
+    assert '| Metric | mysql 8.0.46 | sessions | spread | postgresql 16.16 copy |' in table
     assert f'| `{_LANDING}` | 1 | 1 | 0.0% | 2 | 1 | 0.0% | 2 | too few sessions |' in table
 
 
@@ -249,7 +263,9 @@ def test_sessions_of_one_postgresql_version_alone_are_refused() -> None:
         (_path('postgresql', 'a19'), _versioned('postgresql', _PG19, [1.0])),
         (_path('postgresql', 'b19'), _versioned('postgresql', _PG19, [1.0])),
     ]
-    with pytest.raises(ResultError, match='needs a mysql or another postgresql version session'):
+    with pytest.raises(
+        ResultError, match='needs a mysql or another postgresql version or origin session'
+    ):
         _render(results)
 
 
@@ -269,10 +285,13 @@ def test_two_postgresql_versions_serving_loads_of_different_dumps_are_refused() 
 def _measured(brand: str, budget: int, top_level: int) -> dict[str, Any]:
     """Return a web result whose web runs were sized from `budget`, its top level saying `top_level`."""
     result = _result(brand, [1.0], server_memory_budget_bytes=top_level)
+    postgresql = brand == 'postgresql'
     result['environment']['web_measurement'] = {
         'server_scope_memory_max_bytes': 100,
         'served_schema': 'bench_x',
-        'copy': _COPY if brand == 'postgresql' else None,
+        'served_origin': 'copy' if postgresql else None,
+        'served_database': _COPY['database'] if postgresql else None,
+        'copy': _COPY if postgresql else None,
         'server_memory_budget_bytes': budget,
     }
     return result
@@ -317,3 +336,82 @@ def test_a_file_whose_web_runs_record_no_budget_is_compared_by_its_top_level(
             _render(results)
     else:
         assert f'| `{_LANDING}` |' in _render(results)
+
+
+def _import_built(session: str, schema: str, values: list[float]) -> tuple[Path, dict[str, Any]]:
+    """Return a PostgreSQL 16.16 session that served a schema an import built."""
+    result = _versioned('postgresql', _PG16, values, origin='import', served_schema=schema)
+    return _path('postgresql', session), result
+
+
+def test_a_schema_an_import_built_is_set_beside_mysql_s_own() -> None:
+    """Each import names its schema after its session; the table says what each served."""
+    results = [
+        (_path('mysql', 'm1'), _versioned('mysql', '8.0.46', [1.0], served_schema='bench_m')),
+        _import_built('p1', 'bench_p', [2.0]),
+    ]
+    table = _render(results)
+    assert '| Metric | mysql 8.0.46 | sessions | spread | postgresql 16.16 import-built |' in table
+    assert '| mysql 8.0.46 | `bench_m` | 1 |' in table
+    assert '| postgresql 16.16 import-built | import-built `bench_p` in `opus_import_x` |' in table
+
+
+def test_a_copy_of_another_schema_than_mysql_served_is_refused() -> None:
+    """A copy keeps its source's name, so another name is another import's copy."""
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [1.0], served_schema='bench_m')),
+        (_path('postgresql', 'p1'), _result('postgresql', [1.0])),
+    ]
+    with pytest.raises(ResultError, match=r"differ in served_schema: \['bench_m', 'bench_x'\]"):
+        _render(results)
+
+
+def test_one_server_s_sessions_of_two_schemas_are_refused() -> None:
+    """Each server's figure is of one schema."""
+    results = [
+        (_path('mysql', 'm1'), _versioned('mysql', '8.0.46', [1.0], served_schema='bench_m')),
+        _import_built('p1', 'bench_p', [2.0]),
+        _import_built('p2', 'bench_q', [2.0]),
+    ]
+    with pytest.raises(ResultError, match='import-built sessions served different schemas'):
+        _render(results)
+
+
+def test_one_postgresql_server_serving_both_origins_is_two_servers() -> None:
+    """The schema an import built beside a copy on the same server, the first the baseline."""
+    results = [
+        _import_built('p1', 'bench_p', [2.0]),
+        (_path('postgresql', 'c1'), _versioned('postgresql', _PG16, [1.0])),
+    ]
+    table = _render(results)
+    assert (
+        '| Metric | postgresql 16.16 import-built | sessions | spread | postgresql 16.16 copy |'
+    ) in table
+    assert f'| `{_LANDING}` | 2 | 1 | 0.0% | 1 | 1 | 0.0% | 0.5 | too few sessions |' in table
+
+
+def test_one_postgresql_version_mixing_origins_beside_mysql_is_refused() -> None:
+    """Beside another server, one version's sessions serve one kind of schema."""
+    results = [
+        (_path('mysql', 'm1'), _versioned('mysql', '8.0.46', [1.0], served_schema='bench_x')),
+        _import_built('p1', 'bench_x', [2.0]),
+        (_path('postgresql', 'c1'), _versioned('postgresql', _PG16, [1.0])),
+    ]
+    with pytest.raises(
+        ResultError,
+        match=r'the postgresql 16.16 sessions mix a schema an import built with a copy beside '
+        r'another server: import-built: .*_p1\.json; copy: .*_c1\.json',
+    ):
+        _render(results)
+
+
+def test_a_postgresql_session_that_records_no_origin_is_refused() -> None:
+    """Nothing says whether it served a schema an import built or a copy."""
+    postgresql = _result('postgresql', [1.0])
+    del postgresql['environment']['web_measurement']
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [1.0])),
+        (_path('postgresql', 'p1'), postgresql),
+    ]
+    with pytest.raises(ResultError, match='records no served_origin in its web_measurement'):
+        _render(results)

@@ -906,7 +906,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         '--brands',
         action='store_true',
         help='print web or import sessions of two servers side by side: MySQL and one '
-        'PostgreSQL version, or two PostgreSQL versions',
+        'PostgreSQL version, two PostgreSQL versions, or (web) one PostgreSQL server serving a '
+        'schema an import built and a copy',
     )
     parser.add_argument('--floors-file', type=Path, default=None, help='judge against these floors')
     parser.add_argument(

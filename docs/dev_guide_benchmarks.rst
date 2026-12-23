@@ -93,9 +93,10 @@ The servers, all on the local machine:
   home, beside MySQL rather than in its place. It holds imports made on it, which
   ``bench_import --brand postgresql`` times (:ref:`the import benchmark on PostgreSQL
   <dev_guide_benchmarks_import_postgresql>`), and copies of a MySQL import's rows:
-  ``bench_web --brand postgresql`` runs the web application itself on such a copy
+  ``bench_web --brand postgresql`` runs the web application itself on a schema such an
+  import built, or on such a copy
   (:ref:`the web benchmark on PostgreSQL <dev_guide_benchmarks_web_postgresql>`), and
-  the cross-server probe replays a capture's MySQL statements on one, translated, so
+  the cross-server probe replays a capture's MySQL statements on a copy, translated, so
   that the two servers can be timed on the same statements
   (:ref:`dev_guide_benchmarks_probe`). ``server.toml``'s ``[postgresql]`` table names
   the installation and the data root, which holds the data directory, the socket, the
@@ -504,19 +505,21 @@ its packages depend on, such as the one its JIT provider loads. ``pg_server``,
 
 They read only the PostgreSQL server from that file; the MySQL server, memcached and the
 results directory still come from ``server.toml``. For ``bench_web --brand postgresql``
-every step on PostgreSQL goes to that server: the copy check, the connection limit, the
-saved rows, the cold restarts, the memory scope and the configuration the application is
-started with. Whichever installation a server is of, a PostgreSQL run refuses to start
+every step on PostgreSQL goes to that server: the check of the schema served, the
+connection limit, a copy's saved rows, the cold restarts, the memory scope and the
+configuration the application is started with. Whichever installation a server is of, a PostgreSQL run refuses to start
 while any PostgreSQL server of the account other than its own is running, and a MySQL
 run with ``--memory-scope`` while any is, naming each one's data directory and the
 ``pg_ctl`` command that stops it. A result file records the server's
 ``server_version`` and its settings, ``jit`` among them, and holds one server's runs, since the version is pinned. Sessions of
 two PostgreSQL versions share the ``postgresql`` brand in their names and are told apart
 by their session labels and by that version: ``compare --brands`` sets two servers side
-by side, each named by its brand and version, so it takes MySQL against one PostgreSQL
-version or one PostgreSQL version against another (the first file's is then the
-baseline), and refuses a third. Two PostgreSQL servers' copies must be loads of one dump,
-in one layout and schema.
+by side, each named by its brand and version, and a PostgreSQL web session also by the
+kind of schema it served, so it takes MySQL against one PostgreSQL version, one
+PostgreSQL version against another, or one PostgreSQL server serving a schema an import
+built against the same server serving a copy (the first file's is then the baseline),
+and refuses a third. Two PostgreSQL servers' copies must be loads of one dump, in one
+layout and schema.
 
 The holdings scales read the holdings roots from ``import_test.toml`` and
 ``import_complete.toml``, which name them through the ``PDS_DROPBOX_ROOT`` environment
@@ -1176,36 +1179,48 @@ connections would fail requests, and the run would time the refusals.
 .. _dev_guide_benchmarks_web_postgresql:
 
 **On PostgreSQL.** ``--brand postgresql`` times the same application, scenarios and
-passes on the harness's PostgreSQL server, against a copy of the side's MySQL schema
-that ``python -m benchmarks.brand_copy load-postgresql --application-layout`` loaded
-(:ref:`the application layout <dev_guide_benchmarks_application_layout>`).
-``--database`` names the database
-holding the copy, ``opus_probe`` unless given; the schema is the one ``--schema`` names
-or, without it, the one the label's MySQL import result names, since a copy keeps the
-name of the schema it copies. The result file is the label's with the brand
-``postgresql``, and its scratch directory is ``web_postgresql`` beside MySQL's ``web``.
-The command refuses a schema whose load left no completion record, or left one of a
-single text collation rather than the application layout, naming the command that loads
-it. ``--copy`` names the copy's dump directory, and the command refuses a copy that is not
-the load a clean ``brand_copy verify`` of the database recorded, on this server, naming
-the ``verify`` command to run. The application's configuration names the server's socket directory as its host,
-the copy's database, and the account running the harness as its user, which the server
-admits by ``peer`` with no password; its environment carries ``PGPORT`` for the owned
-server and no other ``PG`` variable. Like every configuration the harness writes, the
-file is readable by its owner alone. Before anything is saved or timed, the side's own
-interpreter is asked which server, database and schema its application connects to
-under that file, and the command refuses, naming what it reached instead, unless it is
-PostgreSQL, the server the harness reaches (the same system identifier and postmaster
-start time), the copy's database and the copy's schema; a side whose application cannot
-connect there at all, as one that predates PostgreSQL cannot, is refused with its error.
+passes on the harness's PostgreSQL server, against one of two kinds of schema:
+
+- **A schema an import built**, by ``bench_import --brand postgresql`` or the side's
+  ``opus_import`` run directly on the server, served without ``--copy``. ``--database``
+  names the database the import built it in, and is required; the schema is the one
+  ``--schema`` names or, without it, the one the label's PostgreSQL import result names,
+  which must record an import into that database. The command refuses a schema that does
+  not exist, one holding the completion record a ``brand_copy`` load leaves (naming
+  ``--copy``), and one without exactly one ``schema_version`` row in the ``ready`` state,
+  which only an import that finished leaves.
+- **A copy** of the side's MySQL schema that ``python -m benchmarks.brand_copy
+  load-postgresql --application-layout`` loaded (:ref:`the application layout
+  <dev_guide_benchmarks_application_layout>`), served with ``--copy``, which names the
+  copy's dump directory. ``--database`` names the database holding the copy,
+  ``opus_probe`` unless given; the schema is the one ``--schema`` names or, without it,
+  the one the label's MySQL import result names, since a copy keeps the name of the
+  schema it copies. The command refuses a schema whose load left no completion record,
+  or left one of a single text collation rather than the application layout, naming the
+  command that loads it, and a copy that is not the load a clean ``brand_copy verify`` of
+  the database recorded, on this server, naming the ``verify`` command to run.
+
+The result file is the label's with the brand ``postgresql``, and its scratch directory
+is ``web_postgresql`` beside MySQL's ``web``. The application's configuration names the
+server's socket directory as its host, the served database, and the account running the
+harness as its user, which the server admits by ``peer`` with no password; its
+environment carries ``PGPORT`` for the owned server and no other ``PG`` variable. Like
+every configuration the harness writes, the file is readable by its owner alone. Before
+anything is saved or timed, the side's own interpreter is asked which server, database
+and schema its application connects to under that file, and the command refuses, naming
+what it reached instead, unless it is PostgreSQL, the server the harness reaches (the
+same system identifier and postmaster start time), the served database and the served
+schema; a side whose application cannot connect there at all, as one that predates
+PostgreSQL cannot, is refused with its error.
 
 Each step of a run is MySQL's except these:
 
-- **The search tables** are emptied by the harness with one ``TRUNCATE`` of
-  ``user_searches`` and ``search_results``: a run on PostgreSQL runs no step of the
-  side's ``opus_import``, and the side's own reset is such a step. Each identity keeps its place, so a new search's id is above every id the
-  tables held, as after the side's own reset; memcached, which that reset flushes, is
-  restarted by every reset of the run anyway.
+- **The search tables** of a schema an import built are emptied by the side's own
+  ``opus_import --reset-search-tables``, as on MySQL. A copy's are emptied by the
+  harness with one ``TRUNCATE`` of ``user_searches`` and ``search_results``, since a run
+  on a copy runs no step of the side's ``opus_import``; each identity keeps its place,
+  so a new search's id is above every id the tables held, as after the side's own reset,
+  and memcached, which that reset flushes, is restarted by every reset of the run anyway.
 - **The db-cold restart** is the server's cold restart
   (:ref:`dev_guide_benchmarks_pg_scope`): stopped, its data directory evicted from the
   page cache, started again. A start that leaves more of the data directory cached than
@@ -1218,19 +1233,36 @@ Each step of a run is MySQL's except these:
   refused, since only the side's ``opus_import --write-schema-version`` writes one.
 - **Per scenario** the run records no server counters, statement count or statement
   shapes, which come from MySQL's global status and ``performance_schema``; the
-  environment's ``not_applicable`` names each, and ``replaced_steps`` the two steps above.
+  environment's ``not_applicable`` names each, and ``replaced_steps`` the steps above
+  that the harness does in the side's place: the cold restart, and on a copy the reset.
   The table count, the workers' peak resident set and every check on memcached are
   MySQL's.
 
-The command refuses ``--promotion-carts``, whose carry-over is a step of the side's
-import, and ``--app-cold-only``, which serves a schema beside an incremental update that
-a run on PostgreSQL, serving a copy of a MySQL import, never makes; both refusals are recorded in ``not_applicable`` with their
-reasons. It refuses to run while the harness's MySQL server runs, holds the PostgreSQL
-server's lock for as long as it runs, and starts the server if it is down, stopping it
-again when it finishes. The connection check reads the server's ``max_connections`` with
-``SHOW`` and names ``postgresql.conf.template`` as the place to raise it.
+The harness runs no ``ANALYZE``, ``VACUUM``, ``CLUSTER`` or ``REINDEX`` on a schema an
+import built: it is served as the import and the server's own autovacuum left it. Once
+per command, before the first run, the environment records ``served_schema_state``, the
+served schema's physical state summed over its tables, read from ``pg_class`` and
+``pg_stat_all_tables`` without scanning a table: the table count, the heap, index and
+total bytes, ``reltuples``, ``relpages``, ``relallvisible`` and their ratio as
+``all_visible_fraction`` (null for a schema without pages), the live and dead tuples the
+statistics count, the tables never analyzed (by hand or by autovacuum), and the tables
+whose ``reltuples`` is still unknown. It describes what was served, for either kind of
+schema, and neither refuses a run nor is compared.
 
-**The copy ends a command as it began.** The application writes ``user_searches``,
+The command refuses ``--promotion-carts``, since the harness makes a promotion's source
+schema, and saves and puts back the served schema's sessions and cart rows around it,
+with statements of MySQL alone, and ``--app-cold-only``, which serves a schema beside an
+incremental update that ``bench_generation`` makes on MySQL alone, while a web run on
+PostgreSQL holds the server's lock for itself and restarts the server cold; both
+refusals are recorded in ``not_applicable`` with their reasons. It refuses to run while
+the harness's MySQL server runs, holds the PostgreSQL server's lock for as long as it
+runs, and starts the server if it is down, stopping it again when it finishes. The
+connection check reads the server's ``max_connections`` with ``SHOW`` and names
+``postgresql.conf.template`` as the place to raise it.
+
+**A schema an import built keeps what the runs write**, as a MySQL schema does: no rows
+are saved or put back around the command. **A copy ends a command as it began.** The
+application writes ``user_searches``,
 ``search_results``, ``cart`` and ``django_session``, and the harness writes the version
 row. Before the first run, the command makes a schema named after the copy's with
 ``_bench_web_saved``, holding a table like each of those the copy has (and
@@ -1266,27 +1298,32 @@ restarts the server (``--app-cold-only``) reads it when it starts as well, so it
 is the scope's since the server started, and ``since`` is ``server_start``. Without
 ``--memory-scope`` a MySQL command records none of these. Every web run records the
 schema served as ``served_schema`` and
-``web_measurement``, the scope's ``memory.max``, the schema served and the PostgreSQL
-copy, each null where there is none, and a result file refuses web runs whose
-``web_measurement`` differs from its earlier ones', or that add one to a file whose
-earlier web runs record none, so runs with and without the scope, on two schemas or on
-two copies, never share a file; import runs record none and share any.
+``web_measurement``: the scope's ``memory.max``, the schema served, on PostgreSQL the
+kind of schema as ``served_origin`` (``import`` or ``copy``) and its database as
+``served_database``, the PostgreSQL copy, and the memory budget, each null where there
+is none. A result file refuses web runs whose ``web_measurement`` differs from its
+earlier ones', or that add one to a file whose earlier web runs record none or record
+other keys, so runs with and without the scope, on two schemas, on a schema an import
+built and a copy, or on two copies never share a file; import runs record none and
+share any.
 
-To time both brands on one schema, at test scale, stop the PostgreSQL server and time
-MySQL in its scope, then stop MySQL and time the copy, giving each brand's sessions
-names of their own::
+To time both brands on the schemas their own imports built, at test scale, stop the
+PostgreSQL server and time MySQL in its scope, then stop MySQL and time the PostgreSQL
+import's schema, giving each brand's sessions names of their own::
 
     python -m benchmarks.pg_server stop
     python -m benchmarks.bench_server start --memory-scope
-    python -m benchmarks.bench_web --scale test --side before --pr <tag> \
-        --session m1 --python venv/bin/python --repo-root . --schema <schema> \
+    python -m benchmarks.bench_web --scale test --side after --pr <tag> \
+        --session m1 --python venv/bin/python --repo-root . --schema <MySQL schema> \
         --memory-scope --runs 3
     python -m benchmarks.bench_server stop
-    python -m benchmarks.bench_web --scale test --side before --pr <tag> \
-        --session p1 --python venv/bin/python --repo-root . --schema <schema> \
-        --brand postgresql --database <database> --copy <dump directory> --runs 3
+    python -m benchmarks.bench_web --scale test --side after --pr <tag> \
+        --session p1 --python venv/bin/python --repo-root . \
+        --schema <PostgreSQL schema> --brand postgresql --database <database> --runs 3
 
-``compare --brands`` (below) sets the sessions side by side.
+To time a copy of the MySQL schema instead, give the PostgreSQL command the MySQL
+schema's name with ``--schema``, the copy's database with ``--database``, and ``--copy
+<dump directory>``. ``compare --brands`` (below) sets the sessions side by side.
 
 .. _dev_guide_benchmarks_thread_sweep:
 
@@ -1570,7 +1607,9 @@ brand::
 compares the files' web runs when every file holds web runs, their import runs when every
 file holds import runs, and both when every file holds both; files of which neither is
 true are refused. For web sessions it prints a table of the sessions -- each file's
-runs, the range of their load averages, the scope's ``memory.max``, the largest
+server, the schema it served (on PostgreSQL whether an import built it or it is a copy,
+and its database), its runs, the range of their load averages, the scope's
+``memory.max``, the largest
 ``memory.peak`` and the most pages a cold start left cached -- then a row for every web
 metric both brands recorded: each brand's median of its sessions' medians, its number of
 sessions and its spread (the range of its
@@ -1585,9 +1624,17 @@ a session of each brand, each records ``server_scope_memory_max_bytes`` and
 ``served_schema`` (a MySQL session timed without ``--memory-scope`` records no
 ``server_scope_memory_max_bytes``),
 they share the commit, the scenarios, the cold and warm states, the server model, the
-cache and its size, the memory limit and the schema served, their web runs were sized
-from one memory budget, as each file's ``web_measurement`` records it, and the
-PostgreSQL sessions served one copy; it names what differs and refuses.
+cache and its size and the memory limit, their web runs were sized from one memory
+budget, as each file's ``web_measurement`` records it, each PostgreSQL session records
+the kind of schema it served, each server's sessions served one schema, the two servers
+served one schema unless either served a schema an import built (which is named after
+its own import's session, so a MySQL import's and a PostgreSQL import's schemas differ in
+name), and the PostgreSQL sessions that served a copy served one copy; it names what
+differs and refuses. A PostgreSQL web session is named by the kind of schema it served
+as well as its brand and version, so one PostgreSQL server's sessions on a schema an
+import built and its sessions on a copy are two servers of one comparison; beside MySQL
+or another PostgreSQL version, one version's sessions that mix the two kinds are
+refused.
 
 For import sessions it prints a table of the sessions -- each file's full import runs
 (the warm-up, an unfinalized import and a finalize-only run are not ones, and none of
@@ -1657,7 +1704,8 @@ The import and the web application run on either brand. ``bench_import --brand
 postgresql`` times an import on PostgreSQL (:ref:`the import benchmark on PostgreSQL
 <dev_guide_benchmarks_import_postgresql>`), and two comparisons time the application's
 work on the brands: ``bench_web --brand postgresql`` runs the web application itself on
-a PostgreSQL copy (:ref:`the web benchmark on PostgreSQL
+a schema a PostgreSQL import built or on a PostgreSQL copy of a MySQL import (:ref:`the
+web benchmark on PostgreSQL
 <dev_guide_benchmarks_web_postgresql>`), and the
 **cross-server probe** replays the statements OPUS issues on MySQL on PostgreSQL,
 translated by the probe's own translator rather than rendered by the application. It

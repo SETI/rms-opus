@@ -60,11 +60,8 @@ from benchmarks.results import (
     scenario_hash,
 )
 from benchmarks.sides import Side, SideError
-from benchmarks.web_postgresql import (
-    MAX_IDENTIFIER_BYTES,
-    require_verified_load,
-    require_verified_server,
-)
+from benchmarks.web_pg_served import MAX_IDENTIFIER_BYTES
+from benchmarks.web_postgresql import require_verified_load, require_verified_server
 from benchmarks.web_scenarios import WEB_TOML, load_web_config
 
 if TYPE_CHECKING:

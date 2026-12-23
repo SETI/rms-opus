@@ -49,17 +49,19 @@ Every command holds the server's web-runs lock shared while it runs, and a gener
 switch holds it exclusive (`benchmarks.bench_server.MysqlServer.web_runs_held`), so a
 switch never empties the tables a web run is measuring.
 
-**On PostgreSQL.** ``--brand postgresql`` serves a copy of the MySQL import, loaded into
-the harness's PostgreSQL server in the application layout, from the database
-``--database`` names, under the result label of that brand. The scenarios, both passes,
-the worker warm-up and every check on a scenario are the same; the copy's search tables
-are emptied by the harness, each db-cold reset is the server's cold restart checked
-against ``scenarios/brand_probe.toml``'s limit, the rows the runs write are put back when
-the command ends, and what only MySQL records is left out and named in the result
-(`benchmarks.web_postgresql`). ``--copy`` names the copy's dump directory, whose clean
-verification of the database (``python -m benchmarks.brand_copy verify``) the copy served
-must still be, on this server. The command refuses ``--promotion-carts`` and
-``--app-cold-only`` there, and refuses to run while the harness's MySQL server runs.
+**On PostgreSQL.** ``--brand postgresql`` serves, from the database of the harness's
+PostgreSQL server that ``--database`` names and under the result label of that brand, a
+schema ``opus_import`` built there, as the import left it. With ``--copy`` it serves
+instead a copy of the MySQL import, loaded in the application layout: ``--copy`` names the
+copy's dump directory, whose clean verification of the database (``python -m
+benchmarks.brand_copy verify``) the copy served must still be, on this server; the copy's
+search tables are emptied by the harness, and the rows the runs write are put back when
+the command ends. The scenarios, both passes, the worker warm-up and every check on a
+scenario are the same; each db-cold reset is the server's cold restart checked against
+``scenarios/brand_probe.toml``'s limit, and what only MySQL records is left out and named
+in the result (`benchmarks.web_postgresql`, `benchmarks.web_pg_served`). The command
+refuses ``--promotion-carts`` and ``--app-cold-only`` there, and refuses to run while the
+harness's MySQL server runs.
 ``--server-file`` names a file of ``server.toml``'s form to read the PostgreSQL server
 from, a second installation's, and every step on PostgreSQL goes to that server.
 ``--memory-scope`` holds a MySQL run to the same terms: its server in its memory scope,
@@ -107,12 +109,10 @@ from benchmarks.bench_server import (
     query,
     reexec_with_socket,
 )
-from benchmarks.brand_copy import DEFAULT_DATABASE, CopyError, read_verified_copy
-from benchmarks.brand_probe import load_cold_start_limits
+from benchmarks.brand_copy import DEFAULT_DATABASE
 from benchmarks.memory_scope import ScopeMemory, ScopePeak
 from benchmarks.monitor import read_kb
 from benchmarks.opus_config_file import MYSQL_SECTION, write_opus_config
-from benchmarks.pg_server import PostgresServer, load_postgres_config
 from benchmarks.results import (
     BRANDS,
     SCALES,
@@ -130,8 +130,8 @@ from benchmarks.web_command import (
     cold_states,
     deploy_steps,
     hold_served_server,
-    make_runs,
-    make_runs_on_copy,
+    make_served_runs,
+    postgres_web,
     require_connection_room,
     served_server_facts,
     side_schema,
@@ -245,9 +245,9 @@ class WebBench:
                 ``warm_search``.
             cold_states: The cold states a run's passes reset to, in order: both, or
                 ``app-cold`` alone for a run that never restarts the MySQL server.
-            postgres: The PostgreSQL server and copy the run serves instead of the MySQL
-                server's schema, or None to serve MySQL. Its scratch directory is then
-                ``web_postgresql`` beside MySQL's ``web``.
+            postgres: The PostgreSQL server and schema the run serves instead of the
+                MySQL server's schema, or None to serve MySQL. Its scratch directory is
+                then ``web_postgresql`` beside MySQL's ``web``.
             scope_reader: Reads the served server's memory scope, checked against its
                 budget, for a run to record the largest peak the scope reached; None for
                 a server outside any scope.
@@ -309,7 +309,7 @@ class WebBench:
     def connection(self) -> Any:
         """The harness's own connection, opened again after a database restart.
 
-        On PostgreSQL it is to the copy's database.
+        On PostgreSQL it is to the served schema's database.
         """
         if self._connection is None:
             self._connection = (
@@ -352,11 +352,12 @@ class WebBench:
     def reset_search_tables(self) -> None:
         """Empty the search tables before a scenario.
 
-        On MySQL the side's own reset option empties them; on PostgreSQL, where a run
-        makes no step of the side's ``opus_import``, the harness does
+        The side's own reset option empties them, on MySQL and on a PostgreSQL schema an
+        import built; on a PostgreSQL copy, where a run makes no step of the side's
+        ``opus_import``, the harness does
         (`benchmarks.web_postgresql.PostgresWeb.reset_search_tables`).
         """
-        if self.postgres is None:
+        if self.postgres is None or self.postgres.saved is None:
             reset_search_tables(self.side, self.spelling, self.env, self.errors_log)
         else:
             self.postgres.reset_search_tables(self.connection)
@@ -364,17 +365,16 @@ class WebBench:
     def stamp_schema_version(self) -> int | None:
         """Give the schema the version row this side checks for (`stamp_schema_version`).
 
-        On PostgreSQL the copy's row is restamped the same way
-        (`benchmarks.web_postgresql.PostgresWeb.restamp_version`); a copy without one is
-        refused, since only the side's ``opus_import --write-schema-version`` writes one,
-        and a run on PostgreSQL makes no step of the side's ``opus_import``.
+        On PostgreSQL the schema's row is restamped the same way
+        (`benchmarks.web_postgresql.PostgresWeb.restamp_version`); a schema without one is
+        refused, since only the side's ``opus_import --write-schema-version`` writes one.
 
         Returns:
             The side's version, or None for a side whose code has none.
 
         Raises:
-            WebRunError: As `stamp_schema_version` raises, or on PostgreSQL when the copy
-                has no version row or its state is not ``ready``.
+            WebRunError: As `stamp_schema_version` raises, or on PostgreSQL when the
+                schema has no version row or its state is not ``ready``.
         """
         if self.postgres is None:
             return stamp_schema_version(
@@ -386,12 +386,12 @@ class WebBench:
         state = self.postgres.restamp_version(self.connection, version)
         if state is None:
             raise WebRunError(
-                f'the copy {self.schema} has no schema_version row, and the side is schema '
-                f'version {version}: copy an import whose --write-schema-version ran'
+                f'schema {self.schema} has no schema_version row, and the side is schema '
+                f'version {version}: serve an import whose --write-schema-version ran'
             )
         if state != SCHEMA_ROW_READY_STATE:
             raise WebRunError(
-                f"the copy {self.schema}'s version row is {state!r}, not "
+                f"schema {self.schema}'s version row is {state!r}, not "
                 f"{SCHEMA_ROW_READY_STATE!r}, and the side's application would answer every "
                 'request 503'
             )
@@ -808,21 +808,23 @@ def _parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         '--brand',
         choices=BRANDS,
         default=BRANDS[0],
-        help='the database the application runs on: the MySQL schema, or its copy on the '
-        "harness's PostgreSQL server in the application layout; names the result file",
+        help='the database the application runs on: the MySQL schema, or on the '
+        "harness's PostgreSQL server a schema an import built or, with --copy, a copy of "
+        'the MySQL schema in the application layout; names the result file',
     )
     parser.add_argument(
         '--database',
         default=None,
-        help=f'PostgreSQL: the database holding the copy (default {DEFAULT_DATABASE})',
+        help='PostgreSQL: the database holding the schema; required without --copy, '
+        f'and {DEFAULT_DATABASE} for a copy unless given',
     )
     parser.add_argument(
         '--copy',
         type=Path,
         default=None,
         metavar='DIR',
-        help="PostgreSQL: the copy's dump directory, holding a clean verification of the "
-        'database by python -m benchmarks.brand_copy verify',
+        help='PostgreSQL: serve a copy; its dump directory, holding a clean verification '
+        'of the database by python -m benchmarks.brand_copy verify',
     )
     parser.add_argument(
         '--memory-scope',
@@ -841,47 +843,6 @@ def _parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     args.server_file = args.server_file.expanduser()
     return args
-
-
-def postgres_web(args: argparse.Namespace, schema: str) -> PostgresWeb:
-    """Describe the PostgreSQL server and copy a PostgreSQL run serves.
-
-    Parameters:
-        args: The command line, whose ``--server-file`` names the server, whose
-            ``--database`` the copy's database, and whose ``--copy`` the dump directory
-            holding the copy's verification.
-        schema: The copy's schema.
-
-    Returns:
-        The server and copy; nothing is connected.
-
-    Raises:
-        ServerError: If the server file cannot be read or used, the dump directory holds
-            no clean verification of the database
-            (`benchmarks.brand_copy.read_verified_copy`) or one of another schema, or the
-            schema's saved name would be cut short.
-    """
-    database = DEFAULT_DATABASE if args.database is None else args.database
-    try:
-        config = load_postgres_config(path=args.server_file)
-    except OSError as err:
-        raise ServerError(f'cannot read the server file {args.server_file}: {err}') from err
-    try:
-        verified = read_verified_copy(args.copy, database)
-    except CopyError as err:
-        raise ServerError(str(err)) from err
-    if verified.source_schema != schema:
-        raise ServerError(
-            f'the verification in {args.copy} is of a copy of schema '
-            f'{verified.source_schema}, not of {schema}, the schema served'
-        )
-    return PostgresWeb(
-        PostgresServer(config),
-        database=database,
-        schema=schema,
-        cold_start_limit=web_postgresql.cold_start_limit(load_cold_start_limits()),
-        verified=verified,
-    )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -922,7 +883,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         date=args.date,
         brand=args.brand,
     )
-    schema, holdings = side_schema(label, args.schema)
+    import_built = args.brand == web_postgresql.BRAND and args.copy is None
+    schema, holdings = side_schema(
+        label, args.schema, import_database=args.database if import_built else None
+    )
     warm_states = config.warm | frozenset(args.warm)
     steps = deploy_steps(
         warm_states,
@@ -988,10 +952,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             require_connection_room(bench)
         except ServerError as e:
             sys.exit(str(e))
-        if postgres is None:
-            make_runs(bench, environment, steps, count)
-        else:
-            make_runs_on_copy(bench, environment, steps, count)
+        make_served_runs(bench, environment, steps, count)
 
 
 if __name__ == '__main__':
