@@ -19,7 +19,8 @@ inherits the driver's C implementation. `install` wraps three layers of that cla
 * every method of the connection that puts something on the wire (`WIRE_METHODS`):
   ``query`` and ``send_query``, which every cursor method ends in; the transaction
   controls ``commit``, ``rollback``, ``autocommit`` and ``begin``; ``close``; and the rest
-  that send a command. A wire ``query`` made while a cursor method is recording is the
+  that send a command, ``change_user``'s password replaced by `PASSWORD_GIVEN` as the
+  constructor's is. A wire ``query`` made while a cursor method is recording is the
   same statement and is not written again. One made *outside* a cursor method is
   written, as a ``wire:query`` entry: that is how a statement that bypassed the cursor
   layer would show.
@@ -146,6 +147,11 @@ PASSWORD_KEYWORDS = frozenset({'passwd', 'password'})
 PASSWORD_POSITION = 2
 PASSWORD_GIVEN = '<PASSWORD GIVEN>'
 
+#: The wire methods that take a password, and its position among their positional
+#: arguments (``change_user(user, passwd, db)``). Its value is never written, given by
+#: position or by a keyword of `PASSWORD_KEYWORDS`.
+WIRE_PASSWORD_POSITIONS = {'change_user': 1}
+
 #: A ``LOAD DATA LOCAL INFILE`` statement, and the file name it holds as a literal when it
 #: does not take it as its first parameter.
 _LOAD_DATA = re.compile(r'\bLOAD\s+DATA\s+LOCAL\s+INFILE\s+', re.IGNORECASE)
@@ -153,6 +159,27 @@ _LITERAL_FILE = re.compile(r"\bINFILE\s+'([^']*)'", re.IGNORECASE)
 
 #: The attribute a connection carries its number within the process in.
 _CONNECTION_NUMBER_ATTRIBUTE = '_opus_capture_number'
+
+
+def _write_all(descriptor: int, data: bytes) -> None:
+    """Write the whole of some bytes to a file, in as many writes as it takes.
+
+    A write can store less than it was given, as one that reaches a file size limit
+    does; the rest is written after it, so a record is never left cut off.
+
+    Parameters:
+        descriptor: The open file.
+        data: What to write.
+
+    Raises:
+        OSError: If a write raises, or stores nothing of what is left.
+    """
+    left = memoryview(data)
+    while left:
+        written = os.write(descriptor, left)
+        if written <= 0:
+            raise OSError(f'A capture file took none of the last {len(left)} bytes of a record')
+        left = left[written:]
 
 
 class _Writer:
@@ -185,7 +212,7 @@ class _Writer:
             if self._descriptor is None or self._pid != os.getpid():
                 self._open()
             assert self._descriptor is not None
-            os.write(self._descriptor, (json.dumps(record) + '\n').encode('utf-8'))
+            _write_all(self._descriptor, (json.dumps(record) + '\n').encode('utf-8'))
 
     def write_exit(self, how: str, code: int | None) -> None:
         """Append the process's exit line, if this process has written anything.
@@ -198,7 +225,7 @@ class _Writer:
             if self._descriptor is None or self._pid != os.getpid():
                 return
             line = json.dumps({EXIT_KEY: {'how': how, 'code': code}}) + '\n'
-            os.write(self._descriptor, line.encode('utf-8'))
+            _write_all(self._descriptor, line.encode('utf-8'))
 
     def _open(self) -> None:
         """Open this process's file and write its header line."""
@@ -208,7 +235,7 @@ class _Writer:
             os.path.join(self._directory, name), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
         )
         header = {PROCESS_KEY: {'pid': self._pid, 'argv': sys.argv}}
-        os.write(self._descriptor, (json.dumps(header) + '\n').encode('utf-8'))
+        _write_all(self._descriptor, (json.dumps(header) + '\n').encode('utf-8'))
 
 
 class _State(threading.local):
@@ -274,6 +301,28 @@ def connect_arguments(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
         for key, value in sorted(kwargs.items())
     }
     return json.dumps({'args': positional, 'kwargs': keywords}, sort_keys=True)
+
+
+def wire_arguments(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
+    """Return a wire method's arguments as a record holds them, with no password in them.
+
+    Parameters:
+        name: The method.
+        args: Its positional arguments.
+        kwargs: Its keyword arguments.
+
+    Returns:
+        The ``repr`` of the two; for a method of `WIRE_PASSWORD_POSITIONS`, a password
+        given either way is `PASSWORD_GIVEN`.
+    """
+    position = WIRE_PASSWORD_POSITIONS.get(name)
+    if position is not None:
+        args = tuple(PASSWORD_GIVEN if n == position else value for n, value in enumerate(args))
+        kwargs = {
+            key: PASSWORD_GIVEN if key in PASSWORD_KEYWORDS else value
+            for key, value in kwargs.items()
+        }
+    return repr((args, kwargs))
 
 
 def _load_data_file(text: str, args: Any) -> str | None:
@@ -419,7 +468,7 @@ def install(connection_class: Any, cursor_class: Any, directory: str) -> list[st
                 if state.depth == 0 and args:
                     record(self, KIND_WIRE_PREFIX + name, _text(args[0]), None)
             else:
-                record(self, KIND_WIRE_PREFIX + name, None, repr((args, kwargs)))
+                record(self, KIND_WIRE_PREFIX + name, None, wire_arguments(name, args, kwargs))
             return original(self, *args, **kwargs)
 
         setattr(connection_class, name, recorded)

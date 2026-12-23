@@ -290,3 +290,49 @@ def test_a_killed_process_in_a_racing_test_need_only_begin_a_unit(tmp_path: Path
 
     assert stopped.differences == []
     assert diverged.differences != []
+
+
+def _selects(test: str, *numbers: int, commit: bool = False) -> list[Record]:
+    """A stream of one ``SELECT <n>`` per number, then a commit if asked for."""
+    stream = [statement(f'SELECT {n}', '()', test) for n in numbers]
+    return [*stream, wire('commit', test)] if commit else stream
+
+
+def test_each_killed_stream_of_a_polling_test_is_paired_with_one_it_begins(
+    tmp_path: Path,
+) -> None:
+    """Two killed streams each begin one finished stream; one of them is more like the
+    other's partner, and pairing by likeness alone would leave both unmatched."""
+    killed = write_capture(
+        tmp_path / 'a', _selects(POLLING, 1, 2), _selects(POLLING, 2, 1), exited=False
+    )
+    finished = write_capture(
+        tmp_path / 'b', _selects(POLLING, 1, 2, 3, 4), _selects(POLLING, 2, 1, 3)
+    )
+
+    comparison = compare.compare(reading.load_capture(killed), reading.load_capture(finished))
+
+    assert comparison.differences == []
+    assert comparison.cut_short == [2, 0]
+
+
+def test_each_killed_end_of_a_racing_test_accounts_for_a_unit_it_begins(tmp_path: Path) -> None:
+    """Two killed ends, one beginning both units only the other side finished and one
+    beginning only the first: each accounts for one, whichever end is tried first."""
+    finished = write_capture(
+        tmp_path / 'a',
+        _selects(RACING, 1, 2, commit=True),
+        _selects(RACING, 1, 3, commit=True),
+        _selects(RACING, 2, 3, commit=True),
+    )
+    killed = write_capture(
+        tmp_path / 'b',
+        _selects(RACING, 2, 3, commit=True),
+        _selects(RACING, 1),
+        _selects(RACING, 1, 2),
+        exited=False,
+    )
+
+    comparison = compare.compare(reading.load_capture(finished), reading.load_capture(killed))
+
+    assert comparison.differences == []

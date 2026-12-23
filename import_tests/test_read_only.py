@@ -7,8 +7,9 @@ run's schema and runs a re-import of one bundle and a finalization on it read-on
 ``--log-sql`` so that the debug log holds every statement, sent or skipped. What is worth
 pinning:
 
-* **The schema is left exactly as it was**: every table's rows, and the tables and views
-  it holds.
+* **The schema is left exactly as it was**: every table's rows, every column as it is
+  stored -- the ones the goldens leave out among them -- and the tables and views it
+  holds.
 * **Each step succeeds**, so a write that a later read depends on -- a table the run would
   have created and swapped in, an id range it would have registered -- is answered from
   what the run kept rather than failing.
@@ -18,8 +19,9 @@ pinning:
 
 from __future__ import annotations
 
+import datetime
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -32,6 +34,16 @@ if TYPE_CHECKING:
 
 #: The schema case this test runs under.
 _CASE = 'read_only'
+
+#: The schema case of the check that the snapshot sees every column.
+_SEEN_CASE = 'read_only_seen'
+
+#: A value unlike the run's for each column the goldens leave out.
+_CHANGED: dict[str, Any] = {
+    'started_at': datetime.datetime(2001, 2, 3, 4, 5, 6),
+    'finished_at': datetime.datetime(2001, 2, 3, 4, 5, 7),
+    'url': 'changed',
+}
 
 #: The options every invocation here adds: no write, and every statement logged.
 _READ_ONLY_ARGS = ('--read-only', '--log-sql')
@@ -47,17 +59,18 @@ _SKIPPED_TABLE_CHANGE = re.compile(r'\[SIM\] (Dropped|Created|Analyzed|Renamed) 
 
 
 def _contents(credentials: DatabaseCredentials, schema: str) -> dict[str, str]:
-    """Return every table of a schema as its golden text, and the names of its views.
+    """Return every table of a schema as it is stored, and the names of its views.
 
     Parameters:
         credentials: How to reach the server.
         schema: The schema.
 
     Returns:
-        Each table's text, keyed by table name, and the views' names under ``views``.
+        Each table's text (`golden_io.serialize_stored_table`), keyed by table name, and
+        the views' names under ``views``.
     """
     contents = {
-        table: golden_io.serialize_table(credentials, schema, table)
+        table: golden_io.serialize_stored_table(credentials, schema, table)
         for table in golden_io.list_tables(credentials, schema)
     }
     contents['views'] = ','.join(golden_io.list_views(credentials, schema))
@@ -110,3 +123,28 @@ def test_a_read_only_reimport_and_finalization_change_nothing(
         'Analyzed',
         'Renamed',
     }
+
+
+def test_the_snapshot_sees_a_change_to_a_column_the_goldens_leave_out(
+    main_run: build_run.ImportRun,
+    db_credentials: DatabaseCredentials,
+    created_schemas: list[str],
+) -> None:
+    """A write to a column stamped with the clock, or one another column derives, changes
+    what the read-only check compares."""
+    copy = build_run.copy_run_schema(main_run, db_credentials, created_schemas, _SEEN_CASE)
+    left_out = [
+        (table, column)
+        for columns in (golden_io.WALL_CLOCK_COLUMNS, golden_io.DERIVED_COLUMNS)
+        for table, names in columns.items()
+        for column in sorted(names)
+    ]
+    for table, column in left_out:
+        before = _contents(db_credentials, copy.schema)[table]
+        golden_io.execute(
+            db_credentials,
+            copy.schema,
+            f'UPDATE `{table}` SET `{column}` = %s',  # nosec B608 - the suite's own names
+            [_CHANGED[column]],
+        )
+        assert _contents(db_credentials, copy.schema)[table] != before, f'{table}.{column}'

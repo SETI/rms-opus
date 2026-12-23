@@ -334,6 +334,14 @@ rename_schema_in_restore_script() {
             refused = 1
             exit 1
         }
+        # Refuses a line naming the source other than where it qualifies a name, saying
+        # what such a schema does load under.
+        function unrenamable() {
+            refuse("the restore script names " source " where it cannot be renamed: " line \
+                "\n       The load renames the schema only where it qualifies a name. A script naming" \
+                "\n       " source " anywhere else, as one with an object of its own named " source " does," \
+                "\n       loads only under its own name, " source ".")
+        }
         # The position of the quote that closes a literal or a quoted identifier whose text
         # goes on from position at of the line, or 0 when it does not close on the line. A
         # doubled quote is one quote of the text, and so, with escapes, is a character
@@ -374,7 +382,7 @@ rename_schema_in_restore_script() {
                     piece = bare_replaced(piece, source, target, last(written))
                 }
                 if (names(replaced(piece, target, ""))) {
-                    refuse("the restore script names " source " where it cannot be renamed: " line)
+                    unrenamable()
                 }
             }
             written = written piece
@@ -391,7 +399,7 @@ rename_schema_in_restore_script() {
                     || regclass == "nextval" && substr(line, stop + 1, 10) == "::regclass")) {
                     text = regclass_renamed(text)
                     if (names(replaced(text, literal_target, ""))) {
-                        refuse("the restore script names " source " where it cannot be renamed: " line)
+                        unrenamable()
                     }
                 } else if (names(text)) {
                     refuse("the restore script names " source " inside a literal: " line)
@@ -414,7 +422,7 @@ rename_schema_in_restore_script() {
             text = substr(line, at, (stop > 0 ? stop + 1 : length(line) + 1) - at)
             if (renaming && opening && text == quoted_source) {
                 if (substr(line, stop + 1, 1) != ".") {
-                    refuse("the restore script names " source " where it cannot be renamed: " line)
+                    unrenamable()
                 }
                 text = target
             }
@@ -487,7 +495,7 @@ rename_schema_in_restore_script() {
                     # A backslash command of psql, to the end of the line.
                     flush()
                     if (renaming && names(substr(line, at))) {
-                        refuse("the restore script names " source " where it cannot be renamed: " line)
+                        unrenamable()
                     }
                     written = written substr(line, at)
                     break

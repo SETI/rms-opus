@@ -178,6 +178,28 @@ def test_the_command_exits_one_when_the_captures_differ(
     assert 'SELECT 2' in capsys.readouterr().out
 
 
+@pytest.mark.parametrize('which', ['missing', 'empty', 'no-statement'])
+def test_a_path_that_is_not_a_capture_is_an_error_not_an_equal_capture(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], which: str
+) -> None:
+    """A misspelled path, an empty directory and one whose files record no statement exit
+    two, as a command-line error, naming the path; neither is read as a run that sent
+    nothing and compared equal."""
+    path = tmp_path / which
+    if which == 'empty':
+        path.mkdir()
+    elif which == 'no-statement':
+        write_capture(path)
+
+    with pytest.raises(SystemExit) as exited:
+        compare.main([str(path), str(path)])
+
+    assert exited.value.code == 2
+    error = capsys.readouterr()
+    assert str(path) in error.err
+    assert 'the captures are equal' not in error.out
+
+
 def test_only_the_asked_for_number_of_differences_is_printed_in_full(tmp_path: Path) -> None:
     """The summary counts every difference and says how many the listing leaves out."""
     first = write_capture(tmp_path / 'a', *([statement(f'SELECT {n}')] for n in range(3)))
@@ -229,8 +251,33 @@ def test_a_different_import_lock_taken_is_a_difference(tmp_path: Path) -> None:
 
     assert _differences(base, same) == []
     (difference,) = _differences(base, other)
-    assert f'<LOCK {register}>' in difference.only_a[0]
-    assert f'<LOCK {generation}>' in difference.only_b[0]
+    assert f'<LOCK opus_import_test_<PID>:{register}>' in difference.only_a[0]
+    assert f'<LOCK opus_import_test_<PID>:{generation}>' in difference.only_b[0]
+
+
+def test_an_import_lock_of_another_schema_is_a_difference(tmp_path: Path) -> None:
+    """A lock is named by its schema as well as its purpose, the schema's process id
+    masked: the same lock of another of the test's schemas shows, and the same schema in
+    another run does not."""
+
+    def taking(pid: int, case: str) -> list[Record]:
+        schemas = [f'opus_import_test_{pid}_a', f'opus_import_test_{pid}_b']
+        return [
+            *(statement(f'USE `{schema}`') for schema in schemas),
+            statement(
+                'SELECT GET_LOCK(%s, 10)',
+                repr((lock_name(f'opus_import_test_{pid}_{case}', normalize.LOCK_PURPOSES[0][0]),)),
+            ),
+        ]
+
+    base = write_capture(tmp_path / 'a', taking(111, 'a'))
+    same = write_capture(tmp_path / 'b', taking(222, 'a'))
+    other = write_capture(tmp_path / 'c', taking(222, 'b'))
+
+    assert _differences(base, same) == []
+    (difference,) = _differences(base, other)
+    assert '<LOCK opus_import_test_<PID>_a:' in difference.only_a[0]
+    assert '<LOCK opus_import_test_<PID>_b:' in difference.only_b[0]
 
 
 def test_the_order_of_a_previews_images_is_not_a_difference_but_the_images_are(

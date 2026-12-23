@@ -38,6 +38,9 @@ class _Connection:
     def close(self) -> None:
         """Pretend to close."""
 
+    def change_user(self, *args: Any, **kwargs: Any) -> None:
+        """Pretend to log in as another user: the driver's takes ``user, passwd, db``."""
+
 
 class _Cursor:
     """A stand-in for the driver's cursor, which sends through its connection."""
@@ -201,6 +204,71 @@ def test_a_connection_records_its_arguments_but_only_that_a_password_was_given(
         hook.PASSWORD_GIVEN,
     ]
     assert all(secret not in path.read_text() for path in directory.iterdir() if path.is_file())
+
+
+def test_a_change_of_user_records_only_that_a_password_was_given(
+    stand_ins: tuple[type, type, Path],
+) -> None:
+    """``change_user`` is a wire method, and its password, by position or by keyword, is
+    `hook.PASSWORD_GIVEN` as the constructor's is."""
+    connection_class, _, directory = stand_ins
+    secret = 'not-a-real-secret-7f3a'
+    connection = connection_class()
+    connection.change_user('opus', secret, 'db')
+    connection.change_user('opus', passwd=secret)
+
+    by_position, by_keyword = _records(directory)
+    assert by_position['kind'] == hook.KIND_WIRE_PREFIX + 'change_user'
+    assert by_position['params'] == repr((('opus', hook.PASSWORD_GIVEN, 'db'), {}))
+    assert by_keyword['params'] == repr((('opus',), {'passwd': hook.PASSWORD_GIVEN}))
+    assert all(secret not in path.read_text() for path in directory.iterdir() if path.is_file())
+
+
+class _ShortWrites:
+    """The `os` module, but for a ``write`` that stores at most a few bytes each time."""
+
+    def __init__(self, most: int) -> None:
+        self._most = most
+
+    def write(self, descriptor: int, data: bytes) -> int:
+        """Store the first bytes of the data and say how many."""
+        return os.write(descriptor, bytes(data[: self._most]))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(os, name)
+
+
+def test_a_record_written_in_pieces_is_written_whole(
+    stand_ins: tuple[type, type, Path],
+    exits: list[Callable[[], None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write that stores part of a record is followed by more until all of it is
+    stored: the process's header, each record and its exit line."""
+    connection_class, cursor_class, directory = stand_ins
+    monkeypatch.setattr(hook, 'os', _ShortWrites(7))
+    cursor_class(connection_class()).execute('SELECT %s, %s', (1, 'a'))
+    (handler,) = exits
+    handler()
+
+    (path,) = directory.glob('*.jsonl')
+    header, *_, last = map(json.loads, path.read_text().splitlines())
+    (record,) = _records(directory)
+    assert header[hook.PROCESS_KEY]['pid'] == os.getpid()
+    assert record['sql'] == 'SELECT %s, %s'
+    assert last == {hook.EXIT_KEY: {'how': hook.EXIT_ATEXIT, 'code': None}}
+
+
+def test_a_record_the_file_takes_none_of_fails_the_statement(
+    stand_ins: tuple[type, type, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capture missing a record is not a capture of the run, so the call fails loudly."""
+    connection_class, cursor_class, _ = stand_ins
+    connection = connection_class()
+    monkeypatch.setattr(hook, 'os', _ShortWrites(0))
+
+    with pytest.raises(OSError, match='took none'):
+        cursor_class(connection).execute('SELECT 1')
 
 
 def test_a_loaded_file_is_digested_and_kept_once(

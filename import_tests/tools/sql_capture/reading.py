@@ -44,6 +44,10 @@ INFILE_MARK_START = '<INFILE '
 WHOLE_DIGEST = re.compile(r' sha256=[0-9a-f]{64}')
 
 
+class NotACaptureError(ValueError):
+    """Raised for a path read as a capture that is not a directory or records no statement."""
+
+
 @functools.cache
 def mult_columns() -> dict[str, frozenset[str]]:
     """Return, for each packaged observation table, the columns that hold mult ids.
@@ -230,7 +234,14 @@ def load_capture(directory: Path) -> Capture:
 
     Returns:
         The capture, normalized.
+
+    Raises:
+        NotACaptureError: If the path is not a directory, or no file of it records a
+            statement, so that a misspelled or empty path is never read as a capture of a
+            run that sent nothing.
     """
+    if not directory.is_dir():
+        raise NotACaptureError(f'{directory} is not a directory')
     capture = Capture(has_clock=normalize.clock_window(directory) is not None)
     normalizers = normalize.capture_normalizers(directory)
     locks = normalize.LockNames(_raw_texts(directory))
@@ -261,6 +272,8 @@ def load_capture(directory: Path) -> Capture:
                     normalize.normalize(text, capture.applications, normalizers)
                 )
                 names[key] = process
+    if not grouped:
+        raise NotACaptureError(f'{directory} holds no capture: no file of it records a statement')
     for test, by_key in grouped.items():
         streams = [
             Stream(

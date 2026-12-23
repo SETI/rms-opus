@@ -450,6 +450,46 @@ def test_a_literal_or_body_naming_the_source_is_refused_not_renamed(
 
 @pytest.mark.skipif(BASH is None, reason='needs bash')
 @pytest.mark.parametrize('awk', _AWKS)
+@pytest.mark.parametrize('source', ['cart', 'mult'])
+def test_a_schema_named_as_one_of_its_tables_loads_under_its_own_name_alone(
+    tmp_path: Path, awk: str, source: str
+) -> None:
+    """The table's name is the schema's, which the filter cannot tell from the schema
+    where nothing qualifies it: under another name the load is refused, saying so and
+    naming the load that works; under its own name nothing is renamed and it loads."""
+    script = (
+        f'CREATE SCHEMA {source};\n'
+        f'CREATE TABLE {source}.{source} (id integer);\n'
+        '-- PostgreSQL database dump complete\n'
+    )
+    loads = {}
+    for target in (_TARGET, source):
+        (tmp_path / target).mkdir()
+        _write_dump(tmp_path / target, source)
+        loads[target] = _run_database_script(
+            tmp_path / target,
+            'load_db.sh',
+            source,
+            target,
+            restore_script=script,
+            archive_schemas=(source,),
+            awk=awk,
+        )
+
+    status, output, ran = loads[_TARGET]
+    assert status == 1
+    assert f'names {source} where it cannot be renamed' in output
+    assert f'an object of its own named {source}' in output
+    assert f'under its own name, {source}' in output
+    assert 'COMMIT;' not in ran.split('--output=/dev/null\n', 1)[1]
+    status, output, ran = loads[source]
+    assert status == 0, output
+    created = script.replace(f'CREATE SCHEMA {source};', f'CREATE SCHEMA "{source}";')
+    assert f'BEGIN;\n{created}COMMIT;\n' in ran
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize('awk', _AWKS)
 @pytest.mark.parametrize(
     ('script', 'why'),
     [

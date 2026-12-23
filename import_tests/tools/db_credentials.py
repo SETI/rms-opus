@@ -29,7 +29,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from import_tests.tools.golden_io import DatabaseCredentials
-from opus_config import OPUS_CONFIG_ENV_VAR, load_config
+from opus_config import DATABASE_BRANDS, OPUS_CONFIG_ENV_VAR, ConfigError, load_config
 from opus_import import importdb
 
 if TYPE_CHECKING:
@@ -54,6 +54,26 @@ DEFAULT_USER = 'root'
 DEFAULT_BRAND = 'MySQL'
 
 
+def _environment_brand() -> str:
+    """Return the brand `BRAND_ENV_VAR` names, in its spelling in `DATABASE_BRANDS`.
+
+    The variable is matched in any case, as the configuration file's ``brand`` is, so
+    every consumer of the credentials sees one spelling.
+
+    Returns:
+        The brand, or `DEFAULT_BRAND` when the variable is not set.
+
+    Raises:
+        ConfigError: If the variable names no brand of `DATABASE_BRANDS`.
+    """
+    value = os.environ.get(BRAND_ENV_VAR, DEFAULT_BRAND)
+    for brand in DATABASE_BRANDS:
+        if value.upper() == brand.upper():
+            return brand
+    accepted = ', '.join(DATABASE_BRANDS)
+    raise ConfigError(f'{BRAND_ENV_VAR} must be one of {accepted}, in any case, not {value!r}')
+
+
 def resolve_credentials() -> DatabaseCredentials:
     """Return how to reach the database server a run imports into.
 
@@ -66,20 +86,23 @@ def resolve_credentials() -> DatabaseCredentials:
         The credentials the environment names; the ones the ``OPUS_CONFIG`` file holds,
         when the environment names none; or `DEFAULT_HOST` and `DEFAULT_USER` with no
         password, when there is no configuration file either. The brand is
-        `DEFAULT_BRAND` and the database empty unless a source names them.
+        `DEFAULT_BRAND` and the database empty unless a source names them. Either source's
+        brand is given in its spelling in `DATABASE_BRANDS`, whatever case it was written
+        in.
 
     Raises:
-        ConfigError: If no test variable is set and the file ``OPUS_CONFIG`` names cannot
-            be read or does not match the schema. That variable is what the run was
-            pointed at, so a file that cannot be read is an error rather than a reason to
-            fall back to a server nobody named.
+        ConfigError: If `BRAND_ENV_VAR` names no brand of `DATABASE_BRANDS`; or if no
+            test variable is set and the file ``OPUS_CONFIG`` names cannot be read or
+            does not match the schema. That variable is what the run was pointed at, so a
+            file that cannot be read is an error rather than a reason to fall back to a
+            server nobody named.
     """
     if any(name in os.environ for name in ENV_VARS):
         return DatabaseCredentials(
             host=os.environ.get(HOST_ENV_VAR, DEFAULT_HOST),
             user=os.environ.get(USER_ENV_VAR, DEFAULT_USER),
             password=os.environ.get(PASSWORD_ENV_VAR, ''),
-            brand=os.environ.get(BRAND_ENV_VAR, DEFAULT_BRAND),
+            brand=_environment_brand(),
             database=os.environ.get(DATABASE_ENV_VAR, ''),
         )
     config_file = os.environ.get(OPUS_CONFIG_ENV_VAR)

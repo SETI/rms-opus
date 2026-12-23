@@ -1,15 +1,16 @@
 """Record the expected database contents from one clean run of the fixture.
 
-Run on any machine with a MySQL server; no holdings are needed. It builds the tree, runs
-the whole pipeline, and refuses to write anything unless the run was clean -- an empty
-``ERRORS.log``, every warning whitelisted with no stale entries, and the expected-products
-assertion satisfied. A broken run can never be blessed into the goldens.
+Run on any machine with a MySQL or PostgreSQL server; no holdings are needed. It builds
+the tree, runs the whole pipeline, and refuses to write anything unless the run was clean
+-- an empty ``ERRORS.log``, every warning whitelisted with no stale entries, and the
+expected-products assertion satisfied. A broken run can never be blessed into the goldens.
 
     python -m import_tests.tools.make_mini_goldens
 
-``--host``, ``--user`` and ``--password`` name the server, and default to wherever
+The server, its brand and the database a PostgreSQL connection opens are wherever
 `import_tests.tools.db_credentials` says the suite would look, so a golden is recorded
-against the server it will be checked against.
+against the server it will be checked against; ``--host``, ``--user`` and ``--password``
+override those three.
 
 Regenerating the fixture with `import_tests.tools.make_mini_holdings` comes first;
 regenerating the goldens comes second, and both diffs are reviewed.
@@ -45,7 +46,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         argv: The arguments, or None to read ``sys.argv``.
 
     Returns:
-        The parsed arguments. The server defaults to the one the suite would use.
+        The parsed arguments. The server defaults to the one the suite would use, and
+        its brand and database, which have no option, are that server's.
     """
     server = resolve_credentials()
     parser = argparse.ArgumentParser(
@@ -55,6 +57,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument('--host', default=server.host)
     parser.add_argument('--user', default=server.user)
     parser.add_argument('--password', default=server.password)
+    parser.set_defaults(brand=server.brand, database=server.database)
     parser.add_argument(
         '--seed-whitelist',
         action='store_true',
@@ -170,7 +173,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         0 when the goldens were written, 1 when the run was not clean enough to bless.
     """
     args = _parse_args(argv)
-    credentials = DatabaseCredentials(host=args.host, user=args.user, password=args.password)
+    credentials = DatabaseCredentials(
+        host=args.host,
+        user=args.user,
+        password=args.password,
+        brand=args.brand,
+        database=args.database,
+    )
     schema = fixture_layout.schema_name(os.getpid())
     with tempfile.TemporaryDirectory(prefix='mini_holdings_goldens_') as temporary:
         try:

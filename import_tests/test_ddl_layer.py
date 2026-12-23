@@ -24,6 +24,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -123,6 +124,9 @@ _SYNTHETIC: dict[str, list[dict[str, Any]]] = {
 #: How long a holder keeps its lock while a swap or the view waits for it, in seconds:
 #: past one attempt's bound, so that the waiter retries.
 _HELD_S = table_swap.SWAP_LOCK_WAIT_TIMEOUT_S + 1.5
+
+#: How long the holders of `_holding` have, in all, to take their locks, in seconds.
+_HOLD_WITHIN_S = 30.0
 
 #: How many connections create the ``obs_general`` view at once.
 _VIEW_CREATORS = 4
@@ -399,27 +403,76 @@ def test_every_packaged_table_is_created_and_keyed_as_the_layout_lays_it_out(
         assert [key for key in expected if key not in found.get(name, [])] == [], name
 
 
-def _hold(credentials: DatabaseCredentials, statement: str, released: threading.Event) -> None:
-    """Run a statement in a transaction and keep it open until `released` is set."""
-    with _connect(credentials, autocommit=False) as conn:
-        conn.execute(statement)
-        released.wait(30)
-        conn.commit()
+class _Holder:
+    """One transaction a thread keeps open, and what its thread says of it."""
+
+    def __init__(self, credentials: DatabaseCredentials, statement: str) -> None:
+        """Remember what to run; nothing runs until `hold` does.
+
+        Parameters:
+            credentials: How to reach the server.
+            statement: What the transaction runs, which takes the locks it holds.
+        """
+        self._credentials = credentials
+        self.statement = statement
+        self.holds = threading.Event()
+        self.error: Exception | None = None
+
+    def hold(self, released: threading.Event) -> None:
+        """Run the statement in a transaction, say it holds, and keep it open until
+        `released` is set. An error before it holds is kept in `error` instead."""
+        try:
+            conn = _connect(self._credentials, autocommit=False)
+        except Exception as error:
+            self._failed(error)
+            return
+        with conn:
+            try:
+                conn.execute(self.statement)
+            except Exception as error:
+                conn.rollback()
+                self._failed(error)
+                return
+            self.holds.set()
+            released.wait(30)
+            conn.commit()
+
+    def _failed(self, error: Exception) -> None:
+        """Keep the error that stopped the holder from holding, and say it is done."""
+        self.error = error
+        self.holds.set()
 
 
 def _holding(
     credentials: DatabaseCredentials, statements: list[str]
 ) -> tuple[list[threading.Thread], threading.Event]:
-    """Start a transaction per statement, each holding its locks; wait until all hold."""
+    """Start a transaction per statement, each holding its locks; wait until all hold.
+
+    Raises:
+        Exception: What a holder raised before it held, or `TimeoutError` when one does
+            not hold within `_HOLD_WITHIN_S`; every holder is let go first.
+    """
     released = threading.Event()
-    threads = [
-        threading.Thread(target=_hold, args=(credentials, statement, released))
-        for statement in statements
-    ]
+    holders = [_Holder(credentials, statement) for statement in statements]
+    threads = [threading.Thread(target=holder.hold, args=(released,)) for holder in holders]
     for thread in threads:
         thread.start()
-    time.sleep(1.0)
-    return threads, released
+    deadline = time.monotonic() + _HOLD_WITHIN_S
+    for holder in holders:
+        if not holder.holds.wait(max(0.0, deadline - time.monotonic())):
+            failure: Exception = TimeoutError(
+                f'A holder did not hold within {_HOLD_WITHIN_S} s: {holder.statement}'
+            )
+            break
+        if holder.error is not None:
+            failure = holder.error
+            break
+    else:
+        return threads, released
+    released.set()
+    for thread in threads:
+        thread.join(_HOLD_WITHIN_S)
+    raise failure
 
 
 def _release_after(
@@ -644,6 +697,49 @@ def test_the_view_is_replaced_under_a_reader_and_dropped(
         [s],
     )
     assert left == [(0,)]
+
+
+def test_the_holders_hold_their_locks_once_holding_returns(
+    credentials: DatabaseCredentials,
+    db: ImportDBSuper,
+    schemas: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A holder slow to connect still holds its lock when `_holding` returns, so a test
+    that waits on the lock meets it."""
+    s = schemas[0]
+    _admin(credentials, f'CREATE TABLE "{s}"."held" (a integer)')
+    connect = _connect
+
+    def slow(credentials: DatabaseCredentials, *, autocommit: bool = True) -> Any:
+        if not autocommit:
+            time.sleep(1.5)
+        return connect(credentials, autocommit=autocommit)
+
+    monkeypatch.setattr(sys.modules[__name__], '_connect', slow)
+    threads, released = _holding(credentials, [f'SELECT count(*) FROM "{s}"."held"'])
+    try:
+        held = _admin(
+            credentials,
+            'SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation '
+            'JOIN pg_namespace n ON n.oid = c.relnamespace '
+            "WHERE n.nspname = %s AND c.relname = 'held' AND l.granted",
+            [s],
+        )
+    finally:
+        released.set()
+        for thread in threads:
+            thread.join()
+    assert held == [(1,)]
+
+
+def test_a_holder_that_cannot_hold_fails_the_test_with_its_error(
+    credentials: DatabaseCredentials, db: ImportDBSuper, schemas: tuple[str, str]
+) -> None:
+    """The error a holder's statement raised is raised where `_holding` is called, rather
+    than leaving a test to go on with no lock held."""
+    with pytest.raises(psycopg.errors.UndefinedTable):
+        _holding(credentials, [f'SELECT count(*) FROM "{schemas[0]}"."absent"'])
 
 
 def test_the_next_id_is_never_one_a_row_holds(

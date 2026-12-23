@@ -229,7 +229,8 @@ subprocesses, which the suite already pins::
     export OPUS_SQL_CAPTURE_DIR=/path/to/an/empty/directory
     pytest import_tests -p import_tests.tools.sql_capture.plugin
 
-Compare two recordings; the exit status is 0 when they are equal and 1 when they differ::
+Compare two recordings; the exit status is 0 when they are equal, 1 when they differ, and
+2 when a path is not a directory or records no statement::
 
     python -m import_tests.tools.sql_capture.compare <before> <after>
 
@@ -247,12 +248,13 @@ carries the test that was running when its process was started.
 
 **What else it records.** A connection's constructor is recorded with its arguments --
 host, user, database, options -- except a password, given by keyword or by position,
-which is recorded only as given, never its value. A ``LOAD DATA LOCAL INFILE`` statement
-is recorded with the file it reads, read before the statement runs: its SHA-256, its line
-count and its size, and a compressed copy under ``infiles/`` in the capture directory,
-kept once for each content. A process that ends normally, or through ``os._exit``, writes
-a last line saying so, so a file without one is a process that was killed. When the run
-ends the plugin adds the run's time window, in UTC and in local time, to ``run.json``.
+which is recorded only as given, never its value; so is the password a ``change_user``
+call is given. A ``LOAD DATA LOCAL INFILE`` statement is recorded with the file it reads,
+read before the statement runs: its SHA-256, its line count and its size, and a compressed
+copy under ``infiles/`` in the capture directory, kept once for each content. A process
+that ends normally, or through ``os._exit``, writes a last line saying so, so a file
+without one is a process that was killed. When the run ends the plugin adds the run's time
+window, in UTC and in local time, to ``run.json``.
 
 **What the comparer ignores.** Rows the server returned, and timing, which a recording
 never holds; the order in which several connections sent their statements, which is a
@@ -277,10 +279,11 @@ each wherever it appears, in a statement, a parameter or a process's command lin
 runs given different ``--basetemp`` directories therefore compare equal as they are.
 
 A server-wide lock's name hashes the schema's name and what the lock is for. Every lock
-the import takes is named back from the schemas the capture holds, so taking a different
-lock in the same place is a difference. A lock made from anything else -- one of the
-suite's own -- is numbered by its first use on its connection: a change that made two
-such locks one, or one lock two, shows; what the lock was made from does not.
+the import takes is named back from the schemas the capture holds, as the schema, its
+process id masked, and what the lock is for, so taking a different lock, or the same lock
+of another schema, in the same place is a difference. A lock made from anything else --
+one of the suite's own -- is numbered by its first use on its connection: a change that
+made two such locks one, or one lock two, shows; what the lock was made from does not.
 
 **The tests the scheduler decides.** A few tests start several processes or threads, and
 some of what they send is not the same twice. ``import_tests.tools.sql_capture.timing``

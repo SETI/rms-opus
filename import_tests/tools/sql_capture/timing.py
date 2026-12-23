@@ -366,6 +366,37 @@ def is_prefix(shorter: Sequence[str], longer: Sequence[str]) -> bool:
     return len(shorter) <= len(longer) and tuple(longer[: len(shorter)]) == tuple(shorter)
 
 
+def largest_matching(partners: Sequence[Sequence[int]]) -> dict[int, int]:
+    """Pair items one to one, as many pairs as the allowed pairings admit.
+
+    Each item of one kind is tried in turn, and an item of the other kind it may take but
+    an earlier one holds is taken over when that earlier one can move to another of its
+    own (Kuhn's augmenting paths). The result is a largest matching: no assignment pairs
+    more, which taking the first allowed partner each time does not ensure.
+
+    Parameters:
+        partners: For each item of the first kind, by index, the indices of the items of
+            the second kind it may be paired with, in order of preference.
+
+    Returns:
+        For each paired item of the second kind, the index of its partner.
+    """
+    owner: dict[int, int] = {}
+
+    def claim(item: int, tried: set[int]) -> bool:
+        for other in partners[item]:
+            if other not in tried:
+                tried.add(other)
+                if other not in owner or claim(owner[other], tried):
+                    owner[other] = item
+                    return True
+        return False
+
+    for item in range(len(partners)):
+        claim(item, set())
+    return owner
+
+
 #: Units whose ending the server decides: two transactions that deadlock, each the body
 #: of one, of which the server rolls one back and the other commits. Such a unit is
 #: compared with its ending set aside, and the endings these units have between them are
@@ -646,7 +677,9 @@ def _unmatched_units(
     """Return the units one side alone finished that no killed process of the other began.
 
     Each unfinished end of a killed process on the other side accounts for at most one
-    unit it begins: the transaction the process was killed in.
+    unit it begins: the transaction the process was killed in. The ends are paired with
+    the units as a largest matching (`largest_matching`), so an end that begins several
+    units never takes the one another end alone could account for.
 
     Parameters:
         units_only_here: The units one side finished and the other did not.
@@ -656,14 +689,11 @@ def _unmatched_units(
         The units left, sorted.
     """
     killed = [end for end, cut_short in other.open_ends if cut_short]
-    left: list[tuple[str, ...]] = []
-    for unit in sorted(units_only_here):
-        match = next((end for end in killed if is_prefix(end, unit)), None)
-        if match is None:
-            left.append(unit)
-        else:
-            killed.remove(match)
-    return left
+    finished = sorted(units_only_here)
+    begun = largest_matching(
+        [[n for n, unit in enumerate(finished) if is_prefix(end, unit)] for end in killed]
+    )
+    return [unit for n, unit in enumerate(finished) if n not in begun]
 
 
 def compare_racing(left: RacingSide, right: RacingSide) -> list[RacingDifference]:

@@ -552,6 +552,33 @@ def serialize_table(
     return '\n'.join(['\t'.join(columns), *lines]) + '\n'
 
 
+def serialize_stored_table(credentials: DatabaseCredentials, schema: str, table: str) -> str:
+    """Read one table whole, as it is stored: no column dropped, masked or reordered.
+
+    This is what a check that something left a schema as it was compares. The golden text
+    (`serialize_table`) leaves out `WALL_CLOCK_COLUMNS` and `DERIVED_COLUMNS`, so a change
+    to those alone does not show in it.
+
+    Parameters:
+        credentials: How to reach the server.
+        schema: The schema to read.
+        table: The table to read.
+
+    Returns:
+        A header line of every column, then one line per row in `encode_value` form, the
+        lines sorted.
+    """
+    columns = [name for name, _ in table_columns(credentials, schema, table)]
+    if len(columns) == 0:
+        return '\n'
+    q = functools.partial(brand_sql.quote, credentials)
+    quoted = ', '.join(q(name) for name in columns)
+    physical = q(generations.physical_table_name(table))
+    rows = query(credentials, schema, f'SELECT {quoted} FROM {physical}')
+    lines = sorted('\t'.join(encode_value(value) for value in row) for row in rows)
+    return '\n'.join(['\t'.join(columns), *lines]) + '\n'
+
+
 def without_surrogate_ids(text: str) -> str:
     """Return a serialized table with the server-numbered columns dropped and rows sorted.
 

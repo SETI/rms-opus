@@ -5,17 +5,20 @@ Usage::
     python -m import_tests.tools.sql_capture.compare <capture A> <capture B>
 
 A capture is a directory `import_tests.tools.sql_capture.plugin` wrote. The exit status is
-0 when the two are equal and 1 when they differ; the output says how many tests and
-statements each held, how often each normalization applied, what each timing-dependent
-test left uncompared, and for each difference the test, the process and the statements.
+0 when the two are equal, 1 when they differ, and 2, as for any other error of the command
+line, when a path is not a directory or holds no record of a statement. The output says
+how many tests and statements each held, how often each normalization applied, what each
+timing-dependent test left uncompared, and for each difference the test, the process and
+the statements.
 
 **What is compared.** `import_tests.tools.sql_capture.reading` turns every record into one
 normalized line and groups the lines by test and by *stream*: the statements of one
 connection of one process, in order. The order within a stream is compared, because it is
 the order the database saw. The order of the streams of a test is not, because two
 processes or two threads of a run race, and which sent first is not a property of the
-code: a test's streams are matched as a collection, first those that are equal, then the
-rest by how alike they are. The tests in
+code: a test's streams are matched as a collection, first those that are equal, then in a
+polling test each killed process's stream with one it begins, then the rest by how alike
+they are. The tests in
 `import_tests.tools.sql_capture.timing.TIMING_DEPENDENT_TESTS` are compared as that module
 says.
 
@@ -163,6 +166,38 @@ def _cut_short_agree(a: reading.Stream, b: reading.Stream) -> bool:
     return b.cut_short and timing.is_prefix(b.statements, a.statements)
 
 
+def _pair_cut_short(
+    left: list[reading.Stream], right: list[reading.Stream], comparison: Comparison
+) -> tuple[list[reading.Stream], list[reading.Stream]]:
+    """Pair each killed process's stream with one of its process it begins, counting them.
+
+    The pairs are a largest matching (`timing.largest_matching`), made before streams are
+    paired by how alike they are, so a killed stream is never paired with a stream it
+    does not begin while one it does is left to another.
+
+    Parameters:
+        left: The first capture's unmatched streams of one test.
+        right: The second's.
+        comparison: Where to count the pairs, on the side of the killed stream.
+
+    Returns:
+        The left streams and the right streams left unpaired.
+    """
+    begun = timing.largest_matching(
+        [
+            [j for j, b in enumerate(right) if a.process == b.process and _cut_short_agree(a, b)]
+            for a in left
+        ]
+    )
+    for i in begun.values():
+        comparison.cut_short[0 if left[i].cut_short else 1] += 1
+    paired = set(begun.values())
+    return (
+        [stream for i, stream in enumerate(left) if i not in paired],
+        [stream for j, stream in enumerate(right) if j not in begun],
+    )
+
+
 def _compare_streams(
     test: str,
     left: list[reading.Stream],
@@ -185,11 +220,10 @@ def _compare_streams(
         if stream in right:
             left.remove(stream)
             right.remove(stream)
+    if allow_cut_short:
+        left, right = _pair_cut_short(left, right, comparison)
     pairs, only_left, only_right = _pair_leftovers(left, right)
     for a, b in pairs:
-        if allow_cut_short and _cut_short_agree(a, b):
-            comparison.cut_short[0 if a.cut_short else 1] += 1
-            continue
         comparison.differences.extend(_diff_streams(test, a, b))
     comparison.differences.extend(
         Difference(test, s.process, s.statements, (), 'a stream only the first capture has')
@@ -402,6 +436,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Returns:
         0 when the captures are equal, 1 when they differ.
+
+    Raises:
+        SystemExit: With status 2, through the parser, when a path is not a capture
+            (`reading.NotACaptureError`).
     """
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0] if __doc__ else None)
     parser.add_argument('first', type=Path, help='the capture taken before')
@@ -413,8 +451,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help='how many differences to print in full (default: %(default)s)',
     )
     arguments = parser.parse_args(argv)
-    first = reading.load_capture(arguments.first)
-    second = reading.load_capture(arguments.second)
+    try:
+        first = reading.load_capture(arguments.first)
+        second = reading.load_capture(arguments.second)
+    except reading.NotACaptureError as error:
+        parser.error(str(error))
     comparison = compare(first, second)
     sys.stdout.write(report(first, second, comparison, arguments.shown) + '\n')
     return 1 if comparison.differences else 0

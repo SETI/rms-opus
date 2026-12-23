@@ -139,13 +139,16 @@ def _session_expiry(match: re.Match[str]) -> str:
     return f'<SESSION EXPIRY {layout}>'
 
 
+#: The start of a schema's name as the suite names it, which holds the pytest process's
+#: id, and what stands for it.
+SCHEMA_PID = r'opus_import_test_\d+'
+SCHEMA_PID_MARK = 'opus_import_test_<PID>'
+
 #: Every normalization that is the same for every capture, applied in this order after
 #: the capture's base temporary directory and before its clock readings.
 NORMALIZERS = (
     # The suite names each schema from the pytest process's id.
-    _replacing(
-        'schema name (pytest process id)', r'opus_import_test_\d+', 'opus_import_test_<PID>'
-    ),
+    _replacing('schema name (pytest process id)', SCHEMA_PID, SCHEMA_PID_MARK),
     # The name `tempfile.mkstemp` gives a bulk load's scratch file: the table's name, then
     # eight characters chosen at random, then the suffix the load asked for.
     _replacing('scratch file name (random part)', r'_[a-z0-9_]{8}\.tsv', '_<RANDOM>.tsv'),
@@ -444,7 +447,9 @@ class LockNames:
 
     A name made by `opus_import.importdb.lock_name` from one of the capture's schemas and
     one of `LOCK_PURPOSES` (or the importer lock with a process id) is replaced by
-    ``opus:<LOCK purpose>``, so a different lock taken in the same place is a difference.
+    ``opus:<LOCK schema:purpose>``, the schema's process id masked as `SCHEMA_PID_MARK`
+    and the rest of its name kept, so a different lock, or the same lock of another
+    schema, taken in the same place is a difference.
     A name made from anything else -- a test's own lock -- is replaced by its number in
     order of first use within its connection, so two locks stay two and one lock named
     twice stays one, and what it was made from is not compared.
@@ -463,10 +468,11 @@ class LockNames:
         purposes.extend((import_processes.IMPORTER_LOCK, str(n)) for n in IMPORTER_IDS)
         self._known: dict[str, str] = {}
         for schema in schemas:
+            masked = re.sub(SCHEMA_PID, SCHEMA_PID_MARK, schema)
             for parts in purposes:
                 joined = ':'.join([schema, *parts])
                 digest = hashlib.sha1(joined.encode('utf-8'), usedforsecurity=False).hexdigest()
-                self._known[LOCK_NAME_PREFIX + digest] = ':'.join(parts)
+                self._known[LOCK_NAME_PREFIX + digest] = ':'.join([masked, *parts])
 
     def name(self, lines: Sequence[str], applications: Counter[str]) -> tuple[str, ...]:
         """Replace the lock names in one connection's lines.
