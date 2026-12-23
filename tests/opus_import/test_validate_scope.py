@@ -20,7 +20,7 @@ from opus_import.generations import GenerationState
 from opus_import.schema_version import SCHEMA_STATE_READY, SCHEMA_VERSION
 from opus_import.steps import do_validate
 
-from .conftest import make_context
+from .conftest import MySQLForms, make_context
 
 #: The pending generation of the cases.
 _PENDING = 2
@@ -42,7 +42,7 @@ _RETIRED = {1, 2}
 _FIRST_ID = 1500
 
 
-class _ScopeDB:
+class _ScopeDB(MySQLForms):
     """A stand-in schema of a few observation tables, recording every select.
 
     Attributes:

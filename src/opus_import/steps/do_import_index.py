@@ -364,7 +364,10 @@ def import_one_index(
         pds_version=pds_version,
         obs_rows=obs_rows,
     )
-    sink = TableRowSink(ctx, table_names_in_order, list_junctions.junctions(table_schemas))
+    junctions = list_junctions.junctions(table_schemas)
+    sink = TableRowSink(
+        ctx, table_names_in_order, junctions, parents=_parents(ctx, table_schemas, junctions)
+    )
 
     # Two bundles can produce the same OPUS ID; finalization's duplicate step keeps the
     # copy from the bundle registered later.
@@ -408,6 +411,41 @@ class IndexState:
     obs_rows: list[IndexRow]
 
 
+def _parents(
+    ctx: ImportContext, table_schemas: dict[str, TableSchema], junctions: dict[str, list[str]]
+) -> dict[str, tuple[str, ...]]:
+    """Return the tables each table of an index references, from their foreign keys.
+
+    Parameters:
+        ctx: The import run's context, for reading a junction table's schema.
+        table_schemas: The index's tables' schemas.
+        junctions: The ``mult_list`` columns of each table that has any.
+
+    Returns:
+        For each table with a foreign key, observation and junction tables alike, the
+        tables its foreign keys reference, in the order its schema declares them.
+    """
+    schemas = dict(table_schemas)
+    for table_name, columns in junctions.items():
+        for column in columns:
+            junction = list_junctions.junction_table(table_name, column)
+            schema = import_util.read_schema_for_table(ctx, junction)
+            # Every mult_list column has a packaged junction schema
+            # (tests/opus_import/test_table_schemas.py).
+            assert schema is not None
+            schemas[junction] = schema
+    parents: dict[str, tuple[str, ...]] = {}
+    for table_name, schema in schemas.items():
+        referenced = [
+            key.references[0]
+            for key in table_keys.declared_keys(schema)
+            if key.kind == 'foreign' and key.references is not None
+        ]
+        if referenced:
+            parents[table_name] = tuple(dict.fromkeys(referenced))
+    return parents
+
+
 def _observation_id_column(table_name: str) -> str:
     """Return the column a failed index's rows of a table are taken back by.
 
@@ -435,6 +473,14 @@ class TableRowSink:
     that fails partway takes back what was loaded (`discard`), so a failed index leaves
     no rows, as it would if its rows were loaded only at the end.
 
+    A database that checks foreign keys while the bundle loads
+    (`opus_import.importdb.connection.ImportDBConnection.keeps_foreign_keys_checked`)
+    needs each row's parent stored before it. An observation's rows are computed parent
+    first, so before a table's rows are loaded the rows waiting for each table it
+    references are loaded (`parents`), and every row the load writes has its parent
+    already stored. Where the database does not check them, each table loads alone, as
+    its own rows reach a transaction's worth.
+
     Attributes:
         ctx: The import run's context, for the open database and the logger.
         table_names_in_order: The tables, in the order `finish` loads what is left of
@@ -444,6 +490,8 @@ class TableRowSink:
         rows: The rows waiting to be loaded, per table.
         first_loaded: The observation id of the first row loaded into each table, in the
             order the tables were first loaded.
+        parents: The tables each table's foreign keys reference, for each table that has
+            any.
     """
 
     ctx: ImportContext
@@ -451,6 +499,7 @@ class TableRowSink:
     junctions: dict[str, list[str]] = field(default_factory=dict)
     rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     first_loaded: dict[str, int] = field(default_factory=dict)
+    parents: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def add(self, table_name: str, row: dict[str, Any]) -> None:
         """Take one computed row, loading its table's rows once a transaction's worth wait.
@@ -531,6 +580,32 @@ class TableRowSink:
             self._load(table_name)
 
     def _load(self, table_name: str) -> None:
+        """Load one table's waiting rows, first those of its parents where keys are checked.
+
+        Parameters:
+            table_name: The table.
+        """
+        db = self.ctx.db
+        assert db is not None
+        if db.keeps_foreign_keys_checked:
+            self._load_parents(table_name, frozenset({table_name}))
+        self._load_waiting(table_name)
+
+    def _load_parents(self, table_name: str, loading: frozenset[str]) -> None:
+        """Load the rows waiting for each table a table references, theirs parent first.
+
+        Parameters:
+            table_name: The table.
+            loading: The tables whose parents are being loaded already, which a cycle of
+                references would come back to.
+        """
+        for parent in self.parents.get(table_name, ()):
+            if parent in loading or not self.rows.get(parent):
+                continue
+            self._load_parents(parent, loading | {parent})
+            self._load_waiting(parent)
+
+    def _load_waiting(self, table_name: str) -> None:
         """Load one table's waiting rows, each chunk under the bundle's guard.
 
         The guard (`opus_import.import_processes.BundleGuard`) records the bundle's

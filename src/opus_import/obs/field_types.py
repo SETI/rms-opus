@@ -14,7 +14,7 @@ a ``MULTIGROUP`` form type.
 
 **The form type is what decides, not the storage type**, and the difference is not a
 formality. A ``flag_yesno`` or ``flag_onoff`` column is stored as ``smallint unsigned``
-exactly like a ``mult_idx`` one (`opus_import.importdb.mysql.ImportDBMySQL.create_table`
+exactly like a ``mult_idx`` one (`opus_import.importdb.mysql.MYSQL_FIELD_TYPE_SQL`
 maps all three the same way): it holds the id of a ``mult`` row, and its method
 returns a `MultField` like any other group column. So does the one ``varchar3`` column that
 carries a ``GROUP`` form type. Reading the storage type instead would annotate those

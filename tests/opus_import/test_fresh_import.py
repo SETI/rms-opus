@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,7 +19,10 @@ import pytest
 
 from opus_import import cli, import_util
 from opus_import.generations import PENDING_WRITING, GenerationState
-from opus_import.importdb.super import ImportDBError, ImportDBSuper, IndexStatement
+from opus_import.importdb.errors import ImportDBError
+from opus_import.importdb.index_build import IndexStatement
+from opus_import.importdb.settings import ConnectionSettings
+from opus_import.importdb.super import ImportDBSuper
 from opus_import.schema_version import SCHEMA_VERSION
 from opus_import.steps import (
     do_duplicate_ids,
@@ -34,7 +38,7 @@ from opus_import.table_keys import (
     declared_keys,
 )
 
-from .conftest import default_arguments, make_context
+from .conftest import MySQLForms, default_arguments, make_context
 
 MySQLdb = pytest.importorskip('MySQLdb')
 
@@ -66,7 +70,7 @@ class _RecordingDB(ImportDBMySQL):
         Parameters:
             tables: The table names the schema holds, as the server spells them.
         """
-        ImportDBSuper.__init__(self, 'host', 'db', 'schema', 'user', 'password')
+        ImportDBSuper.__init__(self, ConnectionSettings('host', 'db', 'schema', 'user', 'password'))
         self._table_names = set(tables)
         self._table_info_cache = {}
         self._ddl_buffer_bounds = None
@@ -253,7 +257,7 @@ def test_the_space_estimate() -> None:
 def test_the_space_budget_is_the_free_space_of_a_local_servers_directory(tmp_path: Any) -> None:
     """A server on this computer: the directory's free space, the data directory's if less."""
     db = _RecordingDB(set())
-    db.db_hostname = 'localhost'
+    db.settings = replace(db.settings, hostname='localhost')
     db.answers = {'datadir': [(str(tmp_path),)]}
     budget = db.index_space_budget(str(tmp_path))
     assert budget is not None
@@ -263,9 +267,9 @@ def test_the_space_budget_is_the_free_space_of_a_local_servers_directory(tmp_pat
 def test_there_is_no_space_budget_for_a_remote_server_or_no_directory(tmp_path: Any) -> None:
     """A path read here names this computer's directory, not a remote server's."""
     db = _RecordingDB(set())
-    db.db_hostname = 'db.example.org'
+    db.settings = replace(db.settings, hostname='db.example.org')
     assert db.index_space_budget(str(tmp_path)) is None
-    db.db_hostname = 'localhost'
+    db.settings = replace(db.settings, hostname='localhost')
     assert db.index_space_budget(None) is None
     assert db.index_space_budget(str(tmp_path / 'absent')) is None
 
@@ -419,7 +423,7 @@ def test_an_index_session_on_a_server_without_the_buffer_setting_sets_nothing() 
 # ------------------------------------------------------------------------------------
 
 
-class _BuildingDB(ImportDBSuper):
+class _BuildingDB(ImportDBMySQL):
     """A backend whose DDL takes a little while, recording which connection ran what."""
 
     def __init__(self, failing: str | None = None, parent: _BuildingDB | None = None) -> None:
@@ -430,7 +434,8 @@ class _BuildingDB(ImportDBSuper):
             parent: The connection this one is a sibling of, which keeps the shared
                 record; None for the first.
         """
-        super().__init__('host', 'db', 'schema', 'user', 'password')
+        # Skips ImportDBMySQL.__init__, which connects to a server.
+        ImportDBSuper.__init__(self, ConnectionSettings('host', 'db', 'schema', 'user', 'password'))
         self.root: _BuildingDB = self if parent is None else parent.root
         self.failing = failing
         self.sort_size: tuple[int, int] | None = None
@@ -733,7 +738,7 @@ def test_an_interrupted_finalization_refuses_the_import() -> None:
 # ------------------------------------------------------------------------------------
 
 
-class _DeletingDB:
+class _DeletingDB(MySQLForms):
     """A stand-in that answers each table's ids for a bundle and records each delete."""
 
     def __init__(
@@ -1115,7 +1120,7 @@ def test_rows_whose_obs_general_row_is_missing_are_errors() -> None:
     assert all('IS NULL' in query for query in db.queries)
 
 
-class _NullCountDB:
+class _NullCountDB(MySQLForms):
     """A stand-in with two nullable columns in each of obs_pds and the surface table."""
 
     def __init__(self, counts: tuple[int | None, ...]) -> None:

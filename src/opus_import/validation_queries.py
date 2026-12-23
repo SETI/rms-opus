@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from opus_import import bundle_registry, generations
+from opus_import.importdb.definition import packaged_table_definition
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -130,12 +131,12 @@ def served_condition(q: Callable[[str], str], alias: str, generation: int) -> tu
 
 def null_count_query(
     db: ImportDBSuper, table_name: str, nullable: Sequence[str], served: int | None
-) -> tuple[str, list[int] | None]:
-    """Return the query counting the NULLs of each nullable column of a table.
+) -> tuple[list[str], str, list[int] | None]:
+    """Return what `ImportDBSuper.count_nulls` counts the NULLs of a table's nullable columns
+    over.
 
     One scan of the table counts the NULLs in every nullable column, so the check costs
-    the same whichever columns carry a key. An empty table's sums are NULL, which counts
-    as none found.
+    the same whichever columns carry a key.
 
     Parameters:
         db: The open database.
@@ -145,27 +146,26 @@ def null_count_query(
             (`served_generation_only`), or None for every row.
 
     Returns:
-        The statement for `ImportDBSuper.general_select`, and its values, or None when it
-        has none.
+        The columns as the query names them, the rows they are counted over (everything
+        after FROM), and that text's values, or None when it has none.
     """
     q = db.quote_identifier
     # Every interpolation is an identifier produced by quote_identifier
     # (^[A-Za-z0-9_]+$); every value is a parameter.
     if served is None:
-        counts = ', '.join(f'SUM({q(name)} IS NULL)' for name in nullable)
-        return f'{counts} FROM {q(table_name)}', None  # nosec B608
+        return [q(name) for name in nullable], q(table_name), None
     child, observation = q('c'), q('g')
-    counts = ', '.join(f'SUM({child}.{q(name)} IS NULL)' for name in nullable)
+    columns = [f'{child}.{q(name)}' for name in nullable]
     if table_name == generations.OBS_GENERAL_VIEW:
         condition, values = served_condition(q, 'c', served)
-        return f'{counts} FROM {q(table_name)} {child} WHERE {condition}', values  # nosec B608
+        return columns, f'{q(table_name)} {child} WHERE {condition}', values
     condition, values = served_condition(q, 'g', served)
-    cmd = (
-        f'{counts} FROM {q(table_name)} {child} '  # nosec B608
+    source = (
+        f'{q(table_name)} {child} '
         f'JOIN {q("obs_general")} {observation} ON {observation}.{q("id")} = '
         f'{child}.{q("obs_general_id")} WHERE {condition}'
     )
-    return cmd, values
+    return columns, source, values
 
 
 def min_max_query(
@@ -240,6 +240,18 @@ WAVELENGTH_FIELDS = (
 )
 
 
+def _wavelength_field_types() -> list[tuple[str, str]]:
+    """Return each of `WAVELENGTH_FIELDS` with its type, from the packaged ``obs_wavelength``.
+
+    Returns:
+        ``(column, field_type)`` pairs, in the order of `WAVELENGTH_FIELDS`.
+    """
+    definition = packaged_table_definition('obs_wavelength')
+    assert definition is not None
+    types = {column.name: column.field_type for column in definition.columns}
+    return [(name, types[name]) for name in WAVELENGTH_FIELDS]
+
+
 def filter_groups(
     db: ImportDBSuper, table_name: str, group_columns: Sequence[str], scope: GenerationScope
 ) -> list[tuple[Any, ...]]:
@@ -297,10 +309,11 @@ def filter_wavelength_query(
     q = db.quote_identifier
     child, wavelength = q('c'), q('w')
     grouped = ', '.join(f'{child}.{q(name)}' for name in group_columns)
-    ranges = ', '.join(
-        f"MIN(IFNULL({wavelength}.{q(name)}, 'NULL')), MAX(IFNULL({wavelength}.{q(name)}, 'NULL'))"
-        for name in WAVELENGTH_FIELDS
-    )
+    texts = [
+        db.value_or_null_text(f'{wavelength}.{q(name)}', field_type)
+        for name, field_type in _wavelength_field_types()
+    ]
+    ranges = ', '.join(f'MIN({text}), MAX({text})' for text in texts)
     # Every interpolation is an identifier produced by quote_identifier
     # (^[A-Za-z0-9_]+$); every value is a parameter.
     source = f'{q(table_name)} {child}'
@@ -323,7 +336,7 @@ def filter_wavelength_query(
         )
         return cmd, list(served_values)
     live = generations.in_generation_condition(q, 'g')
-    match = ' AND '.join(f'{child}.{q(name)} <=> %s' for name in group_columns)
+    match = ' AND '.join(db.null_safe_equal(f'{child}.{q(name)}') for name in group_columns)
     carried = ' OR '.join(f'({match})' for _group in groups)
     cmd = (
         f'{grouped}, {ranges} FROM {source} '  # nosec B608

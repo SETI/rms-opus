@@ -62,8 +62,8 @@ from typing import Any, NoReturn
 #: Environment variable holding the path of the configuration file.
 OPUS_CONFIG_ENV_VAR = 'OPUS_CONFIG'
 
-#: Database brands `DatabaseConfig.brand` accepts. The web application runs on both; the
-#: import pipeline writes MySQL alone and refuses PostgreSQL.
+#: Database brands `DatabaseConfig.brand` accepts. The import pipeline and the web
+#: application both run on either.
 DATABASE_BRANDS = ('MySQL', 'PostgreSQL')
 
 #: The longest name, in bytes of UTF-8, PostgreSQL keeps of an identifier. It cuts a
