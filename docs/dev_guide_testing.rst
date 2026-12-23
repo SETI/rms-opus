@@ -338,9 +338,7 @@ empty ``user_searches`` and ``search_results`` between tests, so ``-n`` would ha
 pulling the ground out from under each other.
 
 **It runs on either brand**, whichever the configuration names; on PostgreSQL the
-schema is an import made there, or a copy of a MySQL import in
-:ref:`the application layout <dev_guide_benchmarks_application_layout>`, which is the
-same layout. The
+schema is an import made there (:ref:`dev_guide_import_db_pg_layout`). The
 application asks its dialect for what differs, and the suite's own brand-specific
 plumbing -- the raw SQL a test arranges or reads state with, and the stand-in for a
 statement that runs out of time -- is in ``integration_tests/brand.py``. A test that

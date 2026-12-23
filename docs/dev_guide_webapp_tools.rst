@@ -597,7 +597,7 @@ of the connection's brand (:ref:`dev_guide_webapp_tools_sql_dialect`).
 string-search column that is not ASCII. On MySQL it is the caller's text unchanged,
 since the column's ``utf8mb4_0900_ai_ci`` collation ignores accents and case. On
 PostgreSQL every string-search column holds ASCII text alone
-(:ref:`the application layout <dev_guide_benchmarks_application_layout>`), so the text
+(:ref:`the application layout <dev_guide_import_db_pg_layout>`), so the text
 is folded toward the ASCII text MySQL's collation would find equal to it. For equality a
 character is decomposed by compatibility and its combining marks dropped, and what
 remains outside ASCII becomes the ASCII letters MySQL weighs it as (``ø`` as ``o``,
@@ -705,7 +705,7 @@ terms carry ``NULLS FIRST`` or ``NULLS LAST`` so that NULL sorts where MySQL sor
 and trailing spaces, and a string-search column that is not ASCII ignores case and
 accents. On PostgreSQL every such column is ``COLLATE "C"``, holds ASCII text alone with
 no trailing space, and has its index on ``upper(column)``
-(:ref:`the application layout <dev_guide_benchmarks_application_layout>`), so the
+(:ref:`the application layout <dev_guide_import_db_pg_layout>`), so the
 dialect compares through ``upper()`` on both sides, giving the caller's text
 ``COLLATE "C"`` so that the database's default collation plays no part, sorts by
 ``upper(column)`` before the column, runs a regular expression with ``~*`` after
@@ -931,7 +931,7 @@ table, and one of the two equal copies is kept.
     **The server compares strings without regard to case or accent**
     (``utf8mb4_0900_ai_ci`` on MySQL, and on PostgreSQL the case- and accent-insensitive
     ICU collation of :ref:`the application layout
-    <dev_guide_benchmarks_application_layout>`), and the public API relies on it:
+    <dev_guide_import_db_pg_layout>`), and the public API relies on it:
     ``planet=saturn`` finds the row labeled ``Saturn``. Every lookup here by a string
     compares the strings' keys. **The key is the collation only for printable ASCII**:
     it folds case and accents but does not ignore what the collation ignores, such as a
