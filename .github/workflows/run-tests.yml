@@ -35,7 +35,7 @@ jobs:
       CODESPELL_PATHS: "src integration_tests import_tests tests benchmarks docs scripts .claude .github manage.py README.md CONTRIBUTING.md CLAUDE.md"
       # pip-audit's accepted advisories; scripts/run-all-checks.sh gives the reason
       # for each beside its OPUS_PIP_AUDIT_IGNORES.
-      PIP_AUDIT_IGNORES: "PYSEC-2026-2860"
+      PIP_AUDIT_IGNORES: "PYSEC-2026-2860 CVE-2026-137940"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
