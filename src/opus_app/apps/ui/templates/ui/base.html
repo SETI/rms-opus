@@ -333,7 +333,7 @@
         </div>
 
         <!-- modal dialog for the gallery views -->
-        <div id="op-metadata-detail-view" class="modal fade" role="dialog" tabbindex="-1" data-bs-backdrop="false" data-keyboard="false" aria-labelledby="op-metadata-detail-viewLabel" aria-hidden="true">
+        <div id="op-metadata-detail-view" class="modal fade" role="dialog" tabindex="-1" data-bs-backdrop="false" data-keyboard="false" aria-labelledby="op-metadata-detail-viewLabel" aria-hidden="true">
             <div class="modal-dialog modal-lg" role="document">
                 <div id="op-metadata-detail-view-content" class="modal-content">
                     <div class="op-docking-tools op-no-select">
@@ -368,7 +368,7 @@
         </div>
 
         <!--modal dialog for the metadata selector -->
-        <div id="op-select-metadata" class="modal fade" role="dialog" tabbindex="-1" data-bs-backdrop="false" aria-labelledby="op-select-metadataLabel" aria-hidden="true">
+        <div id="op-select-metadata" class="modal fade" role="dialog" tabindex="-1" data-bs-backdrop="false" aria-labelledby="op-select-metadataLabel" aria-hidden="true">
             <div class="modal-dialog modal-lg" role="document">
                 <div class="modal-content op-no-select">
                     <div class="modal-header bg-dark text-light fw-bold fs-6 py-3">
@@ -403,7 +403,6 @@
             yes_text="Yes"
             no_text="No"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -414,7 +413,6 @@
             yes_text="Yes"
             no_text="No"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -425,7 +423,6 @@
             yes_text="Yes"
             no_text="No"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -436,7 +433,6 @@
             yes_text="Overwrite"
             no_text="Append"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -447,7 +443,6 @@
             yes_text="Yes"
             no_text="No"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -458,7 +453,6 @@
             yes_text="Yes"
             no_text="No"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -468,7 +462,6 @@
             target="op-addall-warning-msg-modal"
             yes_text="OK"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -479,7 +472,6 @@
             yes_text="Yes"
             no_text="No"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -490,7 +482,6 @@
             yes_text="Yes"
             no_text="No"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -501,7 +492,6 @@
             yes_text="Yes"
             no_text="No"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -512,7 +502,6 @@
             yes_text="Yes"
             no_text="No"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -522,7 +511,6 @@
             target="op-cart-status-error-msg-modal"
             yes_text="OK"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -533,7 +521,6 @@
             yes_text="Keep Message"
             no_text="Discard Message"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -543,7 +530,6 @@
             target="op-browser-version-msg-modal"
             yes_text="OK"
             allow_close=True
-            draggable=False
         %}
         {% include "ui/confirm_modal.html" with
             id_name="op-browser-size-msg-modal"
@@ -551,7 +537,6 @@
             confirm_msg=""
             target="op-browser-size-msg-modal"
             allow_close=False
-            draggable=False
         %}
         {% include "ui/confirm_modal.html" with
             id_name="op-new-user-msg-modal"
@@ -560,7 +545,6 @@
             target="op-new-user-msg-modal"
             yes_text="OK"
             allow_close=True
-            draggable=False
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -571,7 +555,6 @@
             yes_text="Do not show again"
             no_text="Close"
             allow_close=True
-            draggable=False
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -581,7 +564,6 @@
             target="op-download-links-error-msg-modal"
             yes_text="OK"
             allow_close=True
-            draggable=False
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -592,7 +574,6 @@
             yes_text="Yes"
             no_text="No"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -603,7 +584,6 @@
             yes_text="Yes"
             no_text="No"
             allow_close=True
-            draggable=True
             close_by_keyboard="esc"
         %}
         {% include "ui/confirm_modal.html" with
@@ -613,7 +593,6 @@
             target="op-http-response-error-modal"
             yes_text="Reload OPUS"
             allow_close=False
-            draggable=True
         %}
 
         {% endblock %}
