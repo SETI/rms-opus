@@ -317,3 +317,14 @@ def test_a_file_whose_web_runs_record_no_budget_is_compared_by_its_top_level(
             _render(results)
     else:
         assert f'| `{_LANDING}` |' in _render(results)
+
+
+def test_two_files_of_one_name_keep_a_budget_each() -> None:
+    """Result files of two directories may share a name; neither's budget stands for both."""
+    name = _path('mysql', 'm1').name
+    results = [
+        (Path('first') / name, _measured('mysql', 12, top_level=24)),
+        (Path('second') / name, _measured('mysql', 24, top_level=24)),
+    ]
+    with pytest.raises(ResultError, match='differ in server_memory_budget_bytes'):
+        web_brands.check_budgets(results)

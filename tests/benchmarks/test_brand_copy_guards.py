@@ -130,6 +130,15 @@ def test_a_name_holding_a_dot_is_refused(monkeypatch: pytest.MonkeyPatch) -> Non
     assert str(raised.value).endswith(": 'a.b', 'v.w', key 'k.upper' of 'c'")
 
 
+def test_a_dump_holding_a_name_with_a_dot_is_refused_when_it_is_read() -> None:
+    """A definition file is held to the rule a schema read from MySQL is held to."""
+    plain = _FULL.tables[0]
+    dotted = dataclasses.replace(plain, keys=(Key('k.upper', False, (KeyPart('id'),)),))
+    text = dataclasses.replace(_FULL, tables=(dotted, *_FULL.tables[1:])).to_json()
+    with pytest.raises(CopyError, match=r"key 'k\.upper' of "):
+        SchemaDefinition.from_json(text)
+
+
 def test_a_definition_file_that_is_not_an_object_is_refused() -> None:
     """A JSON list, or text that is not JSON, is no definition."""
     with pytest.raises(CopyError, match='the definition is a JSON list, not an object'):
@@ -628,6 +637,7 @@ def test_verify_refuses_a_copy_whose_saved_rows_wait_before_forgetting_anything(
     assert f'schema {_DEFINITION.schema}_bench_web_saved of database' in message
     assert 'the verification is left as it was' in message
     assert 'python -m benchmarks.bench_web --brand postgresql --database' in message
+    assert 'with the other options of the run that saved them' in message
     assert events == [
         ('mysql lock', True),
         'postgresql lock',
