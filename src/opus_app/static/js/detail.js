@@ -43,11 +43,12 @@ var o_detail = {
                     }
                     break;
                 // Once the link names the archive, the click goes on to follow it.
+                // An empty types asks for every product type, current version only.
                 case "downloadData":
-                    $(this).attr("href", `/opus/__api/download/${opusId}.zip?cols=${opus.prefs.cols.join()}`);
+                    $(this).attr("href", `/opus/__api/download/${opusId}.zip?types=&cols=${opus.prefs.cols.join()}`);
                     return true;
                 case "downloadURL":
-                    $(this).attr("href", `/opus/__api/download/${opusId}.zip?urlonly=1&cols=${opus.prefs.cols.join()}`);
+                    $(this).attr("href", `/opus/__api/download/${opusId}.zip?types=&urlonly=1&cols=${opus.prefs.cols.join()}`);
                     return true;
                 case "share":
                     if (opusId) {

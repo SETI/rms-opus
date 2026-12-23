@@ -292,8 +292,7 @@ so that both "Recent Announcements" and "Message" can be vertically aligned. */
 }
 
 .op-metadata-details-edit-enabled ul:hover {
-    cursor: -webkit-grab;
-    cursor: grabbing;
+    cursor: grab;
 }
 
 .op-browse-view[data-view] {
@@ -910,8 +909,6 @@ scrolling the browse table view */
 
 .op-sort-position-indicator {
     border-radius: 0.6em;
-    -moz-border-radius: 0.6em;
-    -webkit-border-radius: 0.8em;
     color: #ffffff;
     border: 1px solid #20a8d8;
     display: inline-block;

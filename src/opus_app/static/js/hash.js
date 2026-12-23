@@ -4,7 +4,7 @@
 /* jshint nonbsp: true, nonew: true */
 /* jshint varstmt: true */
 /* jshint multistr: true */
-/* globals $ */
+/* globals $, _ */
 /* globals opus, o_utils*/
 
 /* jshint varstmt: false */
@@ -265,6 +265,20 @@ var o_hash = {
             opus.searchChanged(delay);
         }
     },
+
+    /**
+     * Update URL with full hash string, replacing the current history entry
+     * rather than adding one. Used for the scroll position, which changes
+     * continually and is not a step the user would go Back to. Scrolling calls
+     * this on every scroll event, and browsers limit how often the History API
+     * may be called (WebKit throws once the limit is passed), so the write is
+     * throttled; the trailing call writes the position scrolling stopped at.
+     * @returns {void}
+     */
+    replaceURLFromCurrentHash: _.throttle(function() {
+        let fullHashStr = o_hash.getFullHashStr();
+        window.history.replaceState(window.history.state, "", "#/" + fullHashStr);
+    }, 250),
 
     encodeSlugValue: function(slugValue) {
         /**
