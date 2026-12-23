@@ -9,9 +9,7 @@ other way -- the web application never writes an ``obs_`` table -- and the two s
 :mod:`opus_config`, :mod:`opus_support`, and their understanding of what the tables mean.
 Both run on MySQL or on PostgreSQL, whichever ``[database] brand`` names. On PostgreSQL
 the import writes each table in the layout the application reads
-(:ref:`dev_guide_import_db_pg_layout`), the same layout the benchmark harness's
-``brand_copy`` gives a copy of a MySQL import
-(:ref:`the application layout <dev_guide_benchmarks_application_layout>`).
+(:ref:`dev_guide_import_db_pg_layout`).
 
 This is the one-page map. Read it before either subsystem's chapters:
 :ref:`dev_guide_import` for the pipeline, :ref:`dev_guide_webapp` for the application.
