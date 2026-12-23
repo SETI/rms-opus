@@ -1396,3 +1396,13 @@ the parallel sequence is to be timed on PostgreSQL.
   six-importer one, exits 1 with 46 differences: the `import_process` objects, the
   rows and columns of the tables that hold mult ids, and `mult.value` for the
   spelling. Nothing else differs.
+
+*Pushed* (2026-12-22, on rfrench's word). The stage's parts do not pass the gates one
+by one: the import code, its suite, its guides and three harness modules change
+together, and that is more than 100 files. So one pull request carries the whole
+stage, and three more show the same tree in parts of at most 100 files for review
+only, each with the whole tree as its head and the tree without its part as its base.
+The first run of the test workflow on the branch found that the MySQL job's coverage
+measurement, taken alone, falls under the floor; `4a605006` has both import jobs
+measure and a third hold the floor on the two combined. The gate report's "On GitHub"
+has the figures.

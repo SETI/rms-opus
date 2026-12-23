@@ -3,7 +3,7 @@
 This is the report the import plan (`plans/2026-12-18_postgresql_import_plan.md`)
 calls for: whether an import made on PostgreSQL equals a MySQL import copied there,
 what the import costs on each brand, and what the reviews of the stage found. It
-describes the local branch `pg-import` with the web application's branch and every
+describes the branch `pg-import` with the web application's branch and every
 review fix merged (the code of commit `50f4618a`). The complete-scale runs, which
 rfrench approved on 2026-12-21, were made at `bd5043c8`, which differs from `50f4618a`
 in tests and documents only; they have a section of their own. The runs with six
@@ -140,6 +140,22 @@ interrupt (`port_evidence/import_i12/merged/README.md`).
 `bd5043c8`, which adds the test that ties `SCHEMA_VERSION` to the schema files, every
 gate passes with 6,830, and at `dc35e296`, with the harness changes of 2026-12-22,
 with 6,868.
+
+**On GitHub.** The branch was pushed on 2026-12-22 and the test workflow started on
+it by hand, since the workflows run by themselves only for pull requests into `main`.
+
+- The first run (`fe814449`) passed the import suite on PostgreSQL 16, the job's first
+  run there, and failed the MySQL job on the coverage floor alone: 76.15% against 79.
+  That job measured by itself, and the suite on MySQL does not reach the PostgreSQL
+  brand's statements.
+- So each import job now measures what the suite reaches on its own brand, and a
+  third job, Import Coverage, combines the two measurements and holds the floor
+  (`4a605006`). On the second run the MySQL job passed 272 tests with 157 skipped and
+  the PostgreSQL job 423 with 6 skipped. Alone they reach 76% and 78%; combined,
+  81.92%, and the floor is now 81 by the rule beside it in `pyproject.toml`.
+- Both runs fail the lint job's `pip-audit` step on an advisory against the installed
+  `pillow`, as the nightly run on `main` of the same day does. It is not of this work
+  and is left to its owner.
 
 The suite has not been run as an account that is not a superuser logging in as
 itself, because the harness's servers admit only the account that runs them. The
@@ -438,8 +454,6 @@ import's own machinery. `docs/user_guide_installation.rst` and
   arithmetic a budget below about 10.5 GiB does not leave room for the key builds of
   a complete-scale import; the smaller budgets' rule is unchanged.
 - A timed comparison at test scale under the restored refusal, if one is wanted.
-- The CI job that runs the import suite on PostgreSQL has never run on GitHub: the
-  stage is not pushed.
 - `benchmarks/bench_import.py` and `importdb/mysql.py` are over the 1000-line limit.
 - Six tests of the import pool fail with a worker ended abruptly when the gates run
   beside a heavy job, twice so far, and pass alone and in every other run. Not

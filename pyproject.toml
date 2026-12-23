@@ -356,7 +356,7 @@ exclude_lines = [
 # a real drop in what the import run reaches, most likely a pdsfile release changing
 # which products exist, and the answer is to find what stopped executing rather than to
 # lower the floor.
-fail_under = 79
+fail_under = 81
 
 [tool.mypy]
 strict = true
