@@ -31,8 +31,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from import_tests.tools import build_run, golden_io
-from opus_import import importdb
+from import_tests.tools import brand_sql, build_run, golden_io
+from import_tests.tools.db_credentials import open_import_db
+from opus_import.importdb.pg_layout.column_types import APPLICATION_TEXT_COLLATION, C_COLLATION
 
 if TYPE_CHECKING:
     from import_tests.tools.golden_io import DatabaseCredentials
@@ -46,8 +47,10 @@ _CARTLESS = 'carry-cartless'
 #: A session and a cart row the target holds before the carry-over, which it removes.
 _STALE = 'carry-stale'
 
-#: The character sets a release's ``cart`` identifiers may be declared in.
+#: The character sets a release's ``cart`` identifiers may be declared in on MySQL, and
+#: the collations they may compare in on PostgreSQL, which has no character set a column.
 _CHARSETS = ('ascii', 'utf8mb4')
+_COLLATIONS = (C_COLLATION.name, APPLICATION_TEXT_COLLATION.name)
 
 
 def _run_sql(credentials: DatabaseCredentials, schema: str, *statements: str) -> None:
@@ -58,7 +61,7 @@ def _run_sql(credentials: DatabaseCredentials, schema: str, *statements: str) ->
     """
     with contextlib.closing(golden_io.connect(credentials, schema)) as connection:
         with contextlib.closing(connection.cursor()) as cursor:
-            cursor.execute('SET SESSION foreign_key_checks = 0')
+            cursor.execute(brand_sql.foreign_key_checks(credentials, enabled=False))
             for statement in statements:
                 cursor.execute(statement)
         connection.commit()
@@ -82,13 +85,26 @@ def _sessions(credentials: DatabaseCredentials, schema: str) -> list[str]:
 def _identifier_charset(credentials: DatabaseCredentials, schema: str) -> str:
     """Return the character set a schema's ``cart.session_id`` is declared in."""
     rows = golden_io.query(
-        credentials,
-        None,
-        'SELECT CHARACTER_SET_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = %s '
-        "AND TABLE_NAME = 'cart' AND COLUMN_NAME = 'session_id'",
-        [schema],
+        credentials, None, brand_sql.text_identifier_class(credentials), [schema]
     )
     return str(rows[0][0])
+
+
+def _other_identifiers(credentials: DatabaseCredentials, other: str) -> str:
+    """Return the ``ALTER TABLE`` that gives the cart's identifiers the other character set
+    or collation, and a column the target's cart lacks."""
+    if brand_sql.is_postgresql(credentials):
+        collation = brand_sql.quote(credentials, other)
+        return (
+            f'ALTER TABLE cart ALTER COLUMN session_id TYPE VARCHAR(80) COLLATE {collation}, '
+            f'ALTER COLUMN opus_id TYPE VARCHAR(50) COLLATE {collation}, '
+            'ADD COLUMN carried_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP'
+        )
+    return (
+        f'ALTER TABLE cart MODIFY session_id VARCHAR(80) CHARACTER SET {other} NOT NULL, '
+        f'MODIFY opus_id VARCHAR(50) CHARACTER SET {other} NOT NULL, '
+        'ADD COLUMN carried_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP'
+    )
 
 
 def _pair(
@@ -149,14 +165,9 @@ def test_the_carry_over_moves_live_carts_to_the_targets_ids_and_repeats(
     )
     if served_charset == 'other':
         target_charset = _identifier_charset(db_credentials, new.schema)
-        other = next(charset for charset in _CHARSETS if charset != target_charset)
-        _run_sql(
-            db_credentials,
-            served.schema,
-            f'ALTER TABLE cart MODIFY session_id VARCHAR(80) CHARACTER SET {other} NOT NULL, '
-            f'MODIFY opus_id VARCHAR(50) CHARACTER SET {other} NOT NULL, '
-            'ADD COLUMN carried_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP',
-        )
+        classes = _COLLATIONS if brand_sql.is_postgresql(db_credentials) else _CHARSETS
+        other = next(charset for charset in classes if charset != target_charset)
+        _run_sql(db_credentials, served.schema, _other_identifiers(db_credentials, other))
         assert _identifier_charset(db_credentials, served.schema) == other
     planted = _cart(db_credentials, served.schema)
     for _ in range(2):
@@ -246,18 +257,11 @@ def test_expiry_is_judged_in_utc_whatever_the_sessions_time_zone(
         'INSERT INTO cart (session_id, obs_general_id, opus_id, recycled) VALUES '
         f"('carry-soon', 900011, '{kept}', 0), ('carry-just-gone', 900012, '{kept}', 0)",
     )
-    db = importdb.get_db(
-        'MySQL',
-        db_credentials.host,
-        '',
-        new.schema,
-        db_credentials.user,
-        db_credentials.password,
-        bulk_load=False,
-    )
+    db = open_import_db(db_credentials, new.schema, bulk_load=False)
     try:
         with db.conn.cursor() as cursor:
-            cursor.execute(f"SET SESSION time_zone = '{time_zone}'")
+            cursor.execute(brand_sql.set_time_zone(db_credentials, time_zone))
+        brand_sql.end_implicit_transaction(db_credentials, db.conn)
         db.carry_over_sessions(served.schema)
     finally:
         db.close()

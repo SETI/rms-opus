@@ -21,7 +21,13 @@ from typing import TYPE_CHECKING, Any
 
 from benchmarks import pg_server, web_postgresql
 from benchmarks.app_servers import ServerError
-from benchmarks.bench_server import MY_CNF_TEMPLATE, MysqlServer, query, server_environment
+from benchmarks.bench_server import (
+    MY_CNF_TEMPLATE,
+    MysqlServer,
+    query,
+    require_sized_pool,
+    server_environment,
+)
 from benchmarks.import_scenarios import holdings_for
 from benchmarks.pg_server import PG_CONF_TEMPLATE
 from benchmarks.results import BRANDS, RESULTS_DIR, Label, append_runs, load_result
@@ -146,10 +152,12 @@ def hold_server(server: MysqlServer, *, app_cold_only: bool) -> contextlib.ExitS
 
     The server's web-runs lock is held shared (`MysqlServer.web_runs_held`), so no
     generation switch runs meanwhile. A command making every pass is the server's user:
-    it starts the server if it is down, and stops it on exit if so. An app-cold-only
+    it starts the server if it is down, and stops it on exit if so; and since its db-cold
+    passes restart the server after its environment is recorded, a running server must
+    have the buffer pool those restarts give it (`require_sized_pool`). An app-cold-only
     command shares the server with another process, an incremental update say, so it
-    needs the server running already and never stops it, since stopping it would stop
-    that process's work.
+    needs the server running already and never stops or restarts it, since that would
+    stop that process's work.
 
     Parameters:
         server: The owned server.
@@ -160,7 +168,8 @@ def hold_server(server: MysqlServer, *, app_cold_only: bool) -> contextlib.ExitS
 
     Raises:
         ServerError: If an app-cold-only command finds the server down, a generation
-            switch holds the lock, or the server cannot be started.
+            switch holds the lock, the server cannot be started, or a command making
+            every pass finds a buffer pool its restarts would change.
     """
     if app_cold_only and not server.is_running():
         raise ServerError(
@@ -173,6 +182,7 @@ def hold_server(server: MysqlServer, *, app_cold_only: bool) -> contextlib.ExitS
         stack.enter_context(server.web_runs_held(exclusive=False))
         if not app_cold_only:
             stack.enter_context(server.running())
+            require_sized_pool(server)
     except BaseException:
         stack.close()
         raise

@@ -470,7 +470,7 @@ Properties worth relying on:
   consumer receives a value already known to be one of the two.
   :mod:`opus_app.settings` dispatches on it blind, through two-entry maps of engine and
   connection; :func:`opus_import.importdb.get_db` re-checks anyway and raises for
-  anything it does not implement, which is PostgreSQL. With the PostgreSQL brand the
+  any other. With the PostgreSQL brand the
   loader also refuses an empty ``database`` or ``schema``, although ``database`` has a
   default: PostgreSQL connects to the database and names the schema on the connection.
 

@@ -9,6 +9,10 @@
 # OPUS_DB_HOST. Nothing here knows the name of any machine, and with no dump directory
 # configured there is nowhere to write, which it says.
 #
+# With OPUS_DB_BRAND PostgreSQL in deploy.env the database is a schema of the database
+# OPUS_DB_DATABASE names, and it writes pg_dump's archive of that schema,
+# <dump name>.dump (database/_postgresql.sh).
+#
 # Both run scripts, run_full_opus_import.sh and run_incremental_opus_update.sh, call it
 # through copy_database_to_peer (import_and_deploy/_copy_database_to_peer.sh) at their end
 # when OPUS_DB_DUMP_DIR names a directory, and load_db.sh after it when OPUS_PEER_DB_HOST
@@ -35,6 +39,15 @@ DATABASE=$1
 SQLDUMP="${OPUS_DB_DUMP_DIR}/${2:-$1}.sql"
 
 mkdir -p "${OPUS_DB_DUMP_DIR}"
+
+if [[ ${OPUS_DB_BRAND} == PostgreSQL ]]; then
+    source "${SCRIPT_DIR}/_postgresql.sh"
+    DUMP_FILE="${OPUS_DB_DUMP_DIR}/${2:-$1}.dump"
+    echo "Dumping schema ${DATABASE} of ${OPUS_DB_DATABASE} from ${OPUS_DB_HOST} to ${DUMP_FILE}"
+    postgresql_password_file
+    dump_postgresql_schema "${DATABASE}" "${DUMP_FILE}"
+    exit 0
+fi
 
 echo "Dumping ${DATABASE} from ${OPUS_DB_HOST} to ${SQLDUMP}"
 # The password reaches mysqldump on its command line, where `ps` can see it for as

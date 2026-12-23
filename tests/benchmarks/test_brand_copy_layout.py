@@ -23,20 +23,12 @@ from benchmarks.brand_copy._layout import (
     ICU_LEVEL1_COLLATION_FAILURE,
     MULT_ID_FAILURE,
     ApplicationLayout,
-    ColumnClass,
-    classify,
     integer_text,
     search_fields,
     stored_text_problems,
     stored_text_statement,
 )
-from benchmarks.brand_copy._pg_schema import index_statement, key_expression, upper_twins
-from benchmarks.brand_copy._pg_types import (
-    APPLICATION_TEXT_COLLATION,
-    column_type,
-    mult_id_type,
-    mult_id_types,
-)
+from benchmarks.brand_copy._pg_layout import copy_layout, described_column
 from benchmarks.brand_copy._values import TableDigest, canonical_value
 from benchmarks.brand_copy._verify import (
     IndexShape,
@@ -47,9 +39,18 @@ from benchmarks.brand_copy._verify import (
     postgres_structure_problems,
 )
 from benchmarks.pg_dialect import TextProfile
+from opus_import.importdb.pg_layout.column_types import (
+    APPLICATION_TEXT_COLLATION,
+    ColumnClass,
+    column_class,
+)
+from opus_import.importdb.pg_layout.model import SearchRole
+from opus_import.importdb.pg_layout.statements import column_type_clause, index_statement
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from opus_import.importdb.pg_layout.layout import IndexLayout, SchemaLayout
 
 
 def _column(name: str, column_type: str, **fields: Any) -> Column:
@@ -156,6 +157,17 @@ def _layout(tmp_path: Path) -> ApplicationLayout:
     return ApplicationLayout.read(_dump(tmp_path), _FULL)
 
 
+_EMPTY_PROFILE = TextProfile.from_json(json.dumps({'schema': 's', 'tables': {}}))
+
+
+def _laid_out(
+    layout: ApplicationLayout | None, definition: SchemaDefinition = _FULL
+) -> SchemaLayout:
+    """Lay a definition out in the application layout, or in ``C`` for None."""
+    roles = None if layout is None else layout.search_roles()
+    return copy_layout(definition, roles=roles, profile=_EMPTY_PROFILE)
+
+
 # Where a column's class comes from.
 
 
@@ -259,12 +271,12 @@ def test_each_column_falls_in_its_class(
     column: Column, flags: dict[str, bool], expected: ColumnClass | None
 ) -> None:
     """The class rules, a mult field's text column first."""
-    found = classify(
-        column,
-        string_search=flags.get('string_search', False),
-        mult_id=flags.get('mult_id', False),
-    )
-    assert found is expected
+    role = None
+    if flags.get('mult_id', False):
+        role = SearchRole.MULT
+    elif flags.get('string_search', False):
+        role = SearchRole.STRING
+    assert column_class(described_column(column, role)) is expected
 
 
 def _collated(name: str, collation: str) -> Column:
@@ -367,42 +379,30 @@ def test_mult_text_without_a_mult_table_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_mult_column_takes_the_type_of_mult_id(tmp_path: Path) -> None:
-    """``smallint unsigned`` ids up to 500 fit ``smallint``."""
+    """``smallint unsigned`` ids are ``smallint``, and so is the mult field's column."""
     layout = _layout(tmp_path)
-    assert column_type('s', _CASSINI, _CASSINI.column('rev_no'), layout=layout) == 'smallint'
-    assert mult_id_types(layout) == {'obs_mission_cassini.rev_no': 'smallint'}
+    rev_no = _laid_out(layout).table('obs_mission_cassini').column('rev_no')
+    assert column_type_clause('s', rev_no) == 'smallint'
+    assert layout.mult_id_types() == {'obs_mission_cassini.rev_no': 'smallint'}
 
 
-@pytest.mark.parametrize(
-    ('largest', 'expected'),
-    [(None, 'smallint'), (40_000, 'integer'), (3_000_000_000, 'bigint'), (2**63, 'numeric(20,0)')],
-    ids=['none', 'one-step', 'two-steps', 'past-bigint'],
-)
-def test_a_mult_column_larger_than_any_id_widens_as_far_as_it_needs(
-    tmp_path: Path, largest: int | None, expected: str
-) -> None:
-    """The narrowest type at least as wide as ``mult.id``'s that holds the largest value."""
-    layout = dataclasses.replace(
-        _layout(tmp_path), mult_id_largest={'obs_mission_cassini.rev_no': largest}
-    )
-    assert mult_id_type(layout) == expected
+def test_a_mult_column_takes_a_wider_id_type(tmp_path: Path) -> None:
+    """The type is ``mult.id``'s declared width's, whatever the ids it holds."""
+    mult = dataclasses.replace(_MULT, columns=(_column('id', 'int unsigned'), _text('value')))
+    definition = _definition(_PARAM_INFO, _OBS_ROWS, _CASSINI, mult)
+    layout = ApplicationLayout.read(_dump(tmp_path, definition), definition)
+    assert layout.mult_id_types() == {'obs_mission_cassini.rev_no': 'integer'}
 
 
-def test_a_mult_column_keeps_a_wider_id_type(tmp_path: Path) -> None:
-    """Small values keep the type ``mult.id`` needs for its own ids."""
-    mult = dataclasses.replace(_MULT, integer_maxima={'id': 40_000})
-    layout = dataclasses.replace(_layout(tmp_path), mult=mult)
-    assert mult_id_type(layout) == 'integer'
-
-
-def test_a_mult_value_no_integer_type_holds_is_refused_by_column(tmp_path: Path) -> None:
-    """Past ``numeric(20,0)`` the load has no type to give, and names the column."""
+@pytest.mark.parametrize('largest', [32_768, 2**63], ids=['past-smallint', 'past-bigint'])
+def test_a_mult_value_past_the_id_type_is_refused_by_column(tmp_path: Path, largest: int) -> None:
+    """No column widens past ``mult.id``'s type; the load names the column instead."""
     layout = dataclasses.replace(
         _layout(tmp_path),
-        mult_id_largest={'obs_mission_cassini.rev_no': 10**20, 'obs_pds.x': 7},
+        mult_id_largest={'obs_mission_cassini.rev_no': largest, 'obs_pds.x': 7},
     )
     with pytest.raises(CopyError, match=r'and obs_mission_cassini\.rev_no holds a value larger'):
-        mult_id_types(layout)
+        layout.mult_id_types()
 
 
 def test_a_mult_column_is_read_back_as_its_digits() -> None:
@@ -430,15 +430,17 @@ def test_the_layout_types_each_column_by_its_class(
     tmp_path: Path, table: Table, column: str, expected: str
 ) -> None:
     """``C`` or the created ICU collation by class, and ``timestamptz``."""
-    layout = _layout(tmp_path)
-    assert column_type('s', table, table.column(column), layout=layout) == expected
+    laid_out = _laid_out(_layout(tmp_path)).table(table.name)
+    assert column_type_clause('s', laid_out.column(column)) == expected
 
 
 def test_without_a_layout_a_date_and_time_has_no_zone() -> None:
     """A ``timestamp`` maps like a ``datetime`` in the single-collation layout."""
     column = _column('ts', 'timestamp(3)', datetime_precision=3)
     assert column.kind == 'datetime'
-    assert column_type('s', _CASSINI, column) == 'timestamp(3) without time zone'
+    table = _table('times', (_ID, column))
+    laid_out = _laid_out(None, _definition(table, views=())).table('times')
+    assert column_type_clause('s', laid_out.column('ts')) == 'timestamp(3) without time zone'
 
 
 def test_the_created_collation_is_icu_level1_nondeterministic() -> None:
@@ -459,15 +461,14 @@ def test_every_key_on_a_c_upper_column_gets_a_twin_whatever_the_profile(tmp_path
             Key('label', False, (KeyPart('label'),)),
         ),
     )
-    layout = _layout(tmp_path)
-    empty = TextProfile.from_json(json.dumps({'schema': 's', 'tables': {}}))
-    twins = upper_twins(empty, files, layout)
-    assert [(key.name, columns) for key, columns in twins] == [('opus_id', frozenset({'opus_id'}))]
-    assert index_statement('s', files, twins[0][0], upper_columns=twins[0][1]) == (
-        'CREATE INDEX "obs_general_rows__opus_id__upper" ON "s"."obs_general_rows" '
+    definition = _definition(_PARAM_INFO, files, _CASSINI, _MULT)
+    twins = _laid_out(_layout(tmp_path), definition).table(files.name).upper_twins
+    assert [twin.twin_of for twin in twins] == ['obs_general_rows__opus_id__label__idx']
+    assert index_statement('s', files.name, twins[0]) == (
+        'CREATE INDEX "obs_general_rows__opus_id__label__idx__upper" ON "s"."obs_general_rows" '
         '((upper("opus_id")) ASC, "label" ASC)'
     )
-    assert upper_twins(empty, files) == []
+    assert _laid_out(None, definition).table(files.name).upper_twins == ()
 
 
 _PREFIXED = _table(
@@ -480,36 +481,40 @@ _PREFIXED = _table(
 )
 
 
+_PREFIXED_DEFINITION = _definition(_PARAM_INFO, _OBS_ROWS, _CASSINI, _MULT, _PREFIXED)
+
+
+def _prefixed_twins(tmp_path: Path) -> tuple[IndexLayout, ...]:
+    """Return the ``upper()`` twins the layout gives ``obs_pds``."""
+    layout = ApplicationLayout.read(_dump(tmp_path, _PREFIXED_DEFINITION), _PREFIXED_DEFINITION)
+    return _laid_out(layout, _PREFIXED_DEFINITION).table(_PREFIXED.name).upper_twins
+
+
 def test_a_prefix_key_twins_on_upper_of_its_prefix(tmp_path: Path) -> None:
     """``upper()`` wraps ``left()``, the other parts kept as they are."""
-    layout = _layout(tmp_path)
-    layout = dataclasses.replace(
-        layout, classes={**layout.classes, 'obs_pds.opus_id': ColumnClass.C_UPPER}
-    )
-    empty = TextProfile.from_json(json.dumps({'schema': 's', 'tables': {}}))
-    twins = dict(upper_twins(empty, _PREFIXED, layout))
-    key = _PREFIXED.keys[0]
-    assert twins[key] == frozenset({'opus_id'})
-    assert index_statement('s', _PREFIXED, key, upper_columns=twins[key]) == (
-        'CREATE INDEX "obs_pds__opus_id__upper" ON "s"."obs_pds" '
+    twin = _prefixed_twins(tmp_path)[0]
+    assert index_statement('s', _PREFIXED.name, twin) == (
+        'CREATE INDEX "obs_pds__opus_id__n__idx__upper" ON "s"."obs_pds" '
         '((upper(left("opus_id", 10))) ASC, "n" ASC)'
     )
 
 
 def test_a_twin_of_a_unique_key_is_not_unique(tmp_path: Path) -> None:
-    """Upper-casing can make distinct values equal, so the twin enforces nothing."""
-    key = _PREFIXED.keys[1]
-    statement = index_statement('s', _PREFIXED, key, upper_columns=frozenset({'opus_id'}))
-    assert statement.startswith('CREATE INDEX "obs_pds__unique_opus_id__upper" ON')
-    assert index_statement('s', _PREFIXED, key).startswith('CREATE UNIQUE INDEX')
-
-
-def test_a_twin_matches_the_catalogs_printing_of_its_key() -> None:
-    """Quoting, the ``text`` cast and the keyword ``left`` aside, each position must match."""
-    keys = tuple(
-        key_expression(_PREFIXED, part, upper_columns=frozenset({'opus_id'}))
-        for part in _PREFIXED.keys[0].parts
+    """Upper-casing can make distinct values equal, so the twin enforces nothing, and the
+    key it twins stays unique in the same layout."""
+    layout = ApplicationLayout.read(_dump(tmp_path, _PREFIXED_DEFINITION), _PREFIXED_DEFINITION)
+    laid_out = _laid_out(layout, _PREFIXED_DEFINITION).table(_PREFIXED.name)
+    assert index_statement('s', _PREFIXED.name, laid_out.upper_twins[1]).startswith(
+        'CREATE INDEX "obs_pds__opus_id__key__upper" ON'
     )
+    assert index_statement('s', _PREFIXED.name, laid_out.indexes[1]).startswith(
+        'CREATE UNIQUE INDEX "obs_pds__opus_id__key" ON'
+    )
+
+
+def test_a_twin_matches_the_catalogs_printing_of_its_key(tmp_path: Path) -> None:
+    """Quoting, the ``text`` cast and the keyword ``left`` aside, each position must match."""
+    keys = tuple(part.expression() for part in _prefixed_twins(tmp_path)[0].parts)
     printed = IndexShape('btree', ('upper("left"(opus_id::text, 10))', 'n'))
     assert index_definition_problems({'t': keys}, {'t': printed}) == []
 
@@ -536,12 +541,11 @@ def test_a_twin_matches_the_catalogs_printing_of_its_key() -> None:
     ],
     ids=['positions', 'no-upper', 'prefix', 'method'],
 )
-def test_a_twin_of_another_definition_is_named(shape: IndexShape, expected: str) -> None:
+def test_a_twin_of_another_definition_is_named(
+    tmp_path: Path, shape: IndexShape, expected: str
+) -> None:
     """The name alone does not pass a twin."""
-    keys = tuple(
-        key_expression(_PREFIXED, part, upper_columns=frozenset({'opus_id'}))
-        for part in _PREFIXED.keys[0].parts
-    )
+    keys = tuple(part.expression() for part in _prefixed_twins(tmp_path)[0].parts)
     assert index_definition_problems({'t': keys}, {'t': shape}) == [
         f'postgresql: index t {expected}'
     ]
@@ -657,7 +661,7 @@ def _record(layout: ApplicationLayout, **changes: Any) -> dict[str, Any]:
     record = {
         **layout.to_record(),
         'collations': {'c_upper': _C, 'icu_level1': _ICU},
-        'mult_id_types': mult_id_types(layout),
+        'mult_id_types': layout.mult_id_types(),
         'dump': 'x',
     }
     record.update(changes)
@@ -679,7 +683,7 @@ def _catalog(
         else:
             columns[key] = {'type': 'timestamptz', 'collation': None}
     columns.update(changes or {})
-    return PostgresCatalog(columns=columns, index_methods={'t__PRIMARY': 'btree'})
+    return PostgresCatalog(columns=columns, index_methods={'t__pkey': 'btree'})
 
 
 def test_a_copy_laid_out_as_its_dump_says_has_no_problem(tmp_path: Path) -> None:
@@ -765,7 +769,7 @@ class _Indexes:
         """Answer from the catalog asked."""
         if 'pg_index' in self.asked:
             return [
-                (name, 'upper' not in name and 'PRIMARY' in name, True, 'btree', [])
+                (name, not name.endswith('__upper') and name.endswith('__pkey'), True, 'btree', [])
                 for name in self.indexes
             ]
         if 'pg_views' in self.asked:
@@ -776,10 +780,9 @@ class _Indexes:
 def test_verify_expects_the_layouts_twins(tmp_path: Path) -> None:
     """A copy in the layout lacking a ``c_upper`` twin is reported."""
     layout = _layout(tmp_path)
-    empty = TextProfile.from_json(json.dumps({'schema': 's', 'tables': {}}))
-    names = [f'{t.name}__PRIMARY' for t in _FULL.tables] + ['obs_general_rows__opus_id']
-    problems = postgres_structure_problems(_Indexes(names), 'db', _FULL, empty, layout)  # type: ignore[arg-type]  # a catalog stand-in
-    assert problems == ['postgresql: no index obs_general_rows__opus_id__upper']
+    names = [f'{t.name}__pkey' for t in _FULL.tables] + ['obs_general_rows__opus_id__idx']
+    problems = postgres_structure_problems(_Indexes(names), 'db', _FULL, _EMPTY_PROFILE, layout)  # type: ignore[arg-type]  # a catalog stand-in
+    assert problems == ['postgresql: no index obs_general_rows__opus_id__idx__upper']
 
 
 # The command line.

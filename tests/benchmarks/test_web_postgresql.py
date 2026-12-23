@@ -178,6 +178,16 @@ def test_a_copy_in_the_application_layout_is_described(monkeypatch: pytest.Monke
     assert environment['served_schema'] == SCHEMA
     assert set(environment['not_applicable']) >= {'server_counters', 'statements'}
     assert set(environment['replaced_steps']) == {'reset_search_tables', 'database_restart'}
+    assert environment['replaced_steps']['reset_search_tables'].endswith(
+        "a run on PostgreSQL runs no step of the side's opus_import"
+    )
+
+
+def test_a_promotion_is_not_run_since_no_step_of_the_sides_import_is() -> None:
+    """Its reason says so, as the result records it and the refused option names it."""
+    assert web_postgresql.NOT_APPLICABLE['promotion_carts'].endswith(
+        "a run on PostgreSQL runs no step of the side's opus_import"
+    )
 
 
 @pytest.mark.parametrize(

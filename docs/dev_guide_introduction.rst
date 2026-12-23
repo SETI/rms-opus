@@ -251,12 +251,11 @@ Trigger
 Runtime and dependencies
 ------------------------
 
-OPUS needs **Python 3.12 or later** and **MySQL 8.0.19 or later**. The import
-pipeline's database backend is written against an abstraction
-(:mod:`opus_import.importdb`) that keeps room for another brand, but MySQL is the only
-brand it writes. The web application runs on MySQL or on PostgreSQL, the second
-against a copy of an import in :ref:`the application layout
-<dev_guide_benchmarks_application_layout>`.
+OPUS needs **Python 3.12 or later** and **MySQL 8.0.19 or later** or **PostgreSQL 16
+or later**. The import pipeline's database backend is written against an abstraction
+(:mod:`opus_import.importdb`) that each brand implements, and the web application
+renders the SQL that differs through a dialect of each brand
+(:mod:`opus_app.apps.tools.sql_dialect`); ``[database] brand`` chooses for both.
 
 The dependencies worth knowing about before reading any code:
 

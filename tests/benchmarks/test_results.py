@@ -488,3 +488,104 @@ def test_a_label_is_checked_before_the_runs_exist(
     with pytest.raises(ResultError, match='generation_update was'):
         results.require_appendable(label, other)
     assert (tmp_path / label.file_name).read_text() == before
+
+
+#: The import measurement of a MySQL import outside its scope, and of one in it.
+_IMPORT_UNSCOPED = {'server_scope_memory_max_bytes': None}
+_IMPORT_SCOPED = {'server_scope_memory_max_bytes': 24 << 30}
+
+
+@pytest.mark.parametrize(
+    ('first', 'then'), [(_IMPORT_UNSCOPED, _IMPORT_SCOPED), (_IMPORT_SCOPED, _IMPORT_UNSCOPED)]
+)
+def test_scoped_and_unscoped_imports_are_refused_within_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: dict[str, Any], then: dict[str, Any]
+) -> None:
+    """A later import outside the scope cannot leave the earlier scope's limit standing."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-21', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, {'import_measurement': first}, [_run('import')])
+    with pytest.raises(ResultError, match=r'import_measurement was .* and is now'):
+        results.append_runs(label, {'import_measurement': then}, [_run('import')])
+
+
+def test_an_import_measurement_is_refused_beside_imports_that_recorded_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The earlier imports' scope is unknown, so it is not this one."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-21', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, {'git_sha': 'abc'}, [_run('import')])
+    with pytest.raises(ResultError, match='import_measurement was None and is now'):
+        results.append_runs(
+            label, {'git_sha': 'abc', 'import_measurement': _IMPORT_SCOPED}, [_run('import')]
+        )
+
+
+def test_web_runs_share_a_file_with_imports_of_any_measurement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A web run records no import measurement, and leaves the imports' standing."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-21', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, {'import_measurement': _IMPORT_UNSCOPED}, [_run('import')])
+    path = results.append_runs(label, {'web_measurement': _SCOPED}, [_run()])
+    assert json.loads(path.read_text())['environment']['import_measurement'] == _IMPORT_UNSCOPED
+
+
+def _settings(pool: str, infile: str = 'ON') -> dict[str, Any]:
+    """Return the server settings a MySQL command records, with the given buffer pool."""
+    return {'server_settings': {'innodb_buffer_pool_size': pool, 'local_infile': infile}}
+
+
+def test_runs_on_another_buffer_pool_size_are_refused_within_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server started in its scope has a smaller pool than one started without it."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-22', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, _settings('16106127360'), [_run('import')])
+    with pytest.raises(
+        ResultError,
+        match="server setting innodb_buffer_pool_size was '16106127360' and is now '19327352832'",
+    ):
+        results.append_runs(label, _settings('19327352832'), [_run()])
+
+
+def test_other_server_settings_may_change_within_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the settings `PINNED_SERVER_SETTINGS` names hold a file to one value."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-22', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, _settings('16106127360', 'OFF'), [_run('import')])
+    path = results.append_runs(label, _settings('16106127360', 'ON'), [_run()])
+    recorded = json.loads(path.read_text())['environment']['server_settings']
+    assert recorded['local_infile'] == 'ON'
+
+
+def test_results_of_two_buffer_pool_sizes_are_not_comparable() -> None:
+    """A before and an after on two pool sizes measured two servers."""
+    with pytest.raises(
+        ResultError,
+        match="differ in innodb_buffer_pool_size: '16106127360' and '19327352832'",
+    ):
+        results.check_comparable(
+            {'environment': _settings('16106127360')}, {'environment': _settings('19327352832')}
+        )
+
+
+@pytest.mark.parametrize(
+    'after',
+    [
+        _settings('16106127360', 'OFF'),
+        {'server_settings': {'shared_buffers': '1GB'}},
+        {},
+    ],
+    ids=['one-pool', 'one-records-none', 'no-settings'],
+)
+def test_results_on_one_buffer_pool_size_or_without_one_are_comparable(
+    after: dict[str, Any],
+) -> None:
+    """A pool size only one of them records is no difference."""
+    assert results.differing_settings(_settings('16106127360'), after) == []

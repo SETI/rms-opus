@@ -72,9 +72,10 @@ python -m pip install --upgrade pip 2>&1
 # exactly, generate a constraints file from a known-good server --
 # `python -m pip freeze > constraints.txt` inside its opus_venv -- and pass it here
 # with `-c constraints.txt`; the deploy does not maintain one, because the floors in
-# the distribution's own metadata are what this project supports.
+# the distribution's own metadata are what this project supports. An installation that
+# serves from PostgreSQL takes the distribution's postgresql extra, the driver.
 source ${IMPORT_SCRIPT_DIR}/_version_spec.sh
-python -m pip install "$(opus_requirement "${OPUS_VERSION_SPEC:-}")" 2>&1
+python -m pip install "$(opus_requirement "${OPUS_VERSION_SPEC:-}" "${OPUS_DB_BRAND}")" 2>&1
 
 # The memcached client. It is not a dependency of the distribution -- OPUS runs
 # without it, on Django's per-process local-memory cache -- but a server wants the

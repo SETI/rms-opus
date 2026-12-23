@@ -352,8 +352,8 @@ class WebBench:
     def reset_search_tables(self) -> None:
         """Empty the search tables before a scenario.
 
-        On MySQL the side's own reset option empties them; on PostgreSQL, whose import
-        refuses the side's option, the harness does
+        On MySQL the side's own reset option empties them; on PostgreSQL, where a run
+        makes no step of the side's ``opus_import``, the harness does
         (`benchmarks.web_postgresql.PostgresWeb.reset_search_tables`).
         """
         if self.postgres is None:
@@ -366,7 +366,8 @@ class WebBench:
 
         On PostgreSQL the copy's row is restamped the same way
         (`benchmarks.web_postgresql.PostgresWeb.restamp_version`); a copy without one is
-        refused, since only the import, which refuses PostgreSQL, writes one.
+        refused, since only the side's ``opus_import --write-schema-version`` writes one,
+        and a run on PostgreSQL makes no step of the side's ``opus_import``.
 
         Returns:
             The side's version, or None for a side whose code has none.

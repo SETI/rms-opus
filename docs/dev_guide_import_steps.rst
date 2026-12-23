@@ -254,9 +254,11 @@ live. In order:
     key checks on, so ``cart``'s cascading foreign key removes the cart rows that name its
     observations, and in one its served rows are retired at the pending generation and
     only rows that generation added are deleted; it is imported through
-    :func:`~opus_import.steps.do_import.import_one_bundle` with the checks off
-    (:meth:`~opus_import.importdb.super.ImportDBSuper.foreign_keys_unchecked`), which
-    validation's orphan count stands in for; and it is marked ``done``, or ``failed``
+    :func:`~opus_import.steps.do_import.import_one_bundle` inside
+    :meth:`~opus_import.importdb.connection.ImportDBConnection.foreign_keys_unchecked`,
+    which on MySQL turns the checks off, validation's orphan count standing in for them,
+    and on PostgreSQL leaves them on, every row checked as it is written
+    (:ref:`dev_guide_import_db_foreign_key_checks`); and it is marked ``done``, or ``failed``
     when it logged an error, unless ``--ignore-errors``. Deleting first is what makes
     importing a bundle again, in the same invocation or a later one, replace it rather
     than load a second copy. A bundle whose import fails stops the loop, leaving the ones
@@ -291,7 +293,7 @@ registration's lock, so it waits for a registration in progress, whose new rows 
 locking read passes over until they commit, and claims once more before the importer
 exits. Before the first claim, an importer whose schema has no registry waits the same
 way, reads the table names from the server again
-(:meth:`~opus_import.importdb.super.ImportDBSuper.forget_table_names`), and fails with a
+(:meth:`~opus_import.importdb.catalog.ImportDBCatalog.forget_table_names`), and fails with a
 message naming ``--register-bundles`` if there is still none. A bundle whose import
 raises or logs an error has its rows deleted while it is still ``importing`` under the
 importer, its registry row held on a second connection, so no claim and no plain
@@ -358,7 +360,8 @@ table's creation commits on its own, and then, in one transaction:
   estimate, room for a bundle that has grown and for an index row that gives several
   observations, and ``first_id`` is where the last registered range ends, so the ranges
   ascend in ``bundle_number`` order. A range that would pass ``obs_general.id``'s
-  largest value refuses the registration;
+  largest value (:meth:`~opus_import.importdb.super.ImportDBSuper.largest_integer`)
+  refuses the registration;
 * leaves the bundles it holds as they are, unless the caller asks for them back, which
   ``--import`` does: a ``done`` or ``failed`` one returns to ``pending``, and an
   ``importing`` one refuses the registration;
@@ -389,7 +392,7 @@ take the numbers its order gives.
 
 **Every move between states is conditional** on the state the bundle is expected to be
 in, by an ``UPDATE`` whose condition names it
-(:meth:`~opus_import.importdb.super.ImportDBSuper.conditional_update`), so that two
+(:meth:`~opus_import.importdb.rows.ImportDBRows.conditional_update`), so that two
 processes never both hold one bundle. A queue importer takes a bundle only from
 ``pending`` (:func:`~opus_import.bundle_registry.claim_bundle`), and ``--import`` takes
 one it names from any state but ``importing``
@@ -498,9 +501,11 @@ logs that every table has every key and does nothing -- which is what it finds a
 append into tables that already have them, while a table the append created is keyed
 here. It then adds them in three phases:
 
-1. **The plain keys**, grouped per table into ``ALTER TABLE ... ADD KEY ..., ADD KEY
-   ...`` statements, run for different tables at once over ``[import] index_workers``
-   connections (:meth:`~opus_import.importdb.super.ImportDBSuper.build_indexes`), as
+1. **The plain keys**, grouped per table into statements by the database brand
+   (:meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.add_keys_statements`;
+   the MySQL brand's are ``ALTER TABLE ... ADD KEY ..., ADD KEY ...``), run for
+   different tables at once over ``[import] index_workers``
+   connections (:meth:`~opus_import.importdb.index_build.ImportDBIndexBuild.build_indexes`), as
    :mod:`opus_import.cli` resolved it against the ceiling
    (:ref:`dev_guide_import_running_parallelism`) -- ``"max"`` is the ceiling itself. The
    list includes a plain key on every foreign-key column no other key leads, so the
@@ -722,7 +727,7 @@ every append runs it again. It has three parts, in this order:
    leads with the id. A pinned field keeps every row its list gives, since the list is
    the intended set of choices; the absent value the import adds to a pinned field whose
    list has none, under
-   :data:`~opus_import.steps.do_import_mult.PINNED_ABSENT_ID`, is deleted once no
+   :func:`~opus_import.steps.do_import_mult.pinned_absent_id`, is deleted once no
    observation holds it, and an import that needs it again adds it under the same id.
    Any other deleted id is never handed out again: a new value takes the next id of the
    field's counter, ``mult_field.last_id``, which only goes up.
@@ -755,10 +760,12 @@ The three auxiliary tables and the dictionary are rebuilt on a schema the web
 application may be serving -- the code-only deploy rebuilds all of them on the live
 database -- so none of them is ever dropped and refilled in place. Each step builds its
 table as ``<table>__new``, fills it while the live table goes on answering, and swaps it
-in with one ``RENAME TABLE`` that moves the live table aside to ``<table>__old`` and the
-new one into its place. MySQL applies the whole statement atomically, so a reader finds
-each table as it was or as it now is, never missing and never partly filled. The
-``__old`` table is dropped afterwards.
+in with one rename that moves the live table aside to ``<table>__old`` and the new one
+into its place: one ``RENAME TABLE`` on MySQL, which applies the whole statement
+atomically, and on PostgreSQL one transaction renaming each table and the objects named
+from it (:ref:`dev_guide_import_db_postgresql`). A reader finds each table as it was or as
+it now is, never missing and never partly filled. The ``__old`` table is dropped
+afterwards.
 
 :func:`~opus_import.table_swap.rebuild_tables_by_swap` is the one entry point. It takes a
 set of tables, parents first, and a fill function, and:
@@ -775,7 +782,7 @@ set of tables, parents first, and a fill function, and:
    with statistics that mislead the optimizer, and the queries that read it, validation
    among them, are planned from those statistics;
 5. swaps the whole set in with one rename
-   (:meth:`~opus_import.importdb.mysql.ImportDBMySQL.rename_tables_atomically`), then
+   (:meth:`~opus_import.importdb.catalog.ImportDBCatalog.rename_tables_atomically`), then
    drops the ``__old`` tables.
 
 The dictionary is the set that needs step 2: ``contexts`` and ``definitions`` swap
@@ -1324,7 +1331,7 @@ Importing every observation one primary index file describes.
 :class:`~opus_import.steps.do_import_index.TableRowSink`
     Where the import's own process sends each finished row, by table. A table's rows are
     loaded as soon as ``[import] transaction_rows`` of them are waiting
-    (:meth:`~opus_import.importdb.super.ImportDBSuper.bulk_load_rows`), so the import
+    (:meth:`~opus_import.importdb.bulk_load.ImportDBBulkLoad.bulk_load_rows`), so the import
     holds at most that many rows of a table at once rather than a whole index's. A
     surface geometry row arrives under its body's category and waits with
     ``obs_surface_geometry_target``'s rows
@@ -1333,9 +1340,14 @@ Importing every observation one primary index file describes.
     (:func:`~opus_import.list_junctions.junction_rows`), from the row's final values, so
     the junction table holds the ids the JSON column holds whichever process computed
     the row. :meth:`~opus_import.steps.do_import_index.TableRowSink.finish` loads what is
-    still waiting, table by table in the order walked, then the junction tables. Tables
-    therefore load in no fixed order relative to one another during the index, which the foreign keys tolerate because a bundle loads with
-    their checks off (:ref:`dev_guide_import_steps_do_import`). An index that fails
+    still waiting, table by table in the order walked, then the junction tables. On
+    MySQL, which loads a bundle with foreign key checks off
+    (:ref:`dev_guide_import_steps_do_import`), each table loads alone, so tables load in
+    no fixed order relative to one another during the index. PostgreSQL keeps the checks
+    on (:attr:`~opus_import.importdb.connection.ImportDBConnection.keeps_foreign_keys_checked`),
+    so there the rows waiting for each table a table's foreign keys reference are loaded
+    before that table's, and a child's row never reaches the server before its parent's
+    (:ref:`dev_guide_import_db_foreign_key_checks`). An index that fails
     partway is taken back by
     :meth:`~opus_import.steps.do_import_index.TableRowSink.discard`, which deletes every
     table's rows from the first one the sink loaded to the end of the bundle's range: by
@@ -1434,7 +1446,7 @@ it inherited is ever closed or flushed on its way out, and its initializer is th
 place it deals with it:
 
 * every database connection the import's process had open is let go of without a byte
-  sent on it (:func:`~opus_import.importdb.super.close_inherited_connections`): every
+  sent on it (:func:`~opus_import.importdb.connection.close_inherited_connections`): every
   :class:`~opus_import.importdb.super.ImportDBSuper` instance registers itself when
   created, and the worker closes each one's socket descriptor with :func:`os.close`,
   which leaves the import's session untouched, then keeps the instance referenced for the
@@ -1554,12 +1566,13 @@ A value is stored as a string, and an absent value (None) as the empty string. A
 the field lacks takes the next id of the field's counter, ``mult_field.last_id``, which
 holds the highest id the counter has handed out in the field, or -1 before the first, so
 a field's first value is 0. The id is taken in a short transaction of its own
-(:meth:`~opus_import.importdb.super.ImportDBSuper.increment_counter`, run again on a
+(:meth:`~opus_import.importdb.rows.ImportDBRows.increment_counter`, run again on a
 deadlock), which locks the counter's row for one statement and reads no ``MAX``. A
 value that would need an id above
-:data:`~opus_import.steps.do_import_mult.MAX_MULT_ID` (the largest ``smallint
-unsigned``) raises :exc:`~opus_import.steps.do_import_mult.MultIdOverflowError`, whose
-message names the field.
+:func:`~opus_import.steps.do_import_mult.largest_mult_id` (the largest value of
+``mult.id``'s type: 65,535 on MySQL, a ``smallint unsigned``, and 32,767 on PostgreSQL,
+a ``smallint``) raises :exc:`~opus_import.steps.do_import_mult.MultIdOverflowError`,
+whose message names the field.
 
 **A value the field already holds** keeps its stored row. In an unpinned field, when
 the incoming label, display, pin, grouping or group pin differs from the stored one and
@@ -1570,7 +1583,7 @@ points at ``mult_overrides`` as the way to change the stored presentation.
 **A value outside a pinned list** is an error, logged once a run, which fails the
 bundle. The row is given the id of the field's absent value, so a run with
 ``--ignore-errors`` carries on. A list with no absent value has one added, labeled
-``N/A``, under :data:`~opus_import.steps.do_import_mult.PINNED_ABSENT_ID`, the largest
+``N/A``, under :func:`~opus_import.steps.do_import_mult.pinned_absent_id`, the largest
 id, which no ``mult_options`` entry may give; so a value a later release adds to the list
 never lands on it, and finalization deletes it once no observation holds it.
 

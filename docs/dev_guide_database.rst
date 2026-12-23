@@ -8,9 +8,9 @@ reads it, and neither one knows anything about the other: they share this schema
 their only other common ground is :mod:`opus_config` and :mod:`opus_support`. That makes
 it the thing to understand first, which is why it comes before both of them here.
 
-It is one MySQL schema, which the import writes; the web application also runs on a
-PostgreSQL copy of it, in :ref:`the application layout
-<dev_guide_benchmarks_application_layout>`. Observation metadata lives in the ``obs_*``
+It is one schema, which the import writes: a MySQL database, or a schema of a PostgreSQL
+database in the layout the PostgreSQL brand gives each table
+(:ref:`dev_guide_import_db_pg_layout`). Observation metadata lives in the ``obs_*``
 tables, one row per observation and one table per group of fields the user interface
 offers as a "Constraints" menu; the enumerated values those rows point at live in the
 ``mult`` table, beside ``mult_field`` and ``mult_group``; and a handful of auxiliary

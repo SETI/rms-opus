@@ -22,12 +22,13 @@ are deleted and loaded again, and ids are handed out from the highest present.
 from __future__ import annotations
 
 import difflib
+import functools
 import re
 from typing import TYPE_CHECKING
 
 import pytest
 
-from import_tests.tools import build_run, fixture_layout, golden_io, run_logs
+from import_tests.tools import brand_sql, build_run, fixture_layout, golden_io, run_logs
 
 if TYPE_CHECKING:
     from import_tests.tools.build_run import ImportRun
@@ -223,11 +224,12 @@ def test_a_dropped_column_still_holds_what_it_is_derived_from(
     database, where it costs nothing to store.
     """
     expression, parameters = DERIVATIONS[table, column]
+    q = functools.partial(brand_sql.quote, db_credentials)
+    same = brand_sql.null_safe_equal(db_credentials, q(column), expression)
     rows = golden_io.query(
         db_credentials,
         main_run.schema,
-        f'SELECT `{column}`, {expression} FROM `{table}` '
-        f'WHERE NOT (`{column}` <=> {expression}) LIMIT 5',
+        f'SELECT {q(column)}, {expression} FROM {q(table)} WHERE NOT ({same}) LIMIT 5',
         [*parameters, *parameters],
     )
     assert rows == []
@@ -242,7 +244,8 @@ def test_the_derivation_check_is_looking_at_rows(
     A comparison over no rows passes, and would go on passing if the import stopped
     writing the table entirely.
     """
-    rows = golden_io.query(db_credentials, main_run.schema, f'SELECT COUNT(*) FROM `{table}`')
+    quoted = brand_sql.quote(db_credentials, table)
+    rows = golden_io.query(db_credentials, main_run.schema, f'SELECT COUNT(*) FROM {quoted}')
     assert int(rows[0][0]) > 0
 
 

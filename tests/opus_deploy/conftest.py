@@ -91,6 +91,28 @@ def write_recorder(path: Path, calls: Path, body: str = '') -> None:
     path.chmod(0o755)
 
 
+def _write_deployed_installation(
+    deployed: Path, *, schema: str | None, settings: dict[str, str], release: str
+) -> None:
+    """Write the installation being served: a virtualenv stand-in and its ``opus.toml``.
+
+    Parameters:
+        deployed: The ``deployed`` directory of the OPUS directory.
+        schema: The schema its ``opus.toml`` names, or None for none.
+        settings: Further keys of its ``opus.toml``, each written as ``<key> = "<value>"``.
+        release: The rms-opus release its interpreter reports.
+    """
+    (deployed / 'opus_venv' / 'bin').mkdir(parents=True)
+    (deployed / 'opus_venv' / 'bin' / 'activate').write_text(':\n', encoding='utf-8')
+    deployed_python = deployed / 'opus_venv' / 'bin' / 'python'
+    deployed_python.write_text(f'#!/bin/sh\necho {shlex.quote(release)}\n', encoding='utf-8')
+    deployed_python.chmod(0o755)
+    deployed_lines = [f'{key} = "{value}"\n' for key, value in settings.items()]
+    if schema is not None:
+        deployed_lines.append(f'schema = "{schema}"\n')
+    (deployed / 'opus.toml').write_text(''.join(deployed_lines), encoding='utf-8')
+
+
 def run_deploy(
     tmp_path: Path,
     script: str,
@@ -101,9 +123,11 @@ def run_deploy(
     web_service_active: bool = True,
     deploy_env: dict[str, str] | None = None,
     deployed_schema: str | None = 'served',
+    deployed_settings: dict[str, str] | None = None,
     deployed_release: str = '3.25.0',
     check_refusal: str = '',
     failing_sudo: str | None = None,
+    fresh_root: bool = False,
 ) -> tuple[int, str, list[str]]:
     """Run a deploy script with its helpers stubbed and its commands faked.
 
@@ -121,9 +145,13 @@ def run_deploy(
         web_service_active: What the fake ``systemctl is-active`` answers. It is not
             recorded.
         deploy_env: Further variables the stand-in ``deploy.env`` sets, beside
-            ``OPUS_DIR`` and the two services (`WEB_SERVICE`, `CACHE_SERVICE`).
+            ``OPUS_DIR``, the two services (`WEB_SERVICE`, `CACHE_SERVICE`), and
+            ``OPUS_DB_BRAND`` and ``OPUS_DB_DATABASE`` as the reader exports them for a
+            ``deploy.env`` that names no brand.
         deployed_schema: The schema the deployed installation's ``opus.toml`` names, or
             None for an ``opus.toml`` that names none.
+        deployed_settings: Further keys of the deployed installation's ``opus.toml``,
+            each written as ``<key> = "<value>"``.
         deployed_release: The rms-opus release the deployed installation's own
             interpreter reports; empty for one that cannot report it.
         check_refusal: Why the fake ``opus_import --check`` says the action would be
@@ -131,6 +159,9 @@ def run_deploy(
             run.
         failing_sudo: The arguments, joined by spaces, for which the fake ``sudo`` exits
             1, as sudo does when its password is mistyped; every other call exits 0.
+        fresh_root: Whether the OPUS directory does not exist yet, as before the first
+            deploy into an installation root; when it does not, the three settings of
+            the deployed installation above are not used.
 
     Returns:
         The script's status, everything it printed, and each faked command it ran, as its
@@ -141,21 +172,19 @@ def run_deploy(
     chain = tmp_path / 'chain'
     scripts.write_scripts(chain)
     helpers = chain / 'import_and_deploy'
-    deployed = opus_dir(tmp_path) / 'deployed'
-    (deployed / 'opus_venv' / 'bin').mkdir(parents=True)
-    (deployed / 'opus_venv' / 'bin' / 'activate').write_text(':\n', encoding='utf-8')
-    deployed_python = deployed / 'opus_venv' / 'bin' / 'python'
-    deployed_python.write_text(
-        f'#!/bin/sh\necho {shlex.quote(deployed_release)}\n', encoding='utf-8'
-    )
-    deployed_python.chmod(0o755)
-    (deployed / 'opus.toml').write_text(
-        '' if deployed_schema is None else f'schema = "{deployed_schema}"\n', encoding='utf-8'
-    )
+    if not fresh_root:
+        _write_deployed_installation(
+            opus_dir(tmp_path) / 'deployed',
+            schema=deployed_schema,
+            settings=deployed_settings or {},
+            release=deployed_release,
+        )
     settings = {
         'OPUS_DIR': str(opus_dir(tmp_path)),
         'OPUS_WEB_SERVICE': WEB_SERVICE,
         'OPUS_CACHE_SERVICE': CACHE_SERVICE,
+        'OPUS_DB_BRAND': 'MySQL',
+        'OPUS_DB_DATABASE': '',
         **(deploy_env or {}),
     }
     (helpers / '_read_deploy_env.sh').write_text(

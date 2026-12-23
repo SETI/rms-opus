@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from benchmarks import compare
+from benchmarks import compare, results
 from benchmarks.results import ResultError
 
 
@@ -298,12 +298,24 @@ def test_skipped_steps_are_printed_under_the_table() -> None:
     assert 'Steps the before side does not have: write_schema_version.' in table
 
 
-@pytest.mark.parametrize('key', compare.MATCHING_ENVIRONMENT_KEYS)
+@pytest.mark.parametrize('key', results.MATCHING_ENVIRONMENT_KEYS)
 def test_results_measured_differently_are_refused(key: str) -> None:
     """Two server models, ownerships, cache backends, brands or user counts are not compared."""
     before = _result([{'a_s': 1.0}], environment={key: 'one'})
     after = _result([{'a_s': 1.0}], environment={key: 'two'})
     with pytest.raises(ResultError, match=f'differ in {key}'):
+        compare.render(before, after, None)
+
+
+def test_results_on_two_buffer_pool_sizes_are_refused() -> None:
+    """A MySQL server started in its memory scope and one started without it are two servers."""
+    before = _result(
+        [{'a_s': 1.0}], environment={'server_settings': {'innodb_buffer_pool_size': '1'}}
+    )
+    after = _result(
+        [{'a_s': 1.0}], environment={'server_settings': {'innodb_buffer_pool_size': '2'}}
+    )
+    with pytest.raises(ResultError, match='differ in innodb_buffer_pool_size'):
         compare.render(before, after, None)
 
 

@@ -53,10 +53,11 @@ all come from the configuration file, and the keys it uses are:
    * - ``[import] log_file``, ``debug_log_file``
      - The run's own info and debug logs.
    * - ``[import] bulk_load``, ``scratch_dir``, ``transaction_rows``
-     - How the observation rows are written: whether with ``LOAD DATA LOCAL INFILE``
-       (true by default), where its scratch files go (the system temporary directory by
-       default), and the most rows to a transaction (100,000 by default). See
-       :ref:`dev_guide_import_db_bulk_load`.
+     - How the observation rows are written: whether bulk loaded (true by default),
+       with ``LOAD DATA LOCAL INFILE`` on MySQL and ``COPY ... FROM STDIN`` on
+       PostgreSQL; where MySQL's scratch files go (the system temporary directory by
+       default; PostgreSQL writes none); and the most rows to a transaction (100,000 by
+       default). See :ref:`dev_guide_import_db_bulk_load`.
    * - ``[import] workers``, ``worker_rows``
      - How the observations of an index are computed: in how many processes (1 by
        default, the import's own process with no pool), and how many index rows one
@@ -64,8 +65,8 @@ all come from the configuration file, and the keys it uses are:
        :ref:`dev_guide_import_running_parallelism`.
    * - ``[import] index_workers``, ``server_tmpdir``
      - How finalization builds the secondary indexes: on how many tables at once (1 by
-       default), and in which directory on the database server's host the server sorts
-       them (the server's own setting by default). See
+       default), and in which directory on the MySQL server's host the server sorts
+       them (the server's own setting by default; PostgreSQL does not read it). See
        :ref:`dev_guide_import_steps_create_indexes`.
    * - ``[import] cpu_fraction``
      - The ceiling neither ``workers`` nor ``index_workers`` may exceed: the share of the
@@ -809,7 +810,7 @@ To see what a run *would* do without touching anything::
     opus_import --read-only --do-it-all COISS_2002
 
 **Without holdings**, the pipeline can still be exercised end to end against the
-checked-in mini-holdings fixture, which needs a MySQL server and nothing else::
+checked-in mini-holdings fixture, which needs a MySQL or PostgreSQL server and nothing else::
 
     pytest import_tests
 

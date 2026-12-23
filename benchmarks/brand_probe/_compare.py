@@ -4,7 +4,7 @@
 text profile, one way of connecting and one memory limit read from the servers' scopes
 are compared, and among them PostgreSQL sessions of one database and text collation,
 whose planner variants of one name set the same settings, and MySQL sessions of one MySQL
-copy (`check_sessions`).
+copy and one buffer pool size (`check_sessions`).
 
 **Verdicts.** A statement's rows are judged per part (a read's rows, or a build's
 ``SELECT`` alone) and per PostgreSQL variant, over every successful execution of every
@@ -34,13 +34,13 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from benchmarks.brand_probe._script import MYSQL, POSTGRESQL, Part
 from benchmarks.brand_probe._session import BASELINE, PASSES, RUN_KIND
 from benchmarks.pg_dialect import FLAG_ORDER
-from benchmarks.results import ResultError, load_result
+from benchmarks.results import ResultError, load_result, pinned_settings
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -86,6 +86,8 @@ class SessionRun:
         details: The run's details.
         started_at: When it started.
         load_average_1m: The load average then.
+        settings: The `benchmarks.results.PINNED_SERVER_SETTINGS` its file's environment
+            records, each None where it records none.
     """
 
     path: Path
@@ -94,6 +96,7 @@ class SessionRun:
     details: Mapping[str, Any]
     started_at: str
     load_average_1m: float
+    settings: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -133,6 +136,7 @@ def load_sessions(paths: Sequence[Path]) -> list[SessionRun]:
                     details=run['details'],
                     started_at=str(run.get('started_at', '')),
                     load_average_1m=float(run.get('load_average_1m', 0.0)),
+                    settings=pinned_settings(content['environment']),
                 )
             )
     return sessions
@@ -166,7 +170,8 @@ def check_sessions(sessions: Sequence[SessionRun]) -> None:
             two profiles, two ways of connecting in a warm pass, or two memory limits;
             the PostgreSQL sessions timed two databases or two text collations, or name
             two settings of one planner variant; the MySQL sessions timed two MySQL
-            copies; or the sessions timed two verified dumps (`dump_identity`), or some
+            copies, or ran with two buffer pool sizes (a session whose file records none
+            beside one whose file records one included); or the sessions timed two verified dumps (`dump_identity`), or some
             record which dump they timed and others do not.
     """
     for brand in (MYSQL, POSTGRESQL):
@@ -190,6 +195,7 @@ def check_sessions(sessions: Sequence[SessionRun]) -> None:
     )
     mysql = [session for session in sessions if session.brand == MYSQL]
     _one(mysql, lambda session: session.details.get('mysql_copy'), 'the MySQL copy timed')
+    _one(mysql, lambda session: sorted(session.settings.items()), 'the MySQL server settings')
     names = {name for session in postgresql for name in session.details.get('variants', {})}
     for name in sorted(names):
         holding = [s for s in postgresql if name in s.details.get('variants', {})]

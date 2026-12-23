@@ -9,6 +9,11 @@ imports slowly and searches from disk. This chapter describes the settings that 
 OPUS, what each one does for it, and how to tell whether the indexes the database carries
 are the ones its traffic reads.
 
+**This chapter is MySQL's.** What a PostgreSQL server needs -- the release, ICU, the
+account and the database -- and what the import leaves to its settings are in
+:ref:`user_guide_installation_postgresql`; the import sets none of the server's memory or
+parallelism there.
+
 One server can import and serve at once, or the import can run on one server and the
 database be copied to another that serves it, which the deploy chain's ``database/``
 scripts do (:ref:`user_guide_deployment`).

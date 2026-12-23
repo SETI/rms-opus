@@ -153,7 +153,13 @@ class MysqlTarget:
 
         Returns:
             What `benchmarks.bench_server.server_environment` records.
+
+        Raises:
+            ServerError: If the server's buffer pool is not the one its cold starts
+                (`cold_start`) give it, so the pool recorded would not be the one timed
+                (`benchmarks.bench_server.require_sized_pool`).
         """
+        bench_server.require_sized_pool(self.server)
         return bench_server.server_environment(self.server)
 
     @staticmethod

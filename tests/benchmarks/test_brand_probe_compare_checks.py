@@ -1,13 +1,15 @@
 """What a probe comparison refuses to set side by side, and what it says of one-sided figures."""
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from benchmarks.bench_server import GIB
 from benchmarks.brand_probe import compare_sessions, render, rows_verdict
-from benchmarks.brand_probe._compare import check_sessions
-from benchmarks.brand_probe._session import BASELINE, COLD, WARM
+from benchmarks.brand_probe._compare import check_sessions, load_sessions
+from benchmarks.brand_probe._session import BASELINE, COLD, RUN_KIND, WARM
 from benchmarks.results import ResultError
 from tests.benchmarks.test_brand_probe_compare import (
     BUILD,
@@ -143,3 +145,49 @@ def test_the_builds_table_shows_the_build_and_its_select_timed(tmp_path: Path) -
         if line.startswith(f'| `{BUILD}` |')
     ]
     assert [row[1:4] for row in rows] == [['build', '20', '1'], ['select', '40', '1']]
+
+
+def _session_file(path: Path, details: dict[str, Any], pool: int | None) -> Path:
+    """Write a result file of one session, its environment recording `pool` if given."""
+    settings = {} if pool is None else {'innodb_buffer_pool_size': pool}
+    run = {
+        'kind': RUN_KIND,
+        'index': 0,
+        'started_at': '2026-12-16T00:00:00+00:00',
+        'load_average_1m': 0.5,
+        'metrics': {},
+        'samples': {},
+        'details': details,
+    }
+    content = {'format': 1, 'environment': {'server_settings': settings}, 'runs': [run]}
+    path.write_text(json.dumps(content), encoding='utf-8')
+    return path
+
+
+def _files(tmp_path: Path, pools: list[int | None]) -> list[Path]:
+    """Write MySQL sessions run with `pools` and a PostgreSQL session recording none."""
+    paths = [
+        _session_file(tmp_path / f'mysql_{n}.json', _details('mysql', Path('m')), pool)
+        for n, pool in enumerate(pools)
+    ]
+    return [*paths, _session_file(tmp_path / 'pg.json', _details('postgresql', Path('p')), None)]
+
+
+def test_mysql_sessions_of_one_buffer_pool_are_compared(tmp_path: Path) -> None:
+    """The PostgreSQL session records no pool, which is not a difference."""
+    sessions = load_sessions(_files(tmp_path, [15 * GIB, 15 * GIB]))
+    assert [dict(session.settings) for session in sessions[:2]] == [
+        {'innodb_buffer_pool_size': 15 * GIB}
+    ] * 2
+    check_sessions(sessions)
+
+
+@pytest.mark.parametrize(
+    'pools', [[15 * GIB, 18 * GIB], [15 * GIB, None]], ids=['two-pools', 'one-unrecorded']
+)
+def test_mysql_sessions_of_two_buffer_pools_are_refused(
+    tmp_path: Path, pools: list[int | None]
+) -> None:
+    """A pool is a different cache, so their timings are not of one server."""
+    with pytest.raises(ResultError, match='the sessions differ in the MySQL server settings'):
+        check_sessions(load_sessions(_files(tmp_path, pools)))

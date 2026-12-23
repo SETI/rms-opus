@@ -31,20 +31,24 @@
 #   --codespell            Run codespell only
 #   --pymarkdown           Run PyMarkdown scan only
 #   --import-tests         ALSO run the import suite. Opt-in and never part of a
-#                          default run: it needs a reachable MySQL server, which no
-#                          other check does, and is the slowest check. Combined
+#                          default run: it needs a reachable MySQL or PostgreSQL
+#                          server, which no other check does, and is the slowest
+#                          check. Combined
 #                          with a --* flag it is added to that selection; on its own
 #                          it is added to the full run.
 #   -h, --help             Show this help message
 #
 # Environment:
 #   VENV or VENV_PATH        Path to virtualenv (default: $PROJECT_ROOT/venv)
-#   OPUS_TEST_DB_HOST/_USER/_PASSWORD   Where --import-tests finds MySQL. The suite
-#                            reads them itself, as a set: any one of them set makes
-#                            the environment the source and the others default to
-#                            root with no password on 127.0.0.1. With none of them
-#                            set it reads the OPUS_CONFIG file instead, which this
-#                            script points at the CI dummy unless you exported one.
+#   OPUS_TEST_DB_HOST/_USER/_PASSWORD/_BRAND/_DATABASE   Where --import-tests finds
+#                            its server. The suite reads them itself, as a set: any
+#                            one of them set makes the environment the source and the
+#                            others default to MySQL, as root with no password, on
+#                            127.0.0.1. _BRAND PostgreSQL with _DATABASE naming an
+#                            existing database runs it on PostgreSQL. With none of
+#                            them set it reads the OPUS_CONFIG file instead, which
+#                            this script points at the CI dummy unless you exported
+#                            one.
 #   CLEANUP_GRACE_PERIOD     Seconds to wait for graceful shutdown (default: 5)
 #
 #   Pytest coverage minimum: configure fail_under in coverage config (e.g.
@@ -494,7 +498,7 @@ run_code_checks() {
     # in run-tests.yml runs `pytest import_tests --cov`, and
     # [tool.coverage.report] fail_under is that run's own floor. Measuring the
     # holdings-free unit suite alone against that floor would fail a healthy
-    # tree, and this script has to stay runnable without a MySQL server, which
+    # tree, and this script has to stay runnable without a database server, which
     # import_tests needs.
     if [ "$RUN_PYTEST" = true ] && [ "$ENABLE_PYTEST" = true ]; then
         print_info "Running pytest (-n ${PYTEST_WORKERS})..."
@@ -510,11 +514,11 @@ run_code_checks() {
     # The import suite, opt-in because it is the one check needing a server. The bare
     # form, no coverage: that is the everyday one, and the coverage
     # form is two commands belonging to the Import Tests job. It finds its server itself,
-    # from OPUS_TEST_DB_HOST/_USER/_PASSWORD or, with none of those set, from the
+    # of either brand, from the OPUS_TEST_DB_* variables or, with none of those set, from the
     # OPUS_CONFIG file -- which is the CI dummy above unless the caller exported one,
     # and that file's credentials are dummies.
     if [ "$RUN_IMPORT_TESTS" = true ] && [ "$ENABLE_IMPORT_TESTS" = true ]; then
-        print_info "Running pytest import_tests (needs a reachable MySQL)..."
+        print_info "Running pytest import_tests (needs a reachable database server)..."
         if python -m pytest -q import_tests; then
             print_success "Import tests passed"
         else

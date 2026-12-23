@@ -31,22 +31,16 @@ from typing import TYPE_CHECKING, Any
 from benchmarks.bench_server import query, quote_identifier
 from benchmarks.brand_copy._definition import UTC_SESSION
 from benchmarks.brand_copy._dump import stream_rows
-from benchmarks.brand_copy._layout import (
+from benchmarks.brand_copy._pg_layout import copy_layout
+from benchmarks.brand_copy._pg_types import COLLATION_COLUMNS, collation_definition
+from benchmarks.brand_copy._values import TableDigest
+from benchmarks.pg_dialect import quote_identifier as pg_quote
+from opus_import.importdb.pg_layout.column_types import (
     ICU_LEVEL1_COLLATION,
     ICU_LEVEL1_LOCALE,
     ColumnClass,
 )
-from benchmarks.brand_copy._pg_schema import index_name, key_expression, primary_key, upper_twins
-from benchmarks.brand_copy._pg_types import (
-    COLLATION_COLUMNS,
-    collation_definition,
-    mult_id_type,
-    mult_id_types,
-    pg_name,
-    qualified,
-)
-from benchmarks.brand_copy._values import TableDigest
-from benchmarks.pg_dialect import quote_identifier as pg_quote
+from opus_import.importdb.pg_layout.names import qualified
 
 if TYPE_CHECKING:
     from benchmarks.bench_server import MysqlServer
@@ -286,7 +280,8 @@ def key_text(expression: str) -> str:
     function takes text; none of that changes what is indexed.
 
     Parameters:
-        expression: A key expression, as the load writes it (`key_expression`) or as
+        expression: A key expression, as the layout writes it
+            (`opus_import.importdb.pg_layout.layout.IndexPart.expression`) or as
             ``pg_get_indexdef`` prints it.
 
     Returns:
@@ -301,7 +296,8 @@ def index_definition_problems(
     """Check that each index found is a B-tree on the key expressions its load built.
 
     Parameters:
-        expected: Each index's key expressions in order (`key_expression`), by name.
+        expected: Each index's key expressions in order
+            (`opus_import.importdb.pg_layout.layout.IndexPart.expression`), by name.
         found: Each index the catalog holds, by name; one not found is left to the check
             of missing indexes.
 
@@ -333,11 +329,11 @@ def postgres_structure_problems(
 ) -> list[str]:
     """Check that the PostgreSQL copy has every index, constraint and view the load makes.
 
-    Every key of the dump must be an index under the name the load gives it (`index_name`),
-    a unique key a unique one; each ``upper()`` twin the profile or the layout calls for
-    (`upper_twins`) must exist as a B-tree indexing, at each position, what the load gave
-    that position (`index_definition_problems`); each foreign key must be a validated
-    constraint, and each view must exist; every index must be valid.
+    The layout the load gave the dump (`benchmarks.brand_copy._pg_layout.copy_layout`)
+    names every object: each of its indexes must exist under its name, a unique one
+    unique; each ``upper()`` twin must exist as a B-tree indexing, at each position, what
+    the layout gives that position (`index_definition_problems`); each foreign key must
+    be a validated constraint, and each view must exist; every index must be valid.
 
     Parameters:
         server: The owned PostgreSQL server, running.
@@ -382,13 +378,15 @@ def postgres_structure_problems(
     unique: set[str] = set()
     plain: set[str] = set()
     twins: dict[str, tuple[str, ...]] = {}
-    for table in definition.tables:
-        for key in (primary_key(table), *table.keys):
-            (unique if key.unique else plain).add(index_name(table, key))
-        for key, columns in upper_twins(profile, table, layout):
-            twins[index_name(table, key, upper=True)] = tuple(
-                key_expression(table, part, upper_columns=columns) for part in key.parts
-            )
+    laid_out = copy_layout(
+        definition, roles=None if layout is None else layout.search_roles(), profile=profile
+    )
+    for table in laid_out.tables:
+        unique.add(table.primary_key_name)
+        for index in table.indexes:
+            (unique if index.unique else plain).add(index.name)
+        for twin in table.upper_twins:
+            twins[twin.name] = tuple(part.expression() for part in twin.parts)
     plain |= set(twins)
     problems = _missing('postgresql', 'index', unique | plain, set(indexes))
     problems += index_definition_problems(twins, shapes)
@@ -400,9 +398,7 @@ def postgres_structure_problems(
     problems += [
         f'postgresql: index {name} is not valid' for name in sorted(indexes) if not indexes[name][1]
     ]
-    expected_foreign = {
-        pg_name(fk.name) for table in definition.tables for fk in table.foreign_keys
-    }
+    expected_foreign = {foreign.name for table in laid_out.tables for foreign in table.foreign_keys}
     problems += _missing('postgresql', 'foreign key', expected_foreign, set(foreign))
     problems += [
         f'postgresql: foreign key {name} is not validated'
@@ -480,13 +476,8 @@ def collation_problems(found: list[dict[str, Any]], record: dict[str, Any] | Non
 #: The PostgreSQL type of a ``timestamptz`` column, as ``pg_type`` names it.
 TIMESTAMPTZ_TYPE = 'timestamptz'
 
-#: The ``pg_type`` name of each integer type `mult_id_type` gives.
-PG_TYPE_NAMES = {
-    'smallint': 'int2',
-    'integer': 'int4',
-    'bigint': 'int8',
-    'numeric(20,0)': 'numeric',
-}
+#: The ``pg_type`` name of each integer type a ``mult_id`` column can take.
+PG_TYPE_NAMES = {'smallint': 'int2', 'integer': 'int4', 'bigint': 'int8'}
 
 
 @dataclass
@@ -582,7 +573,7 @@ def application_layout_problems(
     gives them now, and each text class's collation as `expected_collations` describes it;
     each ``c_upper`` and ``icu_level1`` column must have its class's recorded collation, as
     the catalog defines it; each ``timestamptz`` column must be ``timestamptz``; each
-    ``mult_id`` column the integer type `mult_id_type` gives, which the load recorded
+    ``mult_id`` column the integer type of ``mult.id``, which the load recorded
     (``mult_id_types``); and every
     index must be a B-tree. The ``upper()`` twins are checked with the other indexes
     (`postgres_structure_problems`), and the stored text by
@@ -601,7 +592,7 @@ def application_layout_problems(
     """
     if record is None:
         return []
-    expected_record = {**layout.to_record(), 'mult_id_types': mult_id_types(layout)}
+    expected_record = {**layout.to_record(), 'mult_id_types': layout.mult_id_types()}
     problems = [
         f'postgresql: its load recorded {name} {record.get(name)!r}, the dump gives {value!r}; '
         'reload it'
@@ -644,7 +635,7 @@ def application_layout_problems(
                     f'postgresql: {key} is {column["type"]}, its class needs {TIMESTAMPTZ_TYPE}'
                 )
         elif found is ColumnClass.MULT_ID:
-            expected_type = PG_TYPE_NAMES.get(mult_id_type(layout))
+            expected_type = PG_TYPE_NAMES.get(str(layout.mult_id_type))
             if column['type'] != expected_type:
                 problems.append(
                     f'postgresql: {key} is {column["type"]}, its class needs {expected_type}'

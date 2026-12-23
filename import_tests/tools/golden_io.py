@@ -3,7 +3,7 @@
 `import_tests.tools.make_mini_goldens` writes a table through this module and the tests
 read and compare through it, so the two agree on the format by construction rather than
 by convention. It also holds the small amount of raw database access the suite needs,
-over the same MySQLdb driver the import itself uses.
+over the driver of the brand the credentials name (`import_tests.tools.brand_sql`).
 
 From an empty database the import is deterministic: row ids are handed out in table
 order from the highest id already present. So a golden drops or reorders only what is
@@ -43,8 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import MySQLdb
-
+from import_tests.tools import brand_sql
 from opus_import import generations, import_util, list_junctions, mult_fields
 from opus_support import collation_key
 
@@ -163,20 +162,28 @@ def holds_observations(header: Sequence[str]) -> bool:
 
 @dataclass(frozen=True)
 class DatabaseCredentials:
-    """How to reach the MySQL server a run imports into.
+    """How to reach the database server a run imports into.
 
     Attributes:
         host: The server's host name. Use an address rather than ``localhost``: MySQLdb
             reads ``localhost`` as a request for a Unix socket, which exists on a
-            developer's machine and not beside a CI service container.
-        user: A user allowed to create and drop databases, because each run creates its
-            own schema.
+            developer's machine and not beside a CI service container. For PostgreSQL,
+            libpq's host, which may be the directory of the server's socket.
+        user: A user allowed to create and drop schemas, because each run creates its
+            own.
         password: That user's password.
+        brand: The server's brand, ``MySQL`` or ``PostgreSQL``, as
+            `opus_import.importdb.get_db` reads it. The suite's import runs and its own
+            statements (`import_tests.tools.brand_sql`) go to that brand.
+        database: The database a PostgreSQL connection opens, in which a run creates its
+            schemas; MySQL has none.
     """
 
     host: str
     user: str
     password: str
+    brand: str = 'MySQL'
+    database: str = ''
 
 
 def connect(credentials: DatabaseCredentials, schema: str | None) -> Any:
@@ -188,18 +195,12 @@ def connect(credentials: DatabaseCredentials, schema: str | None) -> Any:
             creating or dropping a database needs.
 
     Returns:
-        The open connection. The caller closes it. The return type is deliberately
-        untyped: the driver's stubs annotate neither ``cursor()`` nor the connection
-        methods, so a precise type here would only move the same suppression to every
-        call site.
+        The open connection (`import_tests.tools.brand_sql.connect`). The caller closes
+        it. The return type is deliberately untyped: the drivers' stubs annotate neither
+        ``cursor()`` nor the connection methods, so a precise type here would only move
+        the same suppression to every call site.
     """
-    if schema is None:
-        return MySQLdb.connect(
-            host=credentials.host, user=credentials.user, passwd=credentials.password
-        )
-    return MySQLdb.connect(
-        host=credentials.host, user=credentials.user, passwd=credentials.password, db=schema
-    )
+    return brand_sql.connect(credentials, schema)
 
 
 def execute(
@@ -213,13 +214,16 @@ def execute(
     Parameters:
         credentials: How to reach the server.
         schema: The schema to run it in, or None.
-        statement: The SQL to run.
+        statement: The SQL to run, its identifiers quoted as MySQL quotes them
+            (`import_tests.tools.brand_sql.requoted`).
         parameters: The values to bind; with none, the statement is sent as written.
     """
     connection = connect(credentials, schema)
     try:
         cursor = connection.cursor()
-        cursor.execute(statement, parameters if parameters else None)
+        cursor.execute(
+            brand_sql.requoted(credentials, statement), parameters if parameters else None
+        )
         connection.commit()
     finally:
         connection.close()
@@ -236,17 +240,19 @@ def query(
     Parameters:
         credentials: How to reach the server.
         schema: The schema to run it in, or None.
-        statement: The SQL to run.
+        statement: The SQL to run, its identifiers quoted as MySQL quotes them
+            (`import_tests.tools.brand_sql.requoted`).
         parameters: The values to bind.
 
     Returns:
-        The rows, as the driver returned them.
+        The rows, as the driver returned them; none for a statement that returns no
+        rows.
     """
     connection = connect(credentials, schema)
     try:
         cursor = connection.cursor()
-        cursor.execute(statement, parameters)
-        return list(cursor.fetchall())
+        cursor.execute(brand_sql.requoted(credentials, statement), parameters)
+        return [] if cursor.description is None else list(cursor.fetchall())
     finally:
         connection.close()
 
@@ -334,10 +340,10 @@ def _primary_key(credentials: DatabaseCredentials, schema: str, table: str) -> l
     rows = query(
         credentials,
         None,
-        'SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE '
-        'WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND CONSTRAINT_NAME = %s '
-        'ORDER BY ORDINAL_POSITION',
-        [schema, generations.physical_table_name(table), 'PRIMARY'],
+        brand_sql.primary_key_query(credentials),
+        brand_sql.primary_key_parameters(
+            credentials, schema, generations.physical_table_name(table)
+        ),
     )
     return [str(row[0]) for row in rows]
 
@@ -415,11 +421,12 @@ def _mult_values(credentials: DatabaseCredentials, schema: str) -> dict[tuple[st
     that differ only in case or accent, and which spelling the merged row keeps is the
     first one met, which with several importers is the order they met them in.
     """
+    mult, mult_field = (brand_sql.quote(credentials, t) for t in (_MULT_TABLE, _MULT_FIELD_TABLE))
     rows = query(
         credentials,
         schema,
-        f'SELECT f.qualified_name, m.id, m.value FROM `{_MULT_TABLE}` m '  # nosec B608
-        f'JOIN `{_MULT_FIELD_TABLE}` f ON f.field_id = m.field_id',
+        f'SELECT f.qualified_name, m.id, m.value FROM {mult} m '  # nosec B608
+        f'JOIN {mult_field} f ON f.field_id = m.field_id',
     )
     return {(str(name), int(mult_id)): collation_key(str(value)) for name, mult_id, value in rows}
 
@@ -513,10 +520,11 @@ def serialize_table(
         return '\n'
     key = _primary_key(credentials, schema, table)
     order_by = key if len(key) > 0 else columns
-    quoted = ', '.join(f'`{name}`' for name in columns)
-    ordering = ', '.join(f'`{name}`' for name in order_by)
-    physical = generations.physical_table_name(table)
-    rows = query(credentials, schema, f'SELECT {quoted} FROM `{physical}` ORDER BY {ordering}')
+    q = functools.partial(brand_sql.quote, credentials)
+    quoted = ', '.join(q(name) for name in columns)
+    ordering = ', '.join(q(name) for name in order_by)
+    physical = q(generations.physical_table_name(table))
+    rows = query(credentials, schema, f'SELECT {quoted} FROM {physical} ORDER BY {ordering}')
     mult_columns = _mult_columns().get(table, {}) if mult_values else {}
     values = (
         _mult_values(credentials, schema)
@@ -604,18 +612,20 @@ def tables_holding_bundle(
         The names of the tables holding at least one of that bundle's rows.
     """
     holding = set()
+    q = functools.partial(brand_sql.quote, credentials)
+    bundle_column, general = q(BUNDLE_COLUMN), q(generations.physical_table_name('obs_general'))
     for table in tables:
         names = [name for name, _type in table_columns(credentials, schema, table)]
         if BUNDLE_COLUMN in names:
             statement = (
-                f'SELECT 1 FROM `{generations.physical_table_name(table)}` '
-                f'WHERE `{BUNDLE_COLUMN}` = %s LIMIT 1'
+                f'SELECT 1 FROM {q(generations.physical_table_name(table))} '  # nosec B608
+                f'WHERE {bundle_column} = %s LIMIT 1'
             )
         elif OBSERVATION_COLUMN in names:
             statement = (
-                f'SELECT 1 FROM `{table}` t '
-                f'JOIN `{generations.physical_table_name("obs_general")}` g '
-                f'ON g.`id` = t.`{OBSERVATION_COLUMN}` WHERE g.`{BUNDLE_COLUMN}` = %s LIMIT 1'
+                f'SELECT 1 FROM {q(table)} t '  # nosec B608
+                f'JOIN {general} g '
+                f'ON g.{q("id")} = t.{q(OBSERVATION_COLUMN)} WHERE g.{bundle_column} = %s LIMIT 1'
             )
         else:
             continue

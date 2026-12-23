@@ -83,18 +83,24 @@ by the scripts, into the installations they build.
 **Python 3.12 or later.** Each installation's virtual environment is built with
 ``python3.12`` unless ``deploy.env`` names another one in ``OPUS_PYTHON``.
 
-**MySQL 8.0.19 or later**, with a user allowed to create and drop databases and tables.
-The import pipeline creates every OPUS table itself -- and creates the schema, if it does
-not exist -- and it writes its multi-row upserts with the ``AS new`` row alias that
-8.0.19 added. See :ref:`dev_guide_import_db_importdb` for why that is the floor.
+**A database server: MySQL 8.0.19 or later, or PostgreSQL 16 or later.** OPUS imports
+into either and serves from either, with the same scripts; ``OPUS_DB_BRAND`` in
+``deploy.env`` says which (:ref:`user_guide_installation_deploy_env`). A PostgreSQL server
+is set up as :ref:`user_guide_installation_postgresql` describes.
 
-The server an import writes to does its work faster with a few settings, none of which
-the import needs in order to run, and the server that answers searches needs its buffer
-pool sized from the imported database. :ref:`user_guide_database_server` gives both, with
-what each setting does for OPUS.
+MySQL needs a user allowed to create and drop databases and tables. The import pipeline
+creates every OPUS table itself -- and creates the schema, if it does not exist -- and it
+writes its multi-row upserts with the ``AS new`` row alias that 8.0.19 added. See
+:ref:`dev_guide_import_db_importdb` for why that is the floor.
 
-**The MySQL client development headers**, because the ``mysqlclient`` driver ships no
-Linux wheel and is compiled during every install. On Debian or Ubuntu::
+The MySQL server an import writes to does its work faster with a few settings, none of
+which the import needs in order to run, and the server that answers searches needs its
+buffer pool sized from the imported database. :ref:`user_guide_database_server` gives
+both, with what each setting does for OPUS.
+
+**The MySQL client development headers**, on either brand, because the ``mysqlclient``
+driver is part of every installation, ships no Linux wheel and is compiled during every
+install. On Debian or Ubuntu::
 
     sudo apt-get install pkg-config default-libmysqlclient-dev build-essential
 
@@ -193,6 +199,154 @@ right name::
 **A mail transport**, only if you want the import to mail its log when it finishes. An
 import runs detached, so that mail is how anyone finds out it ended.
 Without one, leave ``OPUS_IMPORT_MAIL_TO`` empty and read the log where it was written.
+
+.. _user_guide_installation_postgresql:
+
+A PostgreSQL server
+-------------------
+
+On PostgreSQL each OPUS database is a **schema** of one PostgreSQL database, the one
+``OPUS_DB_DATABASE`` in ``deploy.env`` names, where on MySQL it is a MySQL database. An
+import creates its schema there under the name it would give a MySQL database, a deploy
+switches to it by that name, and the sessions and carts are carried over from the schema
+being served to it, all within that one database. So wherever this guide and
+:ref:`user_guide_deployment` speak of an OPUS database -- the database an import builds,
+the one a deploy names, the one being served -- on PostgreSQL it is that schema.
+
+**The version.** PostgreSQL 16 or later, built with ICU: OPUS gives most text columns an
+ICU collation that compares text without regard to case or accents, and creates it in
+each schema. 16 is the release Ubuntu 24.04 packages, and 16 and 19 are the releases
+OPUS is tested on. The import refuses a server older than 16. A build has ICU when this
+query, run on it, counts more than none::
+
+    SELECT count(*) FROM pg_collation WHERE collprovider = 'i';
+
+**The packages**, on Ubuntu 24.04::
+
+    sudo apt-get install postgresql-16 postgresql-client-16
+
+The first is the server, for the machine that runs it. The second is the client programs
+``pg_dump``, ``pg_restore`` and ``psql``, for the machine that runs the deploy scripts:
+the scripts in ``database/`` copy a schema to a second server with them
+(:ref:`copying a schema <user_guide_deployment_postgresql_copy>`). They have to be of the server's major release or a later
+one, because ``pg_dump`` refuses to dump a server newer than itself; with a second
+server, of the second's release or an earlier one, as that copy says. The Python driver
+needs no package: a deploy with the PostgreSQL brand installs ``rms-opus[postgresql]``,
+the distribution with its extra that brings ``psycopg``, whose binary build carries its
+own client library.
+
+**The account and the database.** As the server's superuser, create the account OPUS
+connects as and the database its schemas go in, owned by that account::
+
+    sudo -u postgres createuser --pwprompt opus
+    sudo -u postgres createdb --owner=opus --encoding=UTF8 --template=template0 opus
+
+``createuser`` asks for the password rather than taking it on its command line, where
+``ps`` would show it. ``opus`` is this guide's name for both; ``OPUS_DB_USER`` and
+``OPUS_DB_DATABASE`` in ``deploy.env`` say which you chose. OPUS sends and reads its text
+as UTF-8, which is why the database is created in that encoding; ``template0`` is the
+template that lets ``createdb`` choose it. A database that already exists and belongs to
+another account serves as well, given::
+
+    GRANT CREATE ON DATABASE <database> TO <account>;
+
+since every import creates a schema in it. A second server
+(``OPUS_PEER_DB_HOST``) has the same database and the same account, with the same
+password.
+
+**How the account connects.** The web application, the import and the deploy scripts
+all connect as ``OPUS_DB_USER`` to ``OPUS_DB_HOST`` and give its password. With
+``localhost`` they connect over TCP, which the server's ``pg_hba.conf`` as Ubuntu 24.04
+packages it lets in by password (``scram-sha-256``). With a socket directory, such as
+``/var/run/postgresql``, they connect over the Unix-domain socket, which that
+``pg_hba.conf`` lets in only by ``peer`` authentication: as a Unix account of the
+database account's own name, whatever the password. To connect through the socket, add
+a line for the account above the ``local all all peer`` line of the server's
+``pg_hba.conf`` (``SHOW hba_file`` names it) and reload the server::
+
+    local   opus   opus   scram-sha-256
+
+    sudo systemctl reload postgresql
+
+A second server is reached over the network, which the packaged configuration does not
+accept: it listens on ``localhost`` alone (``listen_addresses``), and its
+``pg_hba.conf`` lets in TCP only from the machine's own addresses. Such a server needs
+``listen_addresses`` to include an address the first machine reaches, and a ``host``
+line for the account from the first machine's address, ``scram-sha-256``.
+
+**The account owns everything OPUS stores**, because the account that creates a schema
+owns it and every table in it, and on a second server the copy belongs to the account
+that loads it, the same one. That matters to searches: after it stores the results of a
+large search, the application has PostgreSQL refresh the planner's statistics of
+``search_results``, which PostgreSQL 16 lets only the table's owner, the database's owner
+or a superuser do. For any other account the server answers with a warning and skips the
+refresh, and the requests that follow a large search are planned badly and answered
+slowly. An installation whose web application connects as another account gives
+that account ``USAGE`` on each schema it serves (``GRANT USAGE ON SCHEMA <schema> TO
+<user>``), without which it reaches no table in the schema whatever it is given on the
+tables, and gives it again on every schema that replaces one: a new schema carries
+none of the grants of the one before it.
+
+**Give the account a statement timeout**, with ``ALTER ROLE <user> SET
+statement_timeout = '<duration>'``. PostgreSQL matches a regular expression for as long
+as the pattern takes, so without a limit a search on a pathological pattern occupies a
+database connection for as long as that is. The duration is the service's to choose. It
+has to exceed the longest request the service means to answer, and storing a large
+search's results is the longest statement the application sends. The limit reaches the
+web application because its connection asks only for its schema as it connects, so its
+sessions take the account's settings. The import connects as the same account when the
+deploy scripts run it, and is not held to the limit: its connection asks for no
+statement timeout as it connects, and a setting asked for there outranks the account's
+and the database's, so an index build or a bulk load that runs longer than a search may
+complete. Copying a schema to a second server is not held to it either: ``pg_dump``
+and the script ``pg_restore`` writes each set ``statement_timeout`` to 0 first, and
+``load_db.sh`` does as well before it gathers the copy's statistics.
+
+**What an import does differently on PostgreSQL.** None of these changes what an import
+of the holdings holds:
+
+- **Foreign keys stay checked while a bundle is imported**, so a parent table's rows are
+  written before the rows of a table that refers to them.
+- **A foreign key is added checked** when finalization builds the keys: a row that names
+  no parent fails the step that adds the key.
+- **Text holding a NUL character is refused**: a PostgreSQL text value cannot hold one.
+- **The ids have signed ceilings**: 32,767 for a mult id and 2,147,483,647 for an
+  observation id, the largest values of the signed integer types that hold them.
+  ``obs_files.size`` is a ``bigint``.
+- **A name the import gives an index, a key or a sequence** that would be longer than
+  PostgreSQL's 63 bytes is cut and ends in a digest, so that two cut names stay
+  distinct.
+- **The bulk load** of ``[import] bulk_load`` is ``COPY ... FROM STDIN``, which needs no
+  file, no setting and no privilege beyond inserting rows, so ``[import] scratch_dir``
+  is unused. So is ``[import] server_tmpdir``: PostgreSQL sorts an index build within
+  its own ``maintenance_work_mem`` and with up to its own
+  ``max_parallel_maintenance_workers``, which the import does not raise, and the import
+  makes no estimate of a build's temporary space.
+
+.. _user_guide_installation_postgresql_replace:
+
+**Replacing a schema in place.** The scripts never do this: every import makes a schema
+of its own, and ``load_db.sh`` refuses to load over a schema the second server already
+has, saying how to replace it. Replacing a schema the site serves, under the same name,
+has two costs that a switch to a new name does not:
+
+- **The cached answers of the old rows have to be retired.** The cache keys name the
+  database and the schema, not the rows in them, so a schema replaced under the same
+  names would answer from what the old schema's searches cached. Stop every worker
+  process before the schema is dropped, and keep them stopped until the cache is empty:
+  a request still running could otherwise store an answer from the old rows after the
+  cache was emptied. Empty the shared cache by restarting the memcached that
+  ``cache_location`` names, on the machine it runs on. A deploy restarts the unit
+  ``OPUS_CACHE_SERVICE`` names on its own machine and no other, so a memcached on
+  another machine is restarted there.
+  ``python -m opus_app.clear_django_cache`` does not stand in for the restart here: it
+  ends the same way whether or not it emptied memcached, so it cannot show that the old
+  rows' answers are gone. Then start the workers, and warm the common searches
+  (:ref:`user_guide_deployment_warm_search`).
+- **The sessions and carts stored in the schema go with it.** They cannot be had back
+  from the schema that replaces it, which holds what its source held. A deploy to a new
+  schema carries them over (:ref:`user_guide_deployment_carry_over`), which is the way
+  to replace the data when users' carts have to outlast it.
 
 .. _user_guide_installation_bootstrap:
 
@@ -346,13 +500,32 @@ containing a space.
        Everything a deploy creates belongs to whoever ran it, including an ``opus.toml``
        at mode 0600, so a deploy run as anyone else builds an installation the web
        server cannot read. The scripts refuse rather than letting that reach the switch.
+   * - ``OPUS_DB_BRAND``
+     - *Has a default.* The brand of database server, ``MySQL`` or ``PostgreSQL``;
+       ``MySQL`` unless this names the other. It is written into every ``opus.toml`` the
+       deploy generates, it decides whether an installation is built with the
+       PostgreSQL driver, and it decides how ``database/`` copies a database to a second
+       server. Any other value is refused.
    * - ``OPUS_DB_HOST``
-     - The MySQL server this installation connects to, usually ``localhost``.
+     - The database server this installation connects to, usually ``localhost``. On
+       PostgreSQL a directory, beginning with a slash, names the directory of the
+       server's Unix-domain socket instead, such as ``/var/run/postgresql``, where the
+       server's ``pg_hba.conf`` has to let the account in by its password
+       (:ref:`user_guide_installation_postgresql`).
+   * - ``OPUS_DB_DATABASE``
+     - *PostgreSQL only*, and required there: the PostgreSQL database that holds the
+       OPUS schemas, on ``OPUS_DB_HOST`` and, under the same name, on
+       ``OPUS_PEER_DB_HOST``. It has to exist, and ``OPUS_DB_USER`` needs to create
+       schemas in it (:ref:`user_guide_installation_postgresql`). At most 63 bytes, the
+       longest name PostgreSQL keeps whole; the scripts refuse a longer one. Empty on
+       MySQL, which does not read it.
    * - ``OPUS_DB_USER``, ``OPUS_DB_PASSWORD``
-     - The MySQL account the import pipeline and the web application connect as. It
-       needs most privileges, including creating and dropping tables and views
-       (``CREATE VIEW``, since ``obs_general`` is a view), and ``SHOW VIEW``, without
-       which ``dump_db.sh`` cannot dump that view for a second server.
+     - The account the import pipeline and the web application connect as, and the one
+       ``dump_db.sh`` and ``load_db.sh`` connect as. On MySQL it needs most privileges,
+       including creating and dropping tables and views (``CREATE VIEW``, since
+       ``obs_general`` is a view), and ``SHOW VIEW``, without which ``dump_db.sh`` cannot
+       dump that view for a second server. On PostgreSQL it needs to create schemas in
+       ``OPUS_DB_DATABASE``, and owns each schema it creates.
    * - ``OPUS_SECRET_KEY``
      - Django's signing key: unique to this server, and secret.
    * - ``PDS3_HOLDINGS_DIR``, ``PDS4_HOLDINGS_DIR``
@@ -394,8 +567,10 @@ containing a space.
        rather than any internal address. The last one is joined directly to a file name
        and needs a trailing slash.
    * - ``OPUS_DB_DUMP_DIR``
-     - *Optional.* Where ``mysqldump`` writes a finished database, and where the load
-       reads it back. Both a full import and an incremental update dump into it.
+     - *Optional.* Where ``dump_db.sh`` writes a finished database, and where the load
+       reads it back: ``mysqldump``'s ``<database>.sql`` on MySQL, and ``pg_dump``'s
+       archive of the schema, ``<schema>.dump``, on PostgreSQL. Both a full import and an
+       incremental update dump into it.
        **Empty means neither dumps at all** -- a dump of the full holdings is tens of
        gigabytes and hours of writing, so it happens because this names a directory. On
        two servers that copy databases to each other, a directory both can see.
@@ -414,7 +589,8 @@ containing a space.
        switch to empty it. ``memcached`` unless this names another; **empty** if there
        is no shared cache, which skips the restart.
    * - ``OPUS_PEER_DB_HOST``
-     - *Optional.* The MySQL server a finished database is copied to. With a host here,
+     - *Optional.* The database server a finished database is copied to, of the brand
+       ``OPUS_DB_BRAND`` names and reached by the same account. With a host here,
        an import ends by dumping what it built and loading it there, and an incremental
        update is copied too: it ends by dumping the updated database and loading it there
        under a new name. Empty, the dump stays where it was written. It needs
@@ -428,7 +604,9 @@ Two checks run before a deploy touches anything, and both name the variable at f
 ``_read_deploy_env.sh`` refuses a required variable that is missing, **empty**, or still
 the ``<PLACEHOLDER>`` the template ships -- emptiness as well as absence, because nothing
 downstream objects to an empty value, and Django starts perfectly well with no secret key
--- and it refuses to run as any account but ``OPUS_USER``.
+-- and it refuses to run as any account but ``OPUS_USER``. It refuses as well an
+``OPUS_DB_BRAND`` that is neither brand, and the PostgreSQL brand with no
+``OPUS_DB_DATABASE``.
 
 .. _user_guide_installation_full_import:
 
@@ -508,7 +686,9 @@ then deploys the database that produced::
     opus_config_template
     install -m 600 opus.toml.template /opt/opus/partial.toml
     # ... fill it in: schema = "<database>", a name of your own, and the same paths
-    #     deploy.env names.
+    #     deploy.env names -- and on PostgreSQL the brand and the database it names,
+    #     with the PostgreSQL driver in this environment, from
+    #     python -m pip install "rms-opus[postgresql]==<release>".
 
     # Each command runs only if the one before it succeeded, so a failed step stops
     # here rather than leaving a database marked ready and deployed. The last line is
@@ -629,17 +809,16 @@ entirely.
      - Meaning
    * - ``brand``
      - optional
-     - ``"MySQL"`` or ``"PostgreSQL"``. Default ``"MySQL"``, which is what the deploy
-       writes. It selects both the import pipeline's backend and the Django database
-       engine. **The web application runs on either brand; the import pipeline writes
-       MySQL alone**: given ``"PostgreSQL"``, ``opus_import`` logs
-       ``Unknown database brand "PostgreSQL"`` and exits with a failure status, before it
-       connects to a database. A PostgreSQL database for OPUS to serve is a copy of a
-       MySQL import, in
-       :ref:`the application layout <dev_guide_benchmarks_application_layout>`, and an
-       installation that serves from one installs the distribution with its
-       ``postgresql`` extra, ``rms-opus[postgresql]``, which brings the PostgreSQL
-       driver.
+     - ``"MySQL"`` or ``"PostgreSQL"``. Default ``"MySQL"``. The deploy writes the brand
+       ``OPUS_DB_BRAND`` names. It selects both the import pipeline's backend and the
+       Django database engine, and each runs on either brand: given ``"PostgreSQL"``,
+       ``opus_import`` connects, creates the schema in ``database`` if it is absent, and
+       sends every statement, its steps' own queries included, in the PostgreSQL brand's
+       form, laying the tables out as the web application reads them
+       (:ref:`user_guide_installation_postgresql`). An installation that runs on
+       PostgreSQL installs the distribution with its ``postgresql`` extra,
+       ``rms-opus[postgresql]``, which brings the PostgreSQL driver; the deploy does that
+       for it.
    * - ``host``
      - yes
      - The host the OPUS schema lives on. From ``OPUS_DB_HOST``.
@@ -648,7 +827,8 @@ entirely.
      - The database a PostgreSQL connection opens, which with the ``"PostgreSQL"`` brand
        must be given, must not be empty and must be at most 63 bytes of UTF-8, the
        longest name PostgreSQL keeps whole; the loader refuses the file otherwise. MySQL
-       ignores this and connects to ``schema`` instead. Default ``""``.
+       ignores this and connects to ``schema`` instead. Default ``""``. From
+       ``OPUS_DB_DATABASE``.
    * - ``schema``
      - yes
      - The namespace the OPUS tables live in -- the database name under MySQL, and under
@@ -663,61 +843,11 @@ entirely.
      - yes
      - The database account, from ``OPUS_DB_USER`` and ``OPUS_DB_PASSWORD``.
 
-**Serving from PostgreSQL.** The web application runs on PostgreSQL 16 or later built
-with ICU, which is how the distributions package it. The deploy does not set up an
-installation that serves from PostgreSQL. Every ``opus.toml`` it writes names the
-``"MySQL"`` brand with an empty ``database``; a code-only deploy carries ``schema`` alone
-over from the installation it replaces; and it installs ``rms-opus`` without the
-``postgresql`` extra. Such an installation therefore arranges these itself:
-
-- **Its configuration file**, written by hand from the template ``opus_config_template``
-  writes out: ``brand = "PostgreSQL"``, the ``database`` to connect to and the
-  ``schema`` in it, with ``OPUS_CONFIG`` naming the file. The deploy scripts are not for
-  such an installation, since the configuration they write names MySQL.
-- **The PostgreSQL driver**: install the distribution with its extra, as
-  ``pip install "rms-opus[postgresql]"``.
-- **Retiring the old data's cached answers when its data is replaced.** An import does
-  this for a MySQL database, and a deploy restarts memcached and the workers; nothing
-  does it for a PostgreSQL copy. Its cache keys name the database and the schema, not the
-  rows loaded into them, so a copy replaced under the same names would answer from what
-  the old copy's searches cached. Do the two things
-  :ref:`user_guide_deployment_after_import` describes, in this order. Stop every worker
-  process before the copy is replaced, and keep them stopped until the cache is empty: a
-  request still running could otherwise store an answer from the old copy after the
-  cache was emptied. Empty the shared cache by restarting the memcached that
-  ``cache_location`` names, on the machine it runs on. A deploy restarts the unit
-  ``OPUS_CACHE_SERVICE`` names on its own machine and no other, so a memcached on
-  another machine is restarted there.
-  ``python -m opus_app.clear_django_cache`` does not stand in for the restart here: it
-  ends the same way whether or not it emptied memcached, so it cannot show that the old
-  copy's answers are gone. Then start the workers, and warm the
-  common searches (:ref:`user_guide_deployment_warm_search`) if the installation does
-  that after a deploy.
-- **Keeping its users' carts and sessions when its data is replaced.** A deploy carries
-  the sessions and carts of a MySQL database over to the one that replaces it
-  (:ref:`user_guide_deployment_carry_over`). Nothing does that for a PostgreSQL copy:
-  replacing it removes the carts and sessions the site stored in it, and they cannot be
-  had back from the new copy, which holds what its MySQL source held. An installation
-  whose users' carts have to outlast a replacement of its data keeps serving from MySQL.
-
-Two things about the server are the installation's to arrange as well:
-
-- **The account should own the schema's tables.** After it stores the results of a large
-  search, the application has PostgreSQL refresh the planner's statistics of
-  ``search_results``. PostgreSQL 16 lets only the table's owner, the database's owner or
-  a superuser do that; for any other account the server answers with a warning and skips
-  the refresh, and the requests that follow a large new search are planned badly and
-  answered slowly. A copy that replaces another belongs to the account that loaded it,
-  and whatever ownership or grants the old copy had went with it: its tables', and the
-  schema's own. Before the workers start, give them again on the replacement. An
-  application account other than the schema's owner needs ``USAGE`` on the schema
-  (``GRANT USAGE ON SCHEMA <schema> TO <user>``) to reach any table in it, whatever it
-  is given on the tables.
-- **Give the account a statement timeout**, with ``ALTER ROLE <user> SET
-  statement_timeout = '<duration>'``. PostgreSQL matches a regular expression for as long
-  as the pattern takes, so without a limit a search on a pathological pattern occupies a
-  database connection for as long as that is. The duration is the service's to choose. It has to exceed the longest request the service means to answer, and storing
-  a large search's results is the longest statement the application sends.
+**Serving from PostgreSQL** needs nothing written by hand: with ``OPUS_DB_BRAND`` and
+``OPUS_DB_DATABASE`` in ``deploy.env``, every ``opus.toml`` the deploy generates names
+the brand, the database and the schema, and every installation it builds has the
+PostgreSQL driver. :ref:`user_guide_installation_postgresql` is the server, the account
+and the database the deploy expects.
 
 ``[paths]``
 ~~~~~~~~~~~
@@ -861,15 +991,17 @@ Two things about the server are the installation's to arrange as well:
      - The import pipeline's own logs. Their directory must already exist.
    * - ``bulk_load``
      - optional
-     - Whether observation rows are written with ``LOAD DATA LOCAL INFILE`` from a
-       scratch file rather than with ``INSERT`` statements. Default ``true``; the import
+     - Whether observation rows are bulk loaded rather than written with ``INSERT``
+       statements: on MySQL with ``LOAD DATA LOCAL INFILE`` from a scratch file, and on
+       PostgreSQL with ``COPY ... FROM STDIN``. Default ``true``; on MySQL the import
        falls back to ``INSERT`` statements on its own when the server refuses local
        files. See :ref:`dev_guide_import_db_bulk_load`.
    * - ``scratch_dir``
      - optional
-     - Where the bulk load writes its scratch files. Default: the system temporary
-       directory. A large table's load writes gigabytes, so point it at disk where the
-       system temporary directory is memory-backed.
+     - Where the bulk load writes its scratch files on MySQL. Default: the system
+       temporary directory. A large table's load writes gigabytes, so point it at disk
+       where the system temporary directory is memory-backed. PostgreSQL's load writes
+       no file, and does not read it.
    * - ``transaction_rows``
      - optional
      - The most rows one bulk load writes in one transaction, a whole number of at
@@ -907,7 +1039,9 @@ Two things about the server are the installation's to arrange as well:
      - A directory on the database server's host, writable by ``mysqld``, where the
        server sorts the indexes finalization builds. It names a path on the server, not
        on the computer running the import, and setting it needs an account that may set
-       restricted session variables. Default: the server's own setting.
+       restricted session variables. Default: the server's own setting. MySQL alone
+       reads it; PostgreSQL sorts within its own settings
+       (:ref:`user_guide_installation_postgresql`).
    * - ``importers``
      - optional
      - How many importers ``opus_import_all`` starts on this computer, a whole number of
@@ -930,6 +1064,9 @@ Where to go next
 
 :ref:`user_guide_database_server`
     The MySQL settings that matter to OPUS, and sizing the server's memory.
+
+:ref:`user_guide_installation_postgresql`
+    What a PostgreSQL server needs, and what an import does differently there.
 
 :ref:`user_guide_web_server`
     Putting Apache or nginx in front of it.

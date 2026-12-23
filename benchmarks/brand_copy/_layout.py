@@ -1,38 +1,28 @@
-"""The application layout: which class each column of a dump falls in, read from the dump alone.
+"""The application layout of a dump: each column's class, read from the dump alone.
 
-The web application runs on PostgreSQL in a layout that gives a column its type by its
-class (`ColumnClass`):
+The web application runs on PostgreSQL in a layout whose rules are the import's
+(`opus_import.importdb.pg_layout.column_types`): a column's class (`ColumnClass`) gives
+its type and collation, and a text column's class depends on its search field. This
+module reads what those rules need of a dump that only the dump holds, and what the copy
+checks of a dump before it lays it out:
 
-- ``mult_id``: every text column of a mult field, a field whose ``param_info`` form type
-  is one of `MULT_FORM_TYPES`, read as the application reads it
-  (`opus_support.units.parse_form_type`). The application compares such a column with
-  the ids of the ``mult`` table, which MySQL converts silently and PostgreSQL refuses
-  between text and an integer, so the column becomes the integer type of ``mult.id``,
-  or the narrowest wider one that holds every value
-  (`benchmarks.brand_copy._pg_types.mult_id_type`). Every value must be an integer
-  written as its decimal digits (`DECIMAL_INTEGER`), so that the integer prints back as
-  the same text; the layout reads the column's row file and fails naming the table, the
-  column and how many values are not (`ApplicationLayout.read`).
-- ``c_upper``: every other text column whose MySQL character set is ASCII, and every
-  string-search column whatever its character set. Collation ``C``, so that patterns
-  and regular expressions run on it, and an ``upper()`` twin of every index on it, so
-  that equality, sorting and prefix patterns that MySQL folds by case use an index.
-- ``icu_level1``: every other text column. A nondeterministic ICU collation of
-  primary strength, which compares, groups and sorts ASCII text as MySQL's case- and
-  accent-insensitive collations do; outside ASCII the two can differ.
-- ``timestamptz``: every MySQL ``datetime`` and ``timestamp`` column, whose value the
-  copy reads as UTC.
-
-A **string-search column** is one the web application searches by text: a field whose
-``param_info`` row has the form type `STRING_SEARCH_FORM_TYPE`. The layout reads those
-rows, and the mult fields', from the dump's own ``param_info`` row file, the table the
-application itself reads to decide how a field is searched, so it describes the import
-that was dumped and needs no server. A ``param_info`` row names a table or a view by its
-category; a view's field is the column of that name in the base table the view reads,
-which is where the copy holds it. A field the dump cannot place fails the layout,
-naming the field, with one exception: a mult field whose category names no table or
-view of the dump has no stored column of its own and nothing to type, and the layout
-records it (``unstored_mult_fields``).
+- A **string-search column** is one the web application searches by text: a field whose
+  ``param_info`` row has the form type ``STRING``; a **mult field's text column** is one
+  whose field's form type is ``GROUP`` or ``MULTIGROUP``
+  (`opus_import.importdb.pg_layout.column_types.search_role`). The layout reads those
+  rows from the dump's own ``param_info`` row file, the table the application itself
+  reads to decide how a field is searched, so it describes the import that was dumped
+  and needs no server. A ``param_info`` row names a table or a view by its category; a
+  view's field is the column of that name in the base table the view reads, which is
+  where the copy holds it. A field the dump cannot place fails the layout, naming the
+  field, with one exception: a mult field whose category names no table or view of the
+  dump has no stored column of its own and nothing to type, and the layout records it
+  (``unstored_mult_fields``).
+- A mult field's text column becomes the integer type of ``mult.id``. Every value must
+  be an integer written as its decimal digits (`DECIMAL_INTEGER`), so that the integer
+  prints back as the same text, and no larger than that type holds; the layout reads
+  the column's row file and fails naming the table, the column and how many values are
+  not (`ApplicationLayout.read`, `ApplicationLayout.mult_id_types`).
 
 Both text classes reproduce MySQL's comparisons only while every value they hold is
 ASCII: ``upper()`` under ``C`` folds ASCII letters alone and byte order is MySQL's order
@@ -47,16 +37,26 @@ condition. Both checks guard what is stored; nothing repairs a value.
 
 from __future__ import annotations
 
-import enum
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from benchmarks.brand_copy._definition import CopyError
 from benchmarks.brand_copy._dump import rows_file
+from benchmarks.brand_copy._pg_layout import described_column, described_table
 from benchmarks.brand_copy._values import unescape_field
-from benchmarks.pg_dialect import quote_identifier
-from opus_support.units import parse_form_type
+from opus_import.importdb.pg_layout.column_types import (
+    INTEGER_LIMITS,
+    MULT_ID_COLUMN,
+    MULT_TABLE,
+    TEXT_CLASSES,
+    ColumnClass,
+    column_class,
+    search_role,
+)
+from opus_import.importdb.pg_layout.layout import mult_id_type
+from opus_import.importdb.pg_layout.model import SearchRole
+from opus_import.importdb.pg_layout.names import quote_identifier
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -77,27 +77,14 @@ PARAM_INFO_CATEGORY = 'category_name'
 PARAM_INFO_NAME = 'name'
 PARAM_INFO_FORM_TYPE = 'form_type'
 
-#: The form type of a field searched by text.
-STRING_SEARCH_FORM_TYPE = 'STRING'
-
-#: The form types of a mult field, without the format and unit `parse_form_type` takes off.
-MULT_FORM_TYPES = frozenset({'GROUP', 'MULTIGROUP'})
-
-#: The table whose ids a mult field's column holds, and its id column.
-MULT_TABLE = 'mult'
-MULT_ID_COLUMN = 'id'
-
 #: A non-negative integer as its decimal digits, without a sign or a leading zero.
 DECIMAL_INTEGER = re.compile(r'0|[1-9][0-9]*')
 
 #: The most digits of a mult id that are converted to a number. Every integer type the
-#: layout can give holds fewer (the widest, ``numeric(20,0)``, holds 20), so a longer
-#: value is counted as ``10 ** DIGITS_CONVERTED``, larger than each, rather than
-#: converted, which Python refuses past a few thousand digits.
+#: layout gives holds fewer (the widest, ``bigint``, holds 19), so a longer value is
+#: counted as ``10 ** DIGITS_CONVERTED``, larger than each, rather than converted, which
+#: Python refuses past a few thousand digits.
 DIGITS_CONVERTED = 21
-
-#: The MySQL character set whose columns are ``c_upper`` whether searched or not.
-ASCII_CHARSET = 'ascii'
 
 #: The MySQL collations an ``icu_level1`` column may have: those that, like the ICU
 #: collation at primary strength, ignore case and accents and are ``NO PAD``, so that a
@@ -105,12 +92,6 @@ ASCII_CHARSET = 'ascii'
 #: collation's is; another ``_0900_`` collation either tells case or accents apart or
 #: follows a language's rules.
 ICU_LEVEL1_SOURCE_COLLATIONS = frozenset({'utf8mb4_0900_ai_ci'})
-
-#: The collation the load creates in the copy's schema for the ``icu_level1`` columns,
-#: and its ICU locale: the root locale at primary strength, which ignores case and
-#: accents.
-ICU_LEVEL1_COLLATION = 'case_accent_insensitive'
-ICU_LEVEL1_LOCALE = 'und-u-ks-level1'
 
 #: What a failure of the stored-text check says before it names each column.
 STORED_TEXT_FAILURE = (
@@ -133,19 +114,6 @@ MULT_ID_FAILURE = (
     'which needs every value to be an integer written as its decimal digits; these columns '
     'hold values that are not, and the layout cannot carry them:'
 )
-
-
-class ColumnClass(enum.StrEnum):
-    """A column's class in the application layout, as the module describes each."""
-
-    C_UPPER = 'c_upper'
-    ICU_LEVEL1 = 'icu_level1'
-    MULT_ID = 'mult_id'
-    TIMESTAMPTZ = 'timestamptz'
-
-
-#: The classes of text the copy compares as text, whose every value must be ASCII.
-TEXT_CLASSES = frozenset({ColumnClass.C_UPPER, ColumnClass.ICU_LEVEL1})
 
 
 def column_key(table: str, column: str) -> str:
@@ -229,18 +197,19 @@ def _placed(
 def search_fields(directory: Path, definition: SchemaDefinition) -> SearchFields:
     """Read a dump's string-search columns and mult fields' text columns from ``param_info``.
 
-    Each form type is read as the application reads it (`parse_form_type`), so that a
-    format or a unit after the type leaves the type as it is.
+    Each form type is read as the application reads it
+    (`opus_import.importdb.pg_layout.column_types.search_role`), so that a format or a
+    unit after the type leaves the type as it is.
 
     Parameters:
         directory: The dump directory.
         definition: Its definition.
 
     Returns:
-        The columns a field of form type `STRING_SEARCH_FORM_TYPE` names, each text; the
-        text columns a field of one of `MULT_FORM_TYPES` names (a mult field's column of
-        another kind, such as an integer or a JSON list, keeps its type); and the mult
-        fields whose category names no table or view.
+        The columns a string-search field names, each text; the text columns a mult
+        field names (a mult field's column of another kind, such as an integer or a JSON
+        list, keeps its type); and the mult fields whose category names no table or
+        view.
 
     Raises:
         CopyError: If the dump holds no ``param_info`` table; if a string-search field
@@ -260,8 +229,8 @@ def search_fields(directory: Path, definition: SchemaDefinition) -> SearchFields
     for category, name, form_type in _read_fields(directory, tables[PARAM_INFO_TABLE], names):
         if category is None or name is None or form_type is None:
             continue
-        form = parse_form_type(form_type)[0]
-        if form == STRING_SEARCH_FORM_TYPE:
+        role = search_role(form_type)
+        if role is SearchRole.STRING:
             for table, column in _placed(definition, category, name, 'string-search'):
                 if column.kind != 'text':
                     raise CopyError(
@@ -269,7 +238,7 @@ def search_fields(directory: Path, definition: SchemaDefinition) -> SearchFields
                         f'and {table.name}.{column.name} is {column.column_type}, not text'
                     )
                 string_search.add(column_key(table.name, column.name))
-        elif form in MULT_FORM_TYPES:
+        elif role is SearchRole.MULT:
             if _field_columns(definition, category, name) is None:
                 unstored_mult.add(f'{category}.{name}')
                 continue
@@ -321,29 +290,14 @@ def integer_text(values: Iterator[str | None]) -> IntegerText:
     return IntegerText(not_integer=not_integer, largest=largest)
 
 
-def classify(column: Column, *, string_search: bool, mult_id: bool = False) -> ColumnClass | None:
-    """Return a column's class in the application layout.
-
-    Parameters:
-        column: The column.
-        string_search: Whether it is a string-search column.
-        mult_id: Whether it is a text column of a mult field.
-
-    Returns:
-        ``mult_id`` for a text column of a mult field; ``c_upper`` for any other text
-        column of character set `ASCII_CHARSET` or a string-search one; ``icu_level1`` for
-        any other text column; ``timestamptz`` for a date-and-time column; and None for
-        any other kind, whose type the layout leaves as it is.
-    """
-    kind = column.kind
-    if kind == 'text':
-        if mult_id:
-            return ColumnClass.MULT_ID
-        if column.charset == ASCII_CHARSET or string_search:
-            return ColumnClass.C_UPPER
-        return ColumnClass.ICU_LEVEL1
-    if kind == 'datetime':
-        return ColumnClass.TIMESTAMPTZ
+def _search_role(
+    key: str, string_search: frozenset[str], mult: frozenset[str]
+) -> SearchRole | None:
+    """Return the search role of the column a `column_key` names."""
+    if key in mult:
+        return SearchRole.MULT
+    if key in string_search:
+        return SearchRole.STRING
     return None
 
 
@@ -356,8 +310,8 @@ class ApplicationLayout:
         string_search: The string-search columns, by `column_key`.
         mult_id_largest: Each ``mult_id`` column's largest value, by `column_key`, None
             for a column holding none.
-        mult: The ``mult`` table, whose id column's type the ``mult_id`` columns take;
-            None when the dump has no such table.
+        mult_id_type: The type of ``mult.id``, which the ``mult_id`` columns take; None
+            when the dump has no ``mult`` table.
         unstored_mult: The mult fields, as ``<category>.<name>``, whose category names
             no table or view, so that they have no column to type.
     """
@@ -365,7 +319,7 @@ class ApplicationLayout:
     classes: dict[str, ColumnClass]
     string_search: frozenset[str]
     mult_id_largest: dict[str, int | None] = field(default_factory=dict)
-    mult: Table | None = None
+    mult_id_type: str | None = None
     unstored_mult: frozenset[str] = frozenset()
 
     @classmethod
@@ -376,7 +330,7 @@ class ApplicationLayout:
         mult_id_largest: dict[str, int | None] | None = None,
         unstored_mult: frozenset[str] = frozenset(),
     ) -> ApplicationLayout:
-        """Classify every column of a definition.
+        """Classify every column of a definition by the import's rules.
 
         Parameters:
             definition: The dump's definition.
@@ -395,12 +349,14 @@ class ApplicationLayout:
                 collation is not one of `ICU_LEVEL1_SOURCE_COLLATIONS`.
         """
         largest = mult_id_largest or {}
+        mult = frozenset(largest)
         classes = {}
         refused = []
         for table in definition.tables:
             for column in table.columns:
                 key = column_key(table.name, column.name)
-                found = classify(column, string_search=key in string_search, mult_id=key in largest)
+                role = _search_role(key, string_search, mult)
+                found = column_class(described_column(column, role))
                 if found is not None:
                     classes[key] = found
                 if (
@@ -410,17 +366,18 @@ class ApplicationLayout:
                     refused.append(f'{table.name}.{column.name} ({column.collation})')
         if len(refused) > 0:
             raise CopyError(f'{ICU_LEVEL1_COLLATION_FAILURE}: {", ".join(refused)}')
-        mult = next((table for table in definition.tables if table.name == MULT_TABLE), None)
-        if len(largest) > 0 and mult is None:
+        mult_table = next((t for t in definition.tables if t.name == MULT_TABLE), None)
+        if len(largest) > 0 and mult_table is None:
             raise CopyError(
                 f'the dump holds mult fields in text columns ({", ".join(sorted(largest))}) '
                 f'and no {MULT_TABLE} table, whose id type they take'
             )
+        id_type = None if mult_table is None else mult_id_type([described_table(mult_table, {})])
         return cls(
             classes=classes,
             string_search=string_search,
             mult_id_largest=largest,
-            mult=mult,
+            mult_id_type=id_type,
             unstored_mult=unstored_mult,
         )
 
@@ -477,30 +434,51 @@ class ApplicationLayout:
         """
         return self.classes.get(column_key(table.name, column.name))
 
-    def columns_of(self, table: Table, column_class: ColumnClass) -> list[Column]:
-        """Return a table's columns of one class, in column order.
-
-        Parameters:
-            table: The table.
-            column_class: The class.
+    def search_roles(self) -> dict[str, dict[str, SearchRole]]:
+        """Return the search role of each column that has one, by table and column name.
 
         Returns:
-            The columns.
+            ``STRING`` for each string-search column, ``MULT`` for each mult field's text
+            column.
         """
-        return [
-            column for column in table.columns if self.column_class(table, column) is column_class
-        ]
+        roles: dict[str, dict[str, SearchRole]] = {}
+        for keys, role in (
+            (self.string_search, SearchRole.STRING),
+            (self.mult_id_largest, SearchRole.MULT),
+        ):
+            for key in keys:
+                table, column = key.split('.', 1)
+                roles.setdefault(table, {})[column] = role
+        return roles
 
-    def upper_columns(self, table: Table) -> frozenset[str]:
-        """Return the columns of a table that every index on them twins on ``upper()``.
-
-        Parameters:
-            table: The table.
+    def mult_id_types(self) -> dict[str, str]:
+        """Return the type each mult field's text column is converted to.
 
         Returns:
-            The names of its ``c_upper`` columns.
+            `mult_id_type` for each ``mult_id`` column, by `column_key`.
+
+        Raises:
+            CopyError: If a ``mult_id`` column holds a value larger than that type holds,
+                naming each such column.
         """
-        return frozenset(column.name for column in self.columns_of(table, ColumnClass.C_UPPER))
+        types = {
+            key: self.mult_id_type
+            for key, found in self.classes.items()
+            if found is ColumnClass.MULT_ID and self.mult_id_type is not None
+        }
+        too_large = sorted(
+            key
+            for key, value in self.mult_id_largest.items()
+            if key in types and value is not None and value > INTEGER_LIMITS[types[key]]
+        )
+        if len(too_large) > 0:
+            raise CopyError(
+                'the application layout gives each mult field text column the type of '
+                f'{MULT_TABLE}.{MULT_ID_COLUMN}, {self.mult_id_type}, and '
+                f'{", ".join(too_large)} holds a value larger than it holds '
+                f'({INTEGER_LIMITS[str(self.mult_id_type)]})'
+            )
+        return types
 
     def counts(self) -> dict[str, int]:
         """Return how many columns fall in each class.

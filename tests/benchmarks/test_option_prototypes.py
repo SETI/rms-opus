@@ -10,8 +10,9 @@ import pytest
 
 from benchmarks import option_prototypes
 from benchmarks.option_prototypes import FacetColumn, PrototypeError
-from opus_import import generations, import_util
+from opus_import import generations
 from opus_import.importdb import mysql
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 
 
 def test_the_facet_table_holds_every_single_valued_mult_field_of_a_one_row_table() -> None:
@@ -109,9 +110,7 @@ def test_the_rank_is_a_keyed_column_numbered_in_the_default_order() -> None:
 def test_the_view_is_given_obs_general_json_and_the_rank_after_it() -> None:
     """The import's view code lists the rank last, after obs_general.json's columns."""
     schema = option_prototypes.view_schema_with_rank()
-    packaged = json.loads(
-        (import_util.TABLE_SCHEMA_DIR / 'obs_general.json').read_text(encoding='utf-8')
-    )
+    packaged = json.loads((TABLE_SCHEMA_DIR / 'obs_general.json').read_text(encoding='utf-8'))
     assert schema[:-1] == packaged
     assert generations.view_columns(schema)[-1] == 'default_rank'
     assert generations.view_columns(schema)[:-1] == generations.view_columns(packaged)
@@ -142,7 +141,7 @@ def test_the_view_is_made_by_the_imports_own_code(monkeypatch: pytest.MonkeyPatc
     )
     option_prototypes.recreate_view('copy')
     (entry,) = made
-    assert entry['args'][2] == 'copy'
+    assert entry['args'][0].schema == 'copy'
     assert entry['kwargs'] == {'bulk_load': False}
     assert entry['view'] == option_prototypes.view_schema_with_rank()
     assert entry['closed'] is True

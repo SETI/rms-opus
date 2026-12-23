@@ -10,7 +10,7 @@ from benchmarks.monitor import InvocationMonitor, _MemorySampler, checkpoint_age
 from benchmarks.results import make_label
 from benchmarks.sides import Spelling
 from import_tests.tools.build_run import StepResult
-from opus_import.importdb import mysql
+from opus_import.importdb import bulk_load, mysql
 
 
 class _FakeCursor:
@@ -145,7 +145,7 @@ def test_bulk_load_paths_reads_each_path_once_in_order(tmp_path: Path) -> None:
 
     assert bench_import.bulk_load_paths(tmp_path) == [
         mysql.BULK_LOAD_PATH_FILE,
-        mysql.BULK_LOAD_PATH_INSERT,
+        bulk_load.BULK_LOAD_PATH_INSERT,
     ]
 
 
@@ -164,7 +164,7 @@ def test_bulk_load_paths_reads_every_queue_importer_s_logs_too(tmp_path: Path) -
 
     assert bench_import.bulk_load_paths(own, importer) == [
         mysql.BULK_LOAD_PATH_FILE,
-        mysql.BULK_LOAD_PATH_INSERT,
+        bulk_load.BULK_LOAD_PATH_INSERT,
     ]
 
 
@@ -180,8 +180,8 @@ def test_bulk_load_paths_is_empty_for_a_side_that_names_none(tmp_path: Path) -> 
 
 def test_the_harness_reads_the_line_the_import_writes() -> None:
     """The harness's copy of the prefix, and its default path, match the import's."""
-    assert bench_import.BULK_LOAD_PATH_PREFIX == mysql.BULK_LOAD_PATH_PREFIX
-    assert bench_import.DEFAULT_BULK_LOAD_PATH == mysql.BULK_LOAD_PATH_INSERT
+    assert bench_import.BULK_LOAD_PATH_PREFIX == bulk_load.BULK_LOAD_PATH_PREFIX
+    assert bench_import.DEFAULT_BULK_LOAD_PATH == bulk_load.BULK_LOAD_PATH_INSERT
 
 
 def test_a_status_connection_can_bound_its_reads(monkeypatch: pytest.MonkeyPatch) -> None:

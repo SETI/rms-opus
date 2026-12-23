@@ -63,7 +63,12 @@ _TABLE = Table(
     rows=1,
 )
 _DEFINITION = SchemaDefinition(
-    's', 'utf8mb4', 'utf8mb4_0900_ai_ci', '8.4', (_TABLE,), (View('v', (), '', True, '', ()),)
+    's',
+    'utf8mb4',
+    'utf8mb4_0900_ai_ci',
+    '8.4',
+    (_TABLE,),
+    (View('v', (), 'select `opus_id` AS `opus_id` from `obs_child`', True, '', ('obs_child',)),),
 )
 _PROFILE = TextProfile.from_json(
     json.dumps(
@@ -317,18 +322,18 @@ def test_each_missing_or_unfinished_object_is_named() -> None:
     catalog = _Catalog(
         {
             'pg_index': [
-                ('obs_child__PRIMARY', True, True, 'btree', ['opus_id']),
-                ('obs_child__opus_id', False, True, 'btree', ['opus_id']),
+                ('obs_child__pkey', True, True, 'btree', ['opus_id']),
+                ('obs_child__opus_id__key', False, True, 'btree', ['opus_id']),
             ],
-            'pg_constraint': [('fk', False)],
+            'pg_constraint': [('obs_child__id__fkey', False)],
             'pg_views': [],
         }
     )
     assert postgres_structure_problems(catalog, 'db', _DEFINITION, _PROFILE) == [  # type: ignore[arg-type]  # a catalog stand-in
-        'postgresql: no index obs_child__PRIMARY__upper',
-        'postgresql: no index obs_child__opus_id__upper',
-        'postgresql: index obs_child__opus_id is not unique',
-        'postgresql: foreign key fk is not validated',
+        'postgresql: no index obs_child__opus_id__key__upper',
+        'postgresql: no index obs_child__pkey__upper',
+        'postgresql: index obs_child__opus_id__key is not unique',
+        'postgresql: foreign key obs_child__id__fkey is not validated',
         'postgresql: no view v',
     ]
 
@@ -336,12 +341,12 @@ def test_each_missing_or_unfinished_object_is_named() -> None:
 def _index_rows(twin_keys: list[str], method: str = 'btree') -> list[tuple[Any, ...]]:
     """Return the catalog's rows of every index and twin of the table, twins as given."""
     rows: list[tuple[Any, ...]] = [
-        ('obs_child__PRIMARY', True, True, 'btree', ['opus_id']),
-        ('obs_child__opus_id', True, True, 'btree', ['opus_id']),
+        ('obs_child__pkey', True, True, 'btree', ['opus_id']),
+        ('obs_child__opus_id__key', True, True, 'btree', ['opus_id']),
     ]
     rows += [
         (f'obs_child__{name}__upper', False, True, method, twin_keys)
-        for name in ('PRIMARY', 'opus_id')
+        for name in ('pkey', 'opus_id__key')
     ]
     return rows
 
@@ -351,7 +356,7 @@ def test_a_complete_copy_has_no_structure_problem() -> None:
     catalog = _Catalog(
         {
             'pg_index': _index_rows(['upper(opus_id::text)']),
-            'pg_constraint': [('fk', True)],
+            'pg_constraint': [('obs_child__id__fkey', True)],
             'pg_views': [('v',)],
         }
     )
@@ -363,15 +368,15 @@ def test_a_twin_of_another_definition_is_named() -> None:
     catalog = _Catalog(
         {
             'pg_index': _index_rows(['opus_id'], method='hash'),
-            'pg_constraint': [('fk', True)],
+            'pg_constraint': [('obs_child__id__fkey', True)],
             'pg_views': [('v',)],
         }
     )
     assert postgres_structure_problems(catalog, 'db', _DEFINITION, _PROFILE) == [  # type: ignore[arg-type]  # a catalog stand-in
-        'postgresql: index obs_child__PRIMARY__upper is a hash index, not btree',
-        'postgresql: index obs_child__PRIMARY__upper indexes (opus_id), not (upper("opus_id"))',
-        'postgresql: index obs_child__opus_id__upper is a hash index, not btree',
-        'postgresql: index obs_child__opus_id__upper indexes (opus_id), not (upper("opus_id"))',
+        'postgresql: index obs_child__opus_id__key__upper is a hash index, not btree',
+        'postgresql: index obs_child__opus_id__key__upper indexes (opus_id), not (upper("opus_id"))',
+        'postgresql: index obs_child__pkey__upper is a hash index, not btree',
+        'postgresql: index obs_child__pkey__upper indexes (opus_id), not (upper("opus_id"))',
     ]
 
 
