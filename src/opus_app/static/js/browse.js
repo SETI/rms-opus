@@ -1648,8 +1648,17 @@ var o_browse = {
             .attr("data-id", opusId);
     },
 
+    /**
+     * Build the link to an observation's Detail tab from the URL's hash.
+     * @param {string} opusId The observation's OPUS ID.
+     * @returns {string} The link.
+     */
     getDetailURL: function(opusId) {
         let hashArray = o_hash.getHashArray();
+        // The scroll positions reach the hash late (see
+        // o_hash.replaceURLFromCurrentHash), so they come from opus.prefs.
+        hashArray.startobs = opus.prefs.startobs;
+        hashArray.cart_startobs = opus.prefs.cart_startobs;
         hashArray.detail = opusId;
         hashArray.view = "detail";
         let link = "/opus/#/" + o_hash.hashArrayToHashString(hashArray);
