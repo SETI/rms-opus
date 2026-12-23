@@ -530,13 +530,14 @@ def test_repointing_the_cart_runs_both_statements_as_one_counted_unit() -> None:
 
 
 def test_without_a_fast_path_a_bulk_load_is_packets() -> None:
-    """Rows go as ``insert_rows`` does, and no chunk is loaded."""
-    db = _db()
+    """Rows go as ``insert_rows`` does, a commit per packet, whatever the transaction size."""
+    db = _db(transaction_rows=3)
     assert db.bulk_load_path == BULK_LOAD_PATH_INSERT
 
     db.bulk_load_rows('t', _rows(4))
 
     assert db.calls == [('insert', 't', ('id', 'value'), 4)]
+    assert db.events == ['INSERT t 4', 'commit']
 
 
 def test_a_fast_bulk_load_goes_in_chunks_of_the_transaction_size() -> None:
@@ -559,6 +560,7 @@ def test_a_refused_chunk_and_every_later_one_go_as_packets() -> None:
     db.bulk_load_rows('t', _rows(7))
 
     assert db.calls == [('load', 0, 3), ('load', 3, 6), ('insert', 't', ('id', 'value'), 4)]
+    assert db.events == ['LOAD 0-3', 'commit', 'INSERT t 4', 'commit']
     assert db.bulk_load_path == BULK_LOAD_PATH_INSERT
     assert (
         'info',

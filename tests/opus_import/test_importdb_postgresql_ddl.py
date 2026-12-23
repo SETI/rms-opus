@@ -826,20 +826,33 @@ def test_the_index_build_is_left_to_the_servers_settings(monkeypatch: pytest.Mon
 def test_the_next_id_is_never_one_a_row_holds(
     monkeypatch: pytest.MonkeyPatch, largest: int | None, next_id: int, restart: int
 ) -> None:
-    """As ``AUTO_INCREMENT = n`` is on MySQL."""
+    """As ``AUTO_INCREMENT = n`` is on MySQL, the table locked from the read to the restart."""
     max_query = 'SELECT max("id") FROM "user_searches"'
     conn = Connection({keys.IDENTITY_COLUMN_QUERY: [('id',)], max_query: [(largest,)]})
     db, conn = open_brand(monkeypatch, conn)
     db.set_next_id('user_searches', next_id)
+    lock = _lifted('LOCK TABLE "opus_test"."user_searches" IN ACCESS EXCLUSIVE MODE')
+    restart_cmd = (
+        f'ALTER TABLE "opus_test"."user_searches" ALTER COLUMN "id" RESTART WITH {restart}'
+    )
     assert conn.events == [
         *query_events(keys.IDENTITY_COLUMN_QUERY, ['opus_test', 'user_searches']),
-        *query_events(max_query),
-        *statement_events(
-            _lifted(
-                f'ALTER TABLE "opus_test"."user_searches" ALTER COLUMN "id" RESTART WITH {restart}'
-            )
-        ),
+        *['open', f'execute {lock} None', 'close'],
+        *['open', f'execute {max_query} None', 'fetchall', 'close'],
+        *['open', f'execute {restart_cmd} None', 'close'],
+        'commit',
     ]
+
+
+def test_a_read_only_next_id_takes_no_lock_and_restarts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the reads are sent."""
+    max_query = 'SELECT max("id") FROM "user_searches"'
+    conn = Connection({keys.IDENTITY_COLUMN_QUERY: [('id',)], max_query: [(3,)]})
+    db, conn = open_brand(monkeypatch, conn, read_only=True)
+    db.set_next_id('user_searches', 5)
+    assert conn.statements() == [keys.IDENTITY_COLUMN_QUERY, max_query]
 
 
 def test_a_table_without_an_identity_has_no_next_id(monkeypatch: pytest.MonkeyPatch) -> None:

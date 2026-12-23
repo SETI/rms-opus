@@ -178,6 +178,18 @@ def test_a_schema_created_while_waiting_for_its_lock_is_used(
     assert [message for level, message in logger.messages if level == 'warning'] == []
 
 
+def test_a_schema_named_as_a_mapped_table_keeps_its_own_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On the search path and in its creation, ``obs_general`` names no base table."""
+    conn = Connection({SCHEMA_QUERY: [(False,)], locks.LOCK_TIMEOUT_QUERY: [('50s',)]})
+    server = Server(conn)
+    monkeypatch.setattr(psycopg, 'connect', server.connect)
+    ImportDBPostgreSQL(ConnectionSettings('host', 'opus_db', 'obs_general', 'user', 'secret'))
+    assert server.calls[0]['options'].startswith('-c search_path="obs_general" ')
+    assert 'CREATE SCHEMA "obs_general"' in conn.statements()
+
+
 def test_a_read_only_connection_refuses_an_absent_schema_and_closes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

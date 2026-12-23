@@ -138,6 +138,29 @@ RETRYABLE_SQLSTATES = frozenset(
 _IDENTIFIER_RE = re.compile(r'\A[A-Za-z0-9_]+\Z')
 
 
+def _quoted_identifier(name: str) -> str:
+    """Return a name double-quoted for use as an identifier, as it is.
+
+    Parameters:
+        name: The name.
+
+    Returns:
+        The name in double quotes, in its exact case.
+
+    Raises:
+        ImportDBError: If the name is not made up solely of ASCII letters, digits and
+            underscores, or is longer than the `PG_NAME_BYTES` PostgreSQL keeps of an
+            identifier, which it would otherwise cut to name another object.
+    """
+    if not isinstance(name, str) or not _IDENTIFIER_RE.match(name):
+        raise ImportDBError(f'Unsafe SQL identifier: {name!r}')
+    if len(name) > PG_NAME_BYTES:
+        raise ImportDBError(
+            f"SQL identifier longer than PostgreSQL's {PG_NAME_BYTES} bytes: {name!r}"
+        )
+    return quoted_name(name)
+
+
 if PSYCOPG_AVAILABLE:
 
     class _MySQLFloatLoader(psycopg.adapt.Loader):
@@ -345,7 +368,7 @@ class PostgreSQLConnection(ImportDBSuper):
         """
         return libpq_options(
             {
-                'search_path': self.quote_identifier(self.db_schema),
+                'search_path': self._quote_schema(self.db_schema),
                 'TimeZone': SESSION_TIME_ZONE,
                 'default_transaction_isolation': SESSION_ISOLATION,
                 'lock_timeout': str(LOCK_TIMEOUT_MS),
@@ -411,7 +434,7 @@ class PostgreSQLConnection(ImportDBSuper):
             with self.named_lock(importdb.lock_name(schema, CREATE_SCHEMA_LOCK)):
                 if not self._schema_exists():
                     self._run(
-                        f'CREATE SCHEMA {self.quote_identifier(schema)}',
+                        f'CREATE SCHEMA {self._quote_schema(schema)}',
                         failure=f'Unable to create new schema "{schema}"',
                     )
                     self.logger.log('warning', f'  Created new schema "{schema}"')
@@ -536,28 +559,33 @@ class PostgreSQLConnection(ImportDBSuper):
 
         The import reads and writes ``obs_general``'s base table, so the name
         ``obs_general`` is rendered as ``obs_general_rows``
-        (`opus_import.generations.physical_table_name`); no column or schema has that
-        name.
+        (`opus_import.generations.physical_table_name`); no column has that name, and a
+        schema's name is quoted by `_quote_schema`, which renders every name as it is.
 
         Parameters:
-            s: The table, column or schema name.
+            s: The table or column name.
 
         Returns:
             The name in double quotes, in its exact case.
 
         Raises:
-            ImportDBError: If the name is not made up solely of ASCII letters, digits and
-                underscores, or is longer than the `PG_NAME_BYTES` PostgreSQL keeps of
-                an identifier, which it would otherwise cut to name another object.
+            ImportDBError: If the name is not an OPUS identifier (`_quoted_identifier`).
         """
-        if not isinstance(s, str) or not _IDENTIFIER_RE.match(s):
-            raise ImportDBError(f'Unsafe SQL identifier: {s!r}')
-        name = generations.physical_table_name(s)
-        if len(name) > PG_NAME_BYTES:
-            raise ImportDBError(
-                f"SQL identifier longer than PostgreSQL's {PG_NAME_BYTES} bytes: {name!r}"
-            )
-        return quoted_name(name)
+        return _quoted_identifier(generations.physical_table_name(s))
+
+    def _quote_schema(self, schema: str) -> str:
+        """Return a schema's name double-quoted for use as an identifier, as it is.
+
+        Parameters:
+            schema: The schema's name, which no table's name replaces.
+
+        Returns:
+            The name in double quotes, in its exact case.
+
+        Raises:
+            ImportDBError: If the name is not an OPUS identifier (`_quoted_identifier`).
+        """
+        return _quoted_identifier(schema)
 
     def close(self) -> None:
         """Close the connection, if it is open."""

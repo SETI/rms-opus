@@ -52,7 +52,7 @@ class PostgreSQLSessions(PostgreSQLCopyLoad):
         """
         with self._operation('carry_over_sessions'):
             try:
-                source = self.quote_identifier(source_schema)
+                source = self._quote_schema(source_schema)
             except ImportDBError as e:
                 self._log_failure(
                     f'Failed to carry sessions and carts over from {source_schema!r}: {e}'
@@ -67,7 +67,7 @@ class PostgreSQLSessions(PostgreSQLCopyLoad):
                 message = f'Failed to carry sessions and carts over from {source}: {refusal}'
                 self._log_failure(message)
                 raise ImportDBError(message)
-            # Identifiers are validated by quote_identifier; the statements carry no values.
+            # The source is validated by _quote_schema; the statements carry no values.
             reads = (
                 f'SELECT 1 FROM {source}."django_session" LIMIT 1',  # nosec B608
                 f'SELECT count(*) FROM {source}."cart"',  # nosec B608

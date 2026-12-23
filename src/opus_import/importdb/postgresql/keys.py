@@ -89,6 +89,12 @@ IDENTITY_COLUMN_QUERY = (
     'AND a.attnum > 0 AND NOT a.attisdropped'
 )
 
+#: The lock `PostgreSQLKeys.set_next_id` holds on a table from its read of the largest
+#: id to the identity's restart. It blocks every insert, and it is the lock the restart
+#: takes itself, so the transaction holds one lock on the table throughout and never
+#: upgrades it, which could deadlock with a reader's transaction that goes on to write.
+NEXT_ID_LOCK_MODE = 'ACCESS EXCLUSIVE'
+
 #: ``pg_constraint.confdeltype`` of a foreign key whose delete cascades.
 _CASCADE_DELETE = 'c'
 
@@ -257,14 +263,19 @@ class PostgreSQLKeys(PostgreSQLDDL):
         """Make the next row a table's identity column hands out take a given id.
 
         As MySQL's ``AUTO_INCREMENT = n`` does, an id at or below the largest the column
-        holds gives the next one above it instead.
+        holds gives the next one above it instead. The largest is read and the identity
+        restarted in one transaction of their own, which holds `NEXT_ID_LOCK_MODE` on the
+        table from before the read, waiting for it as long as it takes, so that no other
+        connection inserts a row between the two. A read-only connection takes no lock and
+        restarts nothing.
 
         Parameters:
             table_name: The table, whose primary key is an identity column.
             next_id: The id the next row is given.
 
         Raises:
-            ImportDBError: If the server rejects a statement.
+            ImportDBError: If the server rejects a statement, or a transaction is already
+                open on the connection.
             ValueError: If the table has no identity column.
         """
         table = generations.physical_table_name(table_name)
@@ -275,12 +286,17 @@ class PostgreSQLKeys(PostgreSQLDDL):
         if not columns:
             raise ValueError(f'{table_name} has no identity column')
         column = str(columns[0][0])
-        # quote_identifier quotes every identifier; the query has no value.
-        largest = self._execute_and_fetchall(
-            f'SELECT max({self.quote_identifier(column)}) FROM {quoted}',  # nosec B608
-            'set_next_id',
-        )[0][0]
-        restart = int(next_id) if largest is None else max(int(next_id), int(largest) + 1)
-        self.run_ddl(
-            lock_wait_lifted([identity_restart_statement(self.db_schema, table, column, restart)])
-        )
+        lock = f'LOCK TABLE {self._qualified_table(table_name)} IN {NEXT_ID_LOCK_MODE} MODE'
+        with self.transaction():
+            self._run(
+                lock_wait_lifted([lock]),
+                failure=f'Failed to lock "{table_name}" for its next id',
+                mutates=True,
+            )
+            # quote_identifier quotes every identifier; the query has no value.
+            largest = self._execute_and_fetchall(
+                f'SELECT max({self.quote_identifier(column)}) FROM {quoted}',  # nosec B608
+                'set_next_id',
+            )[0][0]
+            restart = int(next_id) if largest is None else max(int(next_id), int(largest) + 1)
+            self.run_ddl(identity_restart_statement(self.db_schema, table, column, restart))

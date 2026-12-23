@@ -750,6 +750,19 @@ def test_sessions_and_carts_are_carried_over_from_another_schema(
     ]
 
 
+def test_a_source_schema_named_as_a_mapped_table_keeps_its_own_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A source schema ``obs_general`` is read as itself, not as ``obs_general_rows``."""
+    conn = Connection({'SELECT count(*)': [(0,)], 'SELECT 1': [(1,)]})
+    db, conn = open_brand(monkeypatch, conn)
+    db.carry_over_sessions('obs_general')
+    assert conn.statements()[:2] == [
+        'SELECT 1 FROM "obs_general"."django_session" LIMIT 1',
+        'SELECT count(*) FROM "obs_general"."cart"',
+    ]
+
+
 @pytest.mark.parametrize(
     ('source', 'read_only', 'reason'),
     [

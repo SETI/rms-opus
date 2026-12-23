@@ -1082,7 +1082,8 @@ inside :meth:`~opus_import.importdb.connection.ImportDBConnection.transaction` t
 transaction's own rollback does it, so a failure inside a transaction ends the whole
 transaction. Every identifier is matched against ``[A-Za-z0-9_]+``, refused past
 PostgreSQL's 63 bytes, which it would otherwise cut to name another object, and
-double-quoted in its exact case; ``obs_general`` is rendered as ``obs_general_rows``.
+double-quoted in its exact case; ``obs_general`` is rendered as ``obs_general_rows``,
+except as a schema's name, which is quoted as it is.
 
 **Which failures mean what.** Any of psycopg's errors becomes an
 :exc:`~opus_import.importdb.errors.ImportDBError` raised from it, with its text, and its
@@ -1266,7 +1267,8 @@ memory or processors, so ``_prepare_index_session`` and ``_size_index_sort`` set
 nothing, and no estimate is made: ``index_space_budget`` is None, since ``server_tmpdir``
 names a directory of MySQL's server. ``set_next_id`` restarts the table's identity at
 the id given, or past the largest id the table holds when that is no larger, as MySQL's
-``AUTO_INCREMENT = n`` does.
+``AUTO_INCREMENT = n`` does; it reads the largest id and restarts the identity in one
+transaction that locks the table first, so that no row is inserted between the two.
 
 **Rows written.** Each write gives the caller what MySQL's gives it: the same rows
 stored, the same count, the same effect on a key a stored row holds, in the same

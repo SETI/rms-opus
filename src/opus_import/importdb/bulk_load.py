@@ -6,7 +6,8 @@ bulk load's flow, the same for every brand. The rows go in chunks of at most
 (`ImportDBBulkLoad._load_chunk`). Where the brand has no fast path for this connection,
 or the server refuses one at a chunk (`BulkLoadRefusedError`), the rows are written as
 `opus_import.importdb.rows.ImportDBRows.insert_rows` packets instead, from that chunk on,
-and the import log says which path ran (`BULK_LOAD_PATH_PREFIX`).
+each packet its own transaction, and the import log says which path ran
+(`BULK_LOAD_PATH_PREFIX`).
 
 A load may be guarded (`LoadGuard`): each chunk is then one transaction on either path,
 the guard's statements first and its check last, and a chunk the guard refuses is rolled
@@ -88,10 +89,12 @@ class ImportDBBulkLoad(ImportDBRows):
     ) -> None:
         """Write many rows by the brand's fast path, or as `insert_rows` does.
 
-        The rows go in chunks of at most `transaction_rows`, each loaded and committed as
-        one transaction (`_load_chunk`). Where the server or the connection refuses the
-        fast path, at the start of the run or at this load, this chunk and every later
-        one are written by `insert_rows`, and the log says so.
+        Without a guard, the fast path writes the rows in chunks of at most
+        `transaction_rows`, each loaded and committed as one transaction (`_load_chunk`).
+        Where the server or the connection refuses the fast path, at the start of the run
+        or at this load, this chunk and every later one are written by `insert_rows`,
+        which commits each of its packets on its own, however many rows
+        `transaction_rows` allows, and the log says so.
 
         With a guard, each chunk is one transaction on either path: the guard's
         statements first, then the chunk's rows, then the guard's check, then the

@@ -8,8 +8,10 @@ table: it reads the schema into a neutral `opus_import.importdb.definition.Table
 chooses the keys the table is created with, and hands both to the brand to render.
 
 A read-only run sends no statement that changes a table: each is logged, with a
-``[SIM]`` marker on the line that says what it did, and the name cache is left as the
-server has it, so a later read does not expect a table the run never made.
+``[SIM]`` marker on the line that says what it did. A table the run would have created
+or renamed is not added to the name cache, so a later read does not expect a table the
+run never made; a table it would have dropped is taken out of the cache, as a real
+run's is, so that a step which drops a table and creates it again is shown doing both.
 
 A brand renders the statements and reads the server's catalog through the hooks this
 class declares; it never walks a schema or touches the caches itself.
