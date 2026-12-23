@@ -57,6 +57,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import psycopg
+from psycopg import pq
 
 from benchmarks.app_servers import (
     START_TIMEOUT_S,
@@ -87,7 +88,7 @@ from benchmarks.page_cache import CacheResidency, evict_page_cache, page_residen
 from benchmarks.results import SCENARIOS_DIR, filesystem_type
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Collection, Iterator, Sequence
 
     from psycopg.rows import TupleRow
 
@@ -110,6 +111,10 @@ MAINTENANCE_DATABASE = 'postgres'
 #: The systemd user scope the postmaster runs in.
 SCOPE_UNIT = 'opus-bench-postgresql'
 
+#: The environment variables libpq sends as session settings at every connection, which
+#: no connection parameter overrides.
+SESSION_ENVIRONMENT = ('PGDATESTYLE', 'PGGEQO', 'PGTZ')
+
 
 def os_user() -> str:
     """Return the name of the account running this process.
@@ -119,6 +124,25 @@ def os_user() -> str:
         also the server's one database user.
     """
     return pwd.getpwuid(os.geteuid()).pw_name
+
+
+def inherited_environment(given: Collection[str]) -> list[str]:
+    """Name the libpq environment variables set that a connection would take a value from.
+
+    Parameters:
+        given: The connection parameters given, which their variables do not fill in.
+
+    Returns:
+        In name order, each variable set that fills in a connection parameter not given,
+        as libpq lists them (``PGSERVICE`` among them, whose service then fills in
+        others), and each of `SESSION_ENVIRONMENT` set.
+    """
+    names = {
+        option.envvar.decode()
+        for option in pq.Conninfo.get_defaults()
+        if option.envvar is not None and option.keyword.decode() not in given
+    }
+    return sorted(name for name in names | set(SESSION_ENVIRONMENT) if name in os.environ)
 
 
 def shared_buffers_size(budget_bytes: int) -> int:
@@ -317,6 +341,11 @@ def load_postgres_config(
     )
     if len(str(config.socket).encode()) >= MAX_SOCKET_PATH:
         raise ServerError(f'the socket path {config.socket} is {MAX_SOCKET_PATH} bytes or more')
+    if ',' in str(config.socket_dir):
+        raise ServerError(
+            f'the data root {config.socket_dir} holds a comma, which a connection reads as '
+            'the end of one host and the start of another: name one without'
+        )
     return config
 
 
@@ -672,10 +701,12 @@ class PostgresServer:
     def connect(self, database: str = MAINTENANCE_DATABASE) -> psycopg.Connection[TupleRow]:
         """Open a connection to this server through its socket, in autocommit mode.
 
-        Every parameter that chooses the server or the session's options is given, empty
-        where it is unused, so no ``PG*`` environment variable or service file fills it
-        in: ``hostaddr`` would otherwise send the connection over TCP. The server is then
-        shown to be this one: its ``data_directory`` must be the configured one.
+        Every parameter that chooses the server, the account, the database or the
+        session's options is given, empty where it is unused, so no ``PG*`` environment
+        variable fills it in: ``hostaddr`` would otherwise send the connection over TCP.
+        Any other libpq variable set that the connection would take something from
+        (`inherited_environment`) is refused before anything is connected. The server is
+        then shown to be this one: its ``data_directory`` must be the configured one.
 
         Parameters:
             database: The database to connect to.
@@ -684,18 +715,25 @@ class PostgresServer:
             A psycopg connection, as the account running the harness.
 
         Raises:
-            ServerError: If the server answering is not the one of this data directory;
-                the connection is closed first.
+            ServerError: If the environment sets a libpq variable the connection would
+                take something from, naming each; or if the server answering is not the
+                one of this data directory, the connection closed first.
         """
-        connection = psycopg.connect(
-            host=str(self.config.socket_dir),
-            hostaddr='',
-            port=PORT,
-            user=os_user(),
-            dbname=database,
-            options='',
-            autocommit=True,
-        )
+        parameters: dict[str, Any] = {
+            'host': str(self.config.socket_dir),
+            'hostaddr': '',
+            'port': PORT,
+            'user': os_user(),
+            'dbname': database,
+            'options': '',
+        }
+        inherited = inherited_environment(parameters)
+        if len(inherited) > 0:
+            raise ServerError(
+                f'the environment sets {", ".join(inherited)}, which a connection to the '
+                'harness server would take from it: unset them to run the harness'
+            )
+        connection = psycopg.connect(**parameters, autocommit=True)
         try:
             row = connection.execute('SHOW data_directory').fetchone()
             served = None if row is None else Path(str(row[0]))

@@ -105,7 +105,7 @@ class Column:
     @property
     def unsigned(self) -> bool:
         """Whether it is an unsigned integer column."""
-        return self.data_type in INTEGER_TYPES and self.column_type.endswith(' unsigned')
+        return self.data_type in INTEGER_TYPES and 'unsigned' in self.column_type.split()
 
     @property
     def kind(self) -> str:
@@ -131,7 +131,7 @@ class Column:
         Raises:
             CopyError: If the type does not state them.
         """
-        match = _DECIMAL_TYPE.fullmatch(self.column_type.removesuffix(' unsigned'))
+        match = _DECIMAL_TYPE.fullmatch(self.column_type.split()[0])
         if match is None:
             raise CopyError(f'column {self.name!r}: cannot read the digits of {self.column_type}')
         return int(match[1]), int(match[2])

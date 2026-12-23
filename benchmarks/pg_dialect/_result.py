@@ -36,6 +36,10 @@ REFUSALS = {
     'prefixed_string_literal': "X'..', N'..' or a character-set introducer",
     'multiple_statements': 'a ; inside the statement',
     'optimizer_hint': 'an optimizer hint other than MAX_EXECUTION_TIME',
+    'write_select_hint': (
+        "an optimizer hint on a write's own SELECT, which MySQL honors on that SELECT "
+        'timed alone and not on the write'
+    ),
     'mysql_keyword': 'a MySQL-only keyword no rule translates',
     'time_function': "a function of the session's clock or time zone",
     'set_operation': 'UNION, INTERSECT or EXCEPT',
@@ -78,6 +82,10 @@ REFUSALS = {
     'enum_min_max': (
         'MIN or MAX of an enum column, which MySQL takes by its string and PostgreSQL by '
         'member position'
+    ),
+    'enum_number_comparison': (
+        'an enum column beside =, <> or != and a number, a comparison or an assignment, '
+        'which MySQL reads as a member index and PostgreSQL refuses'
     ),
     'enum_order_unresolved': (
         "a derived table's expression compared by <, <=, >, >= or BETWEEN, or inside MIN "

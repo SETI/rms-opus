@@ -763,7 +763,7 @@ def test_an_enum_compared_or_aggregated_by_order_is_refused(
         "t.state = 'a'",
         "t.state IN ('a', 'b')",
         't.state IS NULL',
-        't.n > (SELECT MIN(x.id) FROM t AS x WHERE x.state = 1)',
+        "t.n > (SELECT MIN(x.id) FROM t AS x WHERE x.state = 'a')",
         "t.code > 'a'",
     ],
 )

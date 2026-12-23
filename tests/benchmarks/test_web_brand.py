@@ -540,7 +540,11 @@ def test_a_mysql_run_records_its_web_measurement(
     monkeypatch: pytest.MonkeyPatch, memory_scope: bool
 ) -> None:
     """The scope's absence is recorded too, so the two kinds never share a file."""
-    monkeypatch.setattr(web_command, 'server_environment', lambda _server: {'brand': 'mysql'})
+    monkeypatch.setattr(
+        web_command,
+        'server_environment',
+        lambda _server: {'brand': 'mysql', 'server_memory_budget_bytes': 24 * GIB},
+    )
     server = SimpleNamespace(
         memory_scope=memory_scope, held_to_budget=lambda: SimpleNamespace(memory_max=24 * GIB)
     )
@@ -550,6 +554,7 @@ def test_a_mysql_run_records_its_web_measurement(
         'server_scope_memory_max_bytes': 24 * GIB if memory_scope else None,
         'served_schema': 'bench_s',
         'copy': None,
+        'server_memory_budget_bytes': 24 * GIB,
     }
 
 
@@ -561,7 +566,11 @@ def test_a_postgresql_run_records_its_copy_in_its_web_measurement(
     monkeypatch.setattr(
         pg_server,
         'server_environment',
-        lambda _server: {'brand': 'postgresql', 'server_scope_memory_max_bytes': 6 * GIB},
+        lambda _server: {
+            'brand': 'postgresql',
+            'server_scope_memory_max_bytes': 6 * GIB,
+            'server_memory_budget_bytes': 6 * GIB,
+        },
     )
     postgres = SimpleNamespace(
         server=SimpleNamespace(),
@@ -574,6 +583,7 @@ def test_a_postgresql_run_records_its_copy_in_its_web_measurement(
         'server_scope_memory_max_bytes': 6 * GIB,
         'served_schema': 'bench_s',
         'copy': copy,
+        'server_memory_budget_bytes': 6 * GIB,
     }
 
 

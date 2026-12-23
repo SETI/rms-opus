@@ -92,6 +92,25 @@ def test_a_cgroup_without_the_memory_controller_is_an_error(tmp_path: Path) -> N
         memory_scope.scope_memory('/elsewhere.scope', tmp_path)
 
 
+@pytest.mark.parametrize(
+    ('name', 'value', 'cause'),
+    [('memory.peak', None, FileNotFoundError), ('memory.swap.max', 'none\n', ValueError)],
+    ids=['missing', 'not-a-number'],
+)
+def test_a_controller_file_that_cannot_be_read_is_a_server_error(
+    tmp_path: Path, name: str, value: str | None, cause: type[Exception]
+) -> None:
+    """A start's handler, which stops the server on a `ServerError`, sees it, with its cause."""
+    file = _cgroup(tmp_path) / SCOPE_CGROUP.lstrip('/') / name
+    if value is None:
+        file.unlink()
+    else:
+        file.write_text(value)
+    with pytest.raises(ServerError, match='cannot read the memory accounting of cgroup') as raised:
+        memory_scope.scope_memory(SCOPE_CGROUP, tmp_path)
+    assert isinstance(raised.value.__cause__, cause)
+
+
 def test_this_process_cgroup_is_read_from_proc() -> None:
     """The unified hierarchy's line gives the path."""
     lines = Path('/proc/self/cgroup').read_text().splitlines()
