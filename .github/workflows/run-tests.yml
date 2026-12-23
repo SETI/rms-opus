@@ -151,7 +151,8 @@ jobs:
 
   import-tests:
     # The import pipeline end to end against the checked-in mini-holdings
-    # fixture. This is the one job that measures unit coverage.
+    # fixture. It measures what the suite reaches on MySQL; the Import Coverage
+    # job holds the floor, on this measurement and the PostgreSQL job's together.
     name: Import Tests
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -211,13 +212,14 @@ jobs:
 
       - name: Pytest (import suite)
         # Serial on purpose: a session-scoped fixture under -n would run the
-        # whole import once per worker into the same schema.
+        # whole import once per worker into the same schema. No floor here: one
+        # brand's run does not reach the other brand's statements.
         run: |
           pytest import_tests \
             --ignore=import_tests/test_obs_execution.py \
             --durations=0 --durations-min=2 \
             --cov --cov-report=term-missing \
-            --cov-report=xml:coverage.xml --cov-report=json:coverage.json
+            --cov-report=json:coverage.json --cov-fail-under=0
 
       - name: Every obs function executed
         # Separate, because it reads the report the run above writes, which does
@@ -225,19 +227,18 @@ jobs:
         run: |
           pytest import_tests/test_obs_execution.py
 
-      - name: Upload coverage report to codecov
-        uses: codecov/codecov-action@v7
+      - name: Keep the measurement for the Import Coverage job
+        uses: actions/upload-artifact@v7
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./coverage.xml
-          # Flagged, so this and the integration upload are not merged.
-          flags: import
-          verbose: true
+          name: import-coverage-mysql
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
 
   import-tests-postgresql:
     # The same suite on PostgreSQL 16, the brand the suite's OPUS_TEST_DB_BRAND
-    # names. It measures no coverage: the MySQL job above measures it and holds
-    # the gate, and the obs-execution check reads that job's report.
+    # names. It measures what the suite reaches on PostgreSQL, for the Import
+    # Coverage job; the obs-execution check reads the MySQL job's report.
     name: Import Tests (PostgreSQL 16)
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -301,12 +302,79 @@ jobs:
           python -m pip install -e ".[dev]"
 
       - name: Pytest (import suite)
-        # Serial on purpose, as above. The obs-execution check is left out: it
-        # reads the MySQL job's coverage report, and fails under CI without one.
+        # Serial on purpose and with no floor, as above. The obs-execution check
+        # is left out: it reads the MySQL job's JSON report, and this job writes
+        # none.
         run: |
           pytest import_tests \
             --ignore=import_tests/test_obs_execution.py \
-            --durations=0 --durations-min=2
+            --durations=0 --durations-min=2 \
+            --cov --cov-report=term-missing --cov-fail-under=0
+
+      - name: Keep the measurement for the Import Coverage job
+        uses: actions/upload-artifact@v7
+        with:
+          name: import-coverage-postgresql
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+
+  import-coverage:
+    # The gate on [tool.coverage.report]'s fail_under. Each import job measures
+    # what the suite reaches on its own brand and neither reaches the other
+    # brand's statements, so the floor is held on the two measurements combined.
+    name: Import Coverage
+    needs: [import-tests, import-tests-postgresql]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        # The report reads the source files, at the paths the two jobs measured.
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: 3.14
+
+      - name: Install coverage
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install coverage
+
+      - name: Fetch the MySQL job's measurement
+        uses: actions/download-artifact@v8
+        with:
+          name: import-coverage-mysql
+          path: coverage-mysql
+
+      - name: Fetch the PostgreSQL job's measurement
+        uses: actions/download-artifact@v8
+        with:
+          name: import-coverage-postgresql
+          path: coverage-postgresql
+
+      - name: Combine the two measurements
+        run: |
+          coverage combine coverage-mysql/.coverage coverage-postgresql/.coverage
+          coverage xml --fail-under=0 -o coverage.xml
+
+      - name: Upload coverage report to codecov
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage.xml
+          # Flagged, so this and the integration upload are not merged.
+          flags: import
+          verbose: true
+
+      - name: Check coverage level
+        # After the upload, so that a coverage failure still reaches codecov.
+        run: |
+          coverage report --show-missing --precision=2
 
   docs:
     # Autodoc imports every OPUS module, which is why this installs the package.

@@ -77,8 +77,9 @@ there rather than from this skill. Each tool's settings are in `pyproject.toml`.
 | PyMarkdown | `pymarkdown scan` over the Markdown files, and `pymarkdown scan -r .claude` | `[tool.pymarkdown]` |
 
 The unit run measures no coverage. The coverage floor, `fail_under` in
-`[tool.coverage.report]`, belongs to the Import Tests CI job's
-`pytest import_tests --cov`, which needs MySQL; see `docs/dev_guide_testing.rst`.
+`[tool.coverage.report]`, belongs to the Import Coverage CI job, which combines what
+`pytest import_tests --cov` reaches on MySQL and on PostgreSQL; see
+`docs/dev_guide_testing.rst`.
 
 ## Execution Workflow
 

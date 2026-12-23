@@ -245,24 +245,28 @@ Both trigger the same way: on a push or a pull request against the branches thei
 
 ``run-tests.yml`` runs on GitHub-hosted runners. Its jobs are **Run Lint** (ruff,
 bandit, vulture, mypy, codespell, PyMarkdown), **Unit Tests** on Python 3.12 through 3.15, **Import
-Tests**, **Import Tests (PostgreSQL 16)**, **Docs** (the same ``-W -n`` Sphinx build as
-above), and **Package**. None of them needs holdings; the two import jobs are the only
-ones that need a database, and each brings its own as a service container: MySQL 8.0
-for **Import Tests**, and the ``postgres:16`` image for the other, whose server is the
-PostgreSQL project's Debian package and is built with ICU.
+Tests**, **Import Tests (PostgreSQL 16)**, **Import Coverage**, **Docs** (the same
+``-W -n`` Sphinx build as above), and **Package**. None of them needs holdings; the two
+import jobs are the only ones that need a database, and each brings its own as a service
+container: MySQL 8.0 for **Import Tests**, and the ``postgres:16`` image for the other,
+whose server is the PostgreSQL project's Debian package and is built with ICU.
 
 **Import Tests** runs the whole import pipeline against the checked-in mini-holdings
-fixture -- see :ref:`dev_guide_import_fixture` -- and is the only job that measures unit
-coverage. It runs the suite twice on purpose: once for the assertions and the coverage
-report, and once for the module that reads that report to prove every ``obs`` function
-was executed rather than merely imported, which cannot see the report until the session
-that writes it has ended.
+fixture -- see :ref:`dev_guide_import_fixture` -- and measures the unit coverage the
+suite reaches on MySQL. It runs the suite twice on purpose: once for the assertions and
+the coverage report, and once for the module that reads that report to prove every
+``obs`` function was executed rather than merely imported, which cannot see the report
+until the session that writes it has ended.
 
 **Import Tests (PostgreSQL 16)** runs the same suite once, on PostgreSQL, through the
 ``OPUS_TEST_DB_*`` variables (:ref:`dev_guide_testing`), as the image's superuser, since
-the suite sets ``session_replication_role``. It measures no coverage: **Import Tests**
-measures it and holds the ``fail_under`` floor, and the module that reads its report is
-left out here.
+the suite sets ``session_replication_role``. It measures the coverage the suite reaches
+on PostgreSQL; the module that reads the MySQL job's report is left out here.
+
+**Import Coverage** runs after both. Neither import job reaches the other brand's
+statements, so neither holds the ``fail_under`` floor: this job combines the two
+measurements, uploads the result to codecov, and then holds the floor on the combined
+report.
 
 **Package** is the release path minus the upload: it builds the source distribution and
 the wheel, validates them with ``twine check --strict`` and ``pyroma``, then installs

@@ -443,12 +443,13 @@ Two coverage configurations
 
 * ``[tool.coverage]`` in ``pyproject.toml`` measures :mod:`opus_support`,
   :mod:`opus_config`, :mod:`opus_import` and :mod:`opus_log_analyzer` -- the Django
-  application is not in it. The ``Import Tests`` job runs ``pytest import_tests --cov``,
-  and ``fail_under`` is the floor that one run has to stay at or above; the job that
-  runs the same suite on PostgreSQL, ``Import Tests (PostgreSQL 16)``, measures nothing.
-  Any other suite measured against this configuration reaches far less of those four
-  packages, which is why a plain ``pytest --cov`` has to pass ``--cov-fail-under=0`` to
-  mean anything.
+  application is not in it. The ``Import Tests`` job runs ``pytest import_tests --cov``
+  on MySQL and the ``Import Tests (PostgreSQL 16)`` job runs it on PostgreSQL. Neither
+  run reaches the other brand's statements, so neither holds a floor: the ``Import
+  Coverage`` job combines the two measurements, and ``fail_under`` is the floor its
+  ``coverage report`` has to stay at or above. Any one suite measured against this
+  configuration reaches less of those four packages, which is why a plain
+  ``pytest --cov`` has to pass ``--cov-fail-under=0`` to mean anything.
 
 * ``integration_tests/.coveragerc`` measures ``src/opus_app/apps``,
   ``integration_tests/test_api`` and ``src/opus_support``, and is gated at **100%**. That

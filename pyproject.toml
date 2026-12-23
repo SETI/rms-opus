@@ -339,16 +339,18 @@ exclude_lines = [
   "if TYPE_CHECKING:",
   "@overload",
 ]
-# The floor one command measures and one command gates: the Import Tests job's own
-# `pytest import_tests --cov`, which imports the checked-in mini-holdings fixture's
-# bundles end to end through every step of the pipeline. It is the run's own figure rounded down to a whole
-# percent, not an aspiration -- raising it means raising what that run reaches. The
-# figure is statements and branches together. The TOTAL line rounds it to `precision`
-# places (0 here), so read it unrounded from pytest-cov's closing line, "Total coverage:
-# NN.NN%", or from `coverage report --precision=2`. The gate rounds the total to
-# `precision` places before comparing it with this floor, so a total half a point under
-# the floor still passes. Regenerate rather than trust it: run that command and read the
-# closing line.
+# The floor of what `pytest import_tests --cov` reaches on the two brands together. That
+# command imports the checked-in mini-holdings fixture's bundles end to end through every
+# step of the pipeline; the Import Tests job runs it on MySQL and the Import Tests
+# (PostgreSQL 16) job on PostgreSQL, each with `--cov-fail-under=0`, because one brand's
+# run does not reach the other brand's statements. The Import Coverage job combines the
+# two measurements and its `coverage report` is the one command that gates. The floor is
+# that report's own figure rounded down to a whole percent, not an aspiration -- raising
+# it means raising what those runs reach. The figure is statements and branches
+# together. The TOTAL line rounds it to `precision` places (0 here), so the job passes
+# `--precision=2` to show it unrounded. The gate rounds the total to `precision` places
+# before comparing it with this floor, so a total half a point under the floor still
+# passes. Regenerate rather than trust it: read the TOTAL line of that job's report.
 #
 # The holdings-free suite, `tests/`, is not measured here. A failure close to the floor is
 # a real drop in what the import run reaches, most likely a pdsfile release changing

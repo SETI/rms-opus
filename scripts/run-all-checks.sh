@@ -494,9 +494,10 @@ run_code_checks() {
     # testpaths and the strict options come from pyproject.toml.
     #
     # No --cov here, and import_tests/ is not in this invocation. Exactly one
-    # job measures coverage and exactly one number gates: the Import Tests job
-    # in run-tests.yml runs `pytest import_tests --cov`, and
-    # [tool.coverage.report] fail_under is that run's own floor. Measuring the
+    # number gates: the two import jobs in run-tests.yml each run
+    # `pytest import_tests --cov`, one on each brand, and
+    # [tool.coverage.report] fail_under is the floor of their measurements
+    # combined, held by the Import Coverage job. Measuring the
     # holdings-free unit suite alone against that floor would fail a healthy
     # tree, and this script has to stay runnable without a database server, which
     # import_tests needs.
