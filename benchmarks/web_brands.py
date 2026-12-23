@@ -365,11 +365,11 @@ def check_budgets(results: Sequence[tuple[Path, Mapping[str, Any]]]) -> None:
     Raises:
         ResultError: If two files' budgets (`web_budget`) differ, naming each file's.
     """
-    budgets = {path.name: web_budget(content['environment']) for path, content in results}
-    if len({repr(budget) for budget in budgets.values()}) > 1:
+    budgets = [(path, web_budget(content['environment'])) for path, content in results]
+    if len({repr(budget) for _, budget in budgets}) > 1:
         raise ResultError(
             f'the sessions differ in {BUDGET_KEY}, as their web runs record it: '
-            + ', '.join(f'{name} {budget!r}' for name, budget in budgets.items())
+            + ', '.join(f'{path.name} {budget!r}' for path, budget in budgets)
         )
 
 

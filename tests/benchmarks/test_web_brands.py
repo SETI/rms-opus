@@ -415,3 +415,14 @@ def test_a_postgresql_session_that_records_no_origin_is_refused() -> None:
     ]
     with pytest.raises(ResultError, match='records no served_origin in its web_measurement'):
         _render(results)
+
+
+def test_two_files_of_one_name_keep_a_budget_each() -> None:
+    """Result files of two directories may share a name; neither's budget stands for both."""
+    name = _path('mysql', 'm1').name
+    results = [
+        (Path('first') / name, _measured('mysql', 12, top_level=24)),
+        (Path('second') / name, _measured('mysql', 24, top_level=24)),
+    ]
+    with pytest.raises(ResultError, match='differ in server_memory_budget_bytes'):
+        web_brands.check_budgets(results)

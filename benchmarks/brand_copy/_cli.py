@@ -501,9 +501,10 @@ def _verify_held(
         raise CopyError(
             f'schema {saved} of database {args.database} holds the rows of schema {schema} '
             'that a web run saved and did not put back, so the copy holds what that run '
-            'wrote; the verification is left as it was: put the rows back by running '
-            f'python -m benchmarks.bench_web --brand postgresql --database {args.database} '
-            f'--copy {args.dir} on the copy, then verify'
+            'wrote; the verification is left as it was: put the rows back by running the '
+            'web benchmark on the copy again (python -m benchmarks.bench_web --brand '
+            f'postgresql --database {args.database} --copy {args.dir}, with the other '
+            'options of the run that saved them), then verify'
         )
     forget_verifications(args.dir, args.database)
     reload = reload_schema(schema)

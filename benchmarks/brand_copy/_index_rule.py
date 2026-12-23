@@ -10,10 +10,11 @@ statement, as the import does, sized for its largest key over the indexes it bui
 (`benchmarks.brand_copy._mysql_load.KeysStatement`). PostgreSQL builds each index in a
 statement of its own, given as ``maintenance_work_mem`` the bytes the rule gives that
 one key built alone, rounded up to a kilobyte and no fewer than PostgreSQL accepts, and
-the same number of processes sorting: ``max_parallel_maintenance_workers`` is the thread
-count less one, because the leader process of a parallel build sorts as well. The two
-budgets therefore differ where a MySQL statement builds more than one key; each load
-records what it gave every build.
+at most the same number of processes sorting: ``max_parallel_maintenance_workers`` is the
+thread count less one, because the leader process of a parallel build sorts as well, and
+it is a limit, of which the server may launch fewer. The two budgets therefore differ
+where a MySQL statement builds more than one key; each load records what it gave every
+build, and the PostgreSQL load the workers each build launched.
 """
 
 from __future__ import annotations

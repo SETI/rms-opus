@@ -472,7 +472,10 @@ class PostgresTarget:
             error: The driver's exception.
 
         Returns:
-            ``timeout`` when ``statement_timeout`` canceled it, else ``error``.
+            ``timeout`` when the server canceled it, else ``error``. The server cancels
+            a statement at its ``statement_timeout`` and at a cancel request, and the
+            driver raises the same exception for both; the message recorded beside the
+            outcome says which.
         """
         return 'timeout' if isinstance(error, psycopg.errors.QueryCanceled) else 'error'
 
