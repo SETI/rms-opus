@@ -51,8 +51,8 @@ MYSQL, POSTGRESQL = BRANDS
 REQUIRED_KEYS = ('server_scope_memory_max_bytes', 'served_schema')
 
 #: The environment entries every file of a comparison must share: one commit, one set of
-#: scenarios and states, one server model and cache, one memory budget and limit, and one
-#: schema served.
+#: scenarios and states, one server model and cache, one memory limit, and one schema
+#: served. The memory budget is shared too, as the web runs record it (`check_budgets`).
 SHARED_KEYS = (
     'git_sha',
     'git_dirty',
@@ -64,9 +64,13 @@ SHARED_KEYS = (
     'warm_states',
     'cache_backend',
     'memcached_limit_maxbytes',
-    'server_memory_budget_bytes',
     *REQUIRED_KEYS,
 )
+
+#: The memory budget a command's runs were sized from. A file's environment holds the
+#: latest command's, which an import appended under the label may have changed; a web
+#: run's own is pinned in its ``web_measurement``.
+BUDGET_KEY = 'server_memory_budget_bytes'
 
 #: The entries of a PostgreSQL session's ``copy`` that two PostgreSQL servers' copies
 #: must share: each server holds a copy of its own, loaded from the one dump.
@@ -200,6 +204,40 @@ def check_brands(
             f'{sorted(dumps)}'
         )
     return servers
+
+
+def web_budget(environment: Mapping[str, Any]) -> Any:
+    """Return the memory budget a result file's web runs were sized from.
+
+    Parameters:
+        environment: The file's environment.
+
+    Returns:
+        The `BUDGET_KEY` its ``web_measurement`` records; for a file whose
+        ``web_measurement`` records none, the environment's own, or None where that is
+        absent too.
+    """
+    measurement = environment.get('web_measurement')
+    if isinstance(measurement, dict) and BUDGET_KEY in measurement:
+        return measurement[BUDGET_KEY]
+    return environment.get(BUDGET_KEY)
+
+
+def check_budgets(results: Sequence[tuple[Path, Mapping[str, Any]]]) -> None:
+    """Refuse a set of result files whose web runs were sized from different memory budgets.
+
+    Parameters:
+        results: Each result file's path and content.
+
+    Raises:
+        ResultError: If two files' budgets (`web_budget`) differ, naming each file's.
+    """
+    budgets = {path.name: web_budget(content['environment']) for path, content in results}
+    if len({repr(budget) for budget in budgets.values()}) > 1:
+        raise ResultError(
+            f'the sessions differ in {BUDGET_KEY}, as their web runs record it: '
+            + ', '.join(f'{name} {budget!r}' for name, budget in budgets.items())
+        )
 
 
 def ordered_servers(servers: Sequence[str]) -> tuple[str, str]:
@@ -350,9 +388,11 @@ def render_brands(
         one server holds, by kind.
 
     Raises:
-        ResultError: If the files are not sessions of one comparison (`check_brands`).
+        ResultError: If the files are not sessions of one comparison (`check_brands`),
+            or their web runs were sized from different memory budgets (`check_budgets`).
     """
     servers = check_brands(results)
+    check_budgets(results)
     base, other = ordered_servers(servers)
     pair = (base, other)
     by_server: dict[str, list[Mapping[str, Any]]] = {server: [] for server in pair}

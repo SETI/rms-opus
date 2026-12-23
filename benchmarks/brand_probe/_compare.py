@@ -21,7 +21,9 @@ variant):
 - ``error`` or ``timeout``: an execution failed on one side or both, in some pass; in a
   pass where none failed the verdict is the rows' (`Verdict.verdict_in`);
 - ``missing``: one brand has no successful execution of it at all, or, in one pass, one
-  brand executed it there and the other did not.
+  brand executed it there and the other did not;
+- ``not_run``: in one pass, neither brand executed it there; such a unit is neither
+  counted nor timed in that pass.
 
 A brand whose own executions disagree is named as ``unstable``. A build is compared when
 its ``SELECT`` is, its executions succeeded, and both brands inserted the same number of
@@ -48,6 +50,9 @@ if TYPE_CHECKING:
 
 #: The verdicts whose statements are timed for comparison.
 COMPARABLE = frozenset({'equal', 'equal_unordered'})
+
+#: The verdict in a pass of a unit neither brand executed in it (`Verdict.verdict_in`).
+NOT_RUN = 'not_run'
 
 #: What every session must record to be compared.
 REQUIRED_DETAILS = (
@@ -378,6 +383,7 @@ class Verdict:
         unstable: The brands whose own executions disagreed in order or rows.
         failure: The failed executions, or None.
         one_sided: The passes in which one brand executed it and the other did not.
+        ran: The passes in which either brand executed it.
     """
 
     rows_verdict: str
@@ -386,6 +392,7 @@ class Verdict:
     unstable: tuple[str, ...] = ()
     failure: Failure | None = None
     one_sided: tuple[str, ...] = ()
+    ran: tuple[str, ...] = ()
 
     @property
     def verdict(self) -> str:
@@ -399,10 +406,12 @@ class Verdict:
             pass_name: The pass.
 
         Returns:
-            The kind of the failures in that pass where an execution failed in it;
-            ``missing`` where one brand executed it in that pass and the other did not;
-            else the rows' verdict.
+            `NOT_RUN` where neither brand executed it in that pass; the kind of the
+            failures in that pass where an execution failed in it; ``missing`` where one
+            brand executed it in that pass and the other did not; else the rows' verdict.
         """
+        if pass_name not in self.ran:
+            return NOT_RUN
         if self.failure is not None and pass_name in self.failure.kinds:
             return self.failure.kinds[pass_name]
         if pass_name in self.one_sided:
@@ -475,13 +484,26 @@ def rows_verdict(
         verdict, reason = 'equal_unordered', _order_reason(entry)
     else:
         verdict, reason = 'different', 'limit' if entry.get('limit', False) else 'no_limit'
-    return Verdict(verdict, reason, rows, unstable, failure, _one_sided(mysql, postgresql))
+    return Verdict(
+        verdict,
+        reason,
+        rows,
+        unstable,
+        failure,
+        _one_sided(mysql, postgresql),
+        _ran(mysql, postgresql),
+    )
 
 
 def _one_sided(mysql: Sequence[Observation], postgresql: Sequence[Observation]) -> tuple[str, ...]:
     """Return the passes in which one brand has executions of a unit and the other none."""
     ran = [{o.pass_name for o in found} for found in (mysql, postgresql)]
     return tuple(sorted(ran[0] ^ ran[1]))
+
+
+def _ran(mysql: Sequence[Observation], postgresql: Sequence[Observation]) -> tuple[str, ...]:
+    """Return the passes in which either brand has executions of a unit."""
+    return tuple(sorted({o.pass_name for o in (*mysql, *postgresql)}))
 
 
 def build_verdict(
@@ -507,7 +529,8 @@ def build_verdict(
         verdict, reason = 'different', 'inserted rows differ'
     failure = merge_failures(select.failure, failure_of([*mysql, *postgresql]))
     one_sided = tuple(sorted({*select.one_sided, *_one_sided(mysql, postgresql)}))
-    return Verdict(verdict, reason, inserted, select.unstable, failure, one_sided)
+    ran = tuple(sorted({*select.ran, *_ran(mysql, postgresql)}))
+    return Verdict(verdict, reason, inserted, select.unstable, failure, one_sided, ran)
 
 
 @dataclass
@@ -665,13 +688,14 @@ def verdict_counts(comparison: Comparison) -> list[VerdictCount]:
 
     Returns:
         One count per pass and variant of `Comparison.runs`. A statement counts once, by
-        its build's verdict where it is a build.
+        its build's verdict where it is a build, and only in the passes in which it ran.
     """
     counts = []
     for pass_name, variant in comparison.runs:
         judged = comparison.verdicts[variant]
         keys = sorted({key for key, _ in judged})
         found = [judged[statement_unit(judged, key)] for key in keys]
+        found = [verdict for verdict in found if verdict.verdict_in(pass_name) != NOT_RUN]
         verdicts = Counter(verdict.verdict_in(pass_name) for verdict in found)
         unordered = Counter(
             verdict.rows_reason

@@ -377,6 +377,7 @@ def _run_verify(
     monkeypatch.setattr(_cli, '_mysql_server', _Mysql)
     monkeypatch.setattr(_cli, '_postgres_server', lambda _server_file: _PostgresServer())
     monkeypatch.setattr(_cli, '_absent', lambda *_: [])
+    monkeypatch.setattr(_cli, '_saved_rows', lambda *_: None)
     monkeypatch.setattr(_cli, 'read_mysql_completion', lambda *_: {'dump': 'dump'})
     monkeypatch.setattr(_cli, 'read_postgres_completion', lambda *_: record)
     monkeypatch.setattr(_cli, 'write_verification', write)

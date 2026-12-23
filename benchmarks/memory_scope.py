@@ -193,7 +193,8 @@ def scope_memory(cgroup: str, root: Path = CGROUP_ROOT) -> ScopeMemory:
         Its limits, current use and peak.
 
     Raises:
-        ServerError: If the cgroup has no memory controller files.
+        ServerError: If the cgroup has no memory controller files, or one of the files
+            read cannot be read or holds no number.
     """
     directory = root / cgroup.lstrip('/')
     if not (directory / 'memory.max').exists():
@@ -203,13 +204,16 @@ def scope_memory(cgroup: str, root: Path = CGROUP_ROOT) -> ScopeMemory:
         """Return one of the cgroup's files."""
         return (directory / name).read_text(encoding='ascii')
 
-    return ScopeMemory(
-        cgroup=cgroup,
-        memory_max=_limit(read('memory.max')),
-        swap_max=_limit(read('memory.swap.max')),
-        current=int(read('memory.current')),
-        peak=int(read('memory.peak')),
-    )
+    try:
+        return ScopeMemory(
+            cgroup=cgroup,
+            memory_max=_limit(read('memory.max')),
+            swap_max=_limit(read('memory.swap.max')),
+            current=int(read('memory.current')),
+            peak=int(read('memory.peak')),
+        )
+    except (OSError, ValueError) as err:
+        raise ServerError(f'cannot read the memory accounting of cgroup {cgroup}: {err}') from err
 
 
 def in_scope(cgroup: str, unit: str) -> bool:

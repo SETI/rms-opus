@@ -100,16 +100,15 @@ STANDARD_STRINGS = 'SET standard_conforming_strings = on'
 _SORT_ENDED = re.compile(r'(?:parallel )?(?:external|internal) sort of worker (-?\d+) ended')
 
 
-def launched_workers(messages: list[str], *, leader_participates: bool) -> int:
+def launched_workers(messages: list[str]) -> int:
     """Count the parallel workers an index build launched, from its ``trace_sort`` lines.
 
     A parallel build sorts in each participant, numbered from 0: the workers launched,
-    and the leader too while ``parallel_leader_participation`` is on. A serial build
-    sorts only as worker -1.
+    and the leader too, which a B-tree build makes a participant whatever
+    ``parallel_leader_participation`` says. A serial build sorts only as worker -1.
 
     Parameters:
         messages: The messages the server sent during the build.
-        leader_participates: Whether ``parallel_leader_participation`` is on.
 
     Returns:
         The workers launched, 0 for a serial build.
@@ -121,7 +120,7 @@ def launched_workers(messages: list[str], *, leader_participates: bool) -> int:
             participants.add(int(match[1]))
     if len(participants) == 0:
         return 0
-    return len(participants) - (1 if leader_participates else 0)
+    return len(participants) - 1
 
 
 @dataclass(frozen=True)
@@ -588,8 +587,6 @@ def load_postgresql(
             for table in definition.tables
             for twin in laid_out.table(table.name).upper_twins
         ]
-        participation = connection.execute('SHOW parallel_leader_participation').fetchone()
-        leader_participates = participation is not None and participation[0] == 'on'
         messages: list[str] = []
         connection.add_notice_handler(lambda notice: messages.append(notice.message_primary or ''))
         connection.execute('SET trace_sort = on')
@@ -615,9 +612,7 @@ def load_postgresql(
                 'sort_estimate_bytes': sort_bytes,
                 'maintenance_work_mem_kb': kilobytes,
                 'max_parallel_maintenance_workers': workers,
-                'workers_launched': launched_workers(
-                    messages, leader_participates=leader_participates
-                ),
+                'workers_launched': launched_workers(messages),
             }
             if twin:
                 load.upper_twins.append(f'{table.name}.{label}')

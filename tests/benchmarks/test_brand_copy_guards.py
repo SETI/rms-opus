@@ -29,6 +29,7 @@ from benchmarks.brand_copy._layout import DIGITS_CONVERTED, integer_text
 from benchmarks.brand_copy._mysql_load import MysqlLoad, table_statement
 from benchmarks.brand_copy._pg_types import C_COLLATION
 from benchmarks.brand_copy._postgres import (
+    DEFAULT_DATABASE,
     STANDARD_STRINGS,
     UTC_TIME_ZONE,
     PostgresLoad,
@@ -609,6 +610,70 @@ def test_verify_holds_both_locks_from_forgetting_to_writing(
     ]
 
 
+def test_verify_refuses_a_copy_whose_saved_rows_wait_before_forgetting_anything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The verification a web run needs to put the rows back is kept, under both locks."""
+    events: list[Any] = []
+    _commands(monkeypatch, events, appendable=True)
+
+    def saved_rows(_postgres: object, database: str, schema: str) -> str:
+        events.append(('saved rows', database, schema))
+        return f'{schema}_bench_web_saved'
+
+    monkeypatch.setattr(_cli, '_saved_rows', saved_rows)
+    with pytest.raises(SystemExit) as raised:
+        _cli.main(['verify', '--dir', 'copy'])
+    message = str(raised.value)
+    assert f'schema {_DEFINITION.schema}_bench_web_saved of database' in message
+    assert 'the verification is left as it was' in message
+    assert 'python -m benchmarks.bench_web --brand postgresql --database' in message
+    assert events == [
+        ('mysql lock', True),
+        'postgresql lock',
+        ('saved rows', DEFAULT_DATABASE, _DEFINITION.schema),
+    ]
+
+
+class _SavedRowsServer:
+    """A PostgreSQL server holding the databases named, answering each statement it is sent."""
+
+    def __init__(self, databases: set[str]) -> None:
+        """Hold the databases and the connections made."""
+        self.databases = databases
+        self.connected: list[str | None] = []
+
+    @contextlib.contextmanager
+    def connect(self, database: str | None = None) -> Iterator[_SavedRowsServer]:
+        """Record the connection."""
+        self.connected.append(database)
+        yield self
+
+    def execute(self, _statement: str, parameters: list[Any]) -> _Result:
+        """Answer whether the database exists."""
+        return _Result((1,) if parameters[0] in self.databases else None)
+
+
+def test_a_database_that_does_not_exist_holds_no_saved_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It is not connected to; verify then names it as absent."""
+    monkeypatch.setattr(_cli, 'pending_saved_rows', lambda *_: pytest.fail('read the copy'))
+    server = _SavedRowsServer(set())
+    assert _cli._saved_rows(server, 'db', 's') is None  # type: ignore[arg-type]
+    assert server.connected == [None]
+
+
+def test_the_saved_rows_of_an_existing_database_are_read_in_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The copy's own database holds the saved schema."""
+    monkeypatch.setattr(_cli, 'pending_saved_rows', lambda _c, schema: f'{schema}_saved')
+    server = _SavedRowsServer({'db'})
+    assert _cli._saved_rows(server, 'db', 's') == 's_saved'  # type: ignore[arg-type]
+    assert server.connected == [None, 'db']
+
+
 # The verification record.
 
 
@@ -632,6 +697,29 @@ def test_a_verification_that_fails_to_write_leaves_no_part_of_itself(
 
 
 # Values and modules that would otherwise end in a traceback.
+
+
+@pytest.mark.parametrize(
+    'column_type', ['int(10) unsigned zerofill', 'bigint unsigned', 'int unsigned']
+)
+def test_an_unsigned_column_is_unsigned_whatever_follows_the_word(column_type: str) -> None:
+    """MySQL writes ``zerofill`` after ``unsigned``, and a zerofill column is unsigned."""
+    data_type = column_type.split('(')[0].split()[0]
+    column = _definition.Column(
+        name='n', column_type=column_type, data_type=data_type, nullable=False
+    )
+    assert column.unsigned
+
+
+@pytest.mark.parametrize(
+    'column_type', ['decimal(10,2)', 'decimal(10,2) unsigned', 'decimal(10,2) unsigned zerofill']
+)
+def test_a_decimals_digits_are_read_whatever_follows_them(column_type: str) -> None:
+    """The precision and scale lead the type."""
+    column = _definition.Column(
+        name='d', column_type=column_type, data_type='decimal', nullable=False
+    )
+    assert column.decimal_digits == (10, 2)
 
 
 def test_a_mult_id_too_long_to_convert_counts_as_larger_than_every_type() -> None:

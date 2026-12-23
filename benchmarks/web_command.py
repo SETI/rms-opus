@@ -290,9 +290,10 @@ def served_server_facts(bench: WebBench, server: MysqlServer) -> dict[str, Any]:
         scope's ``memory.max`` (``server_scope_memory_max_bytes``).
         On PostgreSQL what `benchmarks.pg_server.server_environment` records, with what
         `benchmarks.web_postgresql.PostgresWeb.environment` records of the copy. Either
-        way ``web_measurement`` names the scope's ``memory.max``, the schema served and
-        the copy, each None where there is none, so that runs held to another scope or
-        serving another schema or copy are refused a place in the same file.
+        way ``web_measurement`` names the scope's ``memory.max``, the schema served, the
+        copy and the memory budget, each None where there is none, so that runs held to
+        another scope or budget or serving another schema or copy are refused a place
+        in the same file.
 
     Raises:
         ServerError: If a server that should be held to its scope is not, or the copy is
@@ -311,7 +312,13 @@ def served_server_facts(bench: WebBench, server: MysqlServer) -> dict[str, Any]:
         if server.memory_scope:
             facts['server_scope_memory_max_bytes'] = server.held_to_budget().memory_max
     facts['web_measurement'] = {
-        key: facts.get(key) for key in ('server_scope_memory_max_bytes', 'served_schema', 'copy')
+        key: facts.get(key)
+        for key in (
+            'server_scope_memory_max_bytes',
+            'served_schema',
+            'copy',
+            'server_memory_budget_bytes',
+        )
     }
     return facts
 

@@ -264,3 +264,56 @@ def test_two_postgresql_versions_serving_loads_of_different_dumps_are_refused() 
     ]
     with pytest.raises(ResultError, match='copies of different dumps, layouts or schemas'):
         _render(results)
+
+
+def _measured(brand: str, budget: int, top_level: int) -> dict[str, Any]:
+    """Return a web result whose web runs were sized from `budget`, its top level saying `top_level`."""
+    result = _result(brand, [1.0], server_memory_budget_bytes=top_level)
+    result['environment']['web_measurement'] = {
+        'server_scope_memory_max_bytes': 100,
+        'served_schema': 'bench_x',
+        'copy': _COPY if brand == 'postgresql' else None,
+        'server_memory_budget_bytes': budget,
+    }
+    return result
+
+
+def test_the_budget_the_web_runs_record_is_compared_not_a_later_commands() -> None:
+    """An import appended under the label rewrote the top level; the web runs are unchanged."""
+    results = [
+        (_path('mysql', 'm1'), _measured('mysql', 24, top_level=12)),
+        (_path('postgresql', 'p1'), _measured('postgresql', 24, top_level=24)),
+    ]
+    assert f'| `{_LANDING}` |' in _render(results)
+
+
+def test_web_runs_of_two_budgets_are_refused_whatever_the_top_level_says() -> None:
+    """A later command that wrote one budget over both files does not make them comparable."""
+    results = [
+        (_path('mysql', 'm1'), _measured('mysql', 12, top_level=24)),
+        (_path('postgresql', 'p1'), _measured('postgresql', 24, top_level=24)),
+    ]
+    with pytest.raises(
+        ResultError,
+        match=r'differ in server_memory_budget_bytes, as their web runs record it: '
+        r'.*_mysql_m1\.json 12, .*_postgresql_p1\.json 24',
+    ):
+        _render(results)
+
+
+@pytest.mark.parametrize(
+    ('top_level', 'refused'), [(24, False), (12, True)], ids=['same', 'different']
+)
+def test_a_file_whose_web_runs_record_no_budget_is_compared_by_its_top_level(
+    top_level: int, refused: bool
+) -> None:
+    """A file written before the web runs recorded theirs keeps its one budget."""
+    results = [
+        (_path('mysql', 'm1'), _result('mysql', [1.0], server_memory_budget_bytes=top_level)),
+        (_path('postgresql', 'p1'), _measured('postgresql', 24, top_level=12)),
+    ]
+    if refused:
+        with pytest.raises(ResultError, match='differ in server_memory_budget_bytes'):
+            _render(results)
+    else:
+        assert f'| `{_LANDING}` |' in _render(results)

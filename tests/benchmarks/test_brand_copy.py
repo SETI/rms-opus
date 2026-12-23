@@ -788,27 +788,29 @@ def test_every_key_of_a_table_is_added_in_one_statement() -> None:
 
 
 @pytest.mark.parametrize(
-    ('ended', 'leader_participates', 'expected'),
+    ('ended', 'expected'),
     [
-        ([2, 1, 3, 0, -1], True, 3),
-        ([1, 0, -1], True, 1),
-        ([1, 0, 1, 0, -1], True, 1),
-        ([1, 0, -1], False, 2),
-        ([-1], True, 0),
+        ([2, 1, 3, 0, -1], 3),
+        ([1, 0, -1], 1),
+        ([1, 0, 1, 0, -1], 1),
+        ([-1], 0),
     ],
-    ids=['three', 'one', 'unique-spools', 'leader-out', 'serial'],
+    ids=['three', 'one', 'unique-spools', 'serial'],
 )
-def test_the_workers_a_build_launched_are_counted(
-    ended: list[int], leader_participates: bool, expected: int
-) -> None:
-    """Each participant's sort is numbered from 0; the leader's merge is -1."""
+def test_the_workers_a_build_launched_are_counted(ended: list[int], expected: int) -> None:
+    """Each participant's sort is numbered from 0, the leader's among them; its merge is -1.
+
+    A B-tree build's leader sorts as a participant even with
+    ``parallel_leader_participation`` off, so the count is always one less than the
+    participants.
+    """
     messages = ['begin index sort: unique = f, workMem = 1024, randomAccess = f']
     messages += [
         f'{"parallel " if worker >= 0 else ""}external sort of worker {worker} ended, '
         '10 disk blocks used'
         for worker in ended
     ]
-    assert launched_workers(messages, leader_participates=leader_participates) == expected
+    assert launched_workers(messages) == expected
 
 
 class _WalServer:

@@ -200,9 +200,11 @@ class Translator(ColumnRules):
         statement or query block, as in MySQL; elsewhere it is a comment.
 
         Raises:
-            RefusedError: ``multiple_statements`` for a ``;``, ``optimizer_hint``.
+            RefusedError: ``multiple_statements`` for a ``;``, ``optimizer_hint``, and
+                ``write_select_hint`` for a hint on a write's own ``SELECT``.
         """
         last: Token | None = None
+        depth = 0
         for index, token in enumerate(self.tokens):
             if token.kind in {TokenKind.COMMENT, TokenKind.HINT}:
                 if (
@@ -211,6 +213,13 @@ class Translator(ColumnRules):
                     and last.kind is TokenKind.WORD
                     and last.value.upper() in _HINT_KEYWORDS
                 ):
+                    if (
+                        depth == 0
+                        and len(self.sig) > 1
+                        and last.value.upper() == 'SELECT'
+                        and self.tokens[self.sig[0]].value.upper() not in {'SELECT', 'WITH'}
+                    ):
+                        raise RefusedError('write_select_hint')
                     self._apply_hint(token, statement_head=len(self.sig) == 1)
                 else:
                     self.rules.add('comments')
@@ -218,6 +227,8 @@ class Translator(ColumnRules):
             elif token.kind is not TokenKind.SPACE:
                 if token.kind is TokenKind.PUNCTUATION and token.text == ';':
                     raise RefusedError('multiple_statements')
+                if token.kind is TokenKind.PUNCTUATION and token.text in {'(', ')'}:
+                    depth += 1 if token.text == '(' else -1
                 self.sig.append(index)
                 last = token
 

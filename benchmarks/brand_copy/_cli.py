@@ -41,6 +41,7 @@ from benchmarks.brand_copy._postgres import (
     DEFAULT_DATABASE,
     PostgresLoadOptions,
     load_postgresql,
+    pending_saved_rows,
     read_postgres_completion,
 )
 from benchmarks.brand_copy._profile import (
@@ -440,12 +441,34 @@ def _absent(mysql: MysqlServer, postgres: PostgresServer, schema: str, database:
     return absent
 
 
+def _saved_rows(postgres: PostgresServer, database: str, schema: str) -> str | None:
+    """Return the schema holding a web run's saved rows of a copy, while they wait to be put back.
+
+    Parameters:
+        postgres: The PostgreSQL server.
+        database: The copy's database.
+        schema: The copy's schema.
+
+    Returns:
+        What `benchmarks.brand_copy._postgres.pending_saved_rows` returns; None when the
+        database does not exist.
+    """
+    with postgres.connect() as connection:
+        found = connection.execute('SELECT 1 FROM pg_database WHERE datname = %s', [database])
+        if found.fetchone() is None:
+            return None
+    with postgres.connect(database) as connection:
+        return pending_saved_rows(connection, schema)
+
+
 def _verify(args: argparse.Namespace) -> str:
     """Run the ``verify`` action; a difference is an error naming the copy and what differs.
 
     It holds MySQL's web-runs lock exclusive and PostgreSQL's harness lock from before it
     deletes the old verification record until it has written the new one, so that no load
-    or drop changes a copy while it is read.
+    or drop changes a copy while it is read. A PostgreSQL copy whose rows a web run saved
+    and did not put back is refused before the old record is deleted: the copy holds what
+    that run wrote, and the web run that puts the rows back needs the old record.
     """
     definition = SchemaDefinition.load(args.dir)
     profile_path, profile = _text_profile(args, definition)
@@ -472,8 +495,17 @@ def _verify_held(
     postgres: PostgresServer,
 ) -> str:
     """Run ``verify`` once it holds both servers' locks (`_verify`)."""
-    forget_verifications(args.dir, args.database)
     schema = definition.schema
+    saved = _saved_rows(postgres, args.database, schema)
+    if saved is not None:
+        raise CopyError(
+            f'schema {saved} of database {args.database} holds the rows of schema {schema} '
+            'that a web run saved and did not put back, so the copy holds what that run '
+            'wrote; the verification is left as it was: put the rows back by running '
+            f'python -m benchmarks.bench_web --brand postgresql --database {args.database} '
+            f'--copy {args.dir} on the copy, then verify'
+        )
+    forget_verifications(args.dir, args.database)
     reload = reload_schema(schema)
     absent = _absent(mysql, postgres, schema, args.database)
     if len(absent) > 0:
