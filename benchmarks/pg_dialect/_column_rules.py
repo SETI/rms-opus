@@ -16,6 +16,11 @@ if TYPE_CHECKING:
 _ORDER_OPERATORS = frozenset({'<', '<=', '>', '>='})
 #: The aggregates that pick a value by order, which MySQL applies to an enum's string.
 _ORDER_AGGREGATES = frozenset({'MIN', 'MAX'})
+#: The quantifiers whose parenthesized subquery is a comparison's operand.
+_QUANTIFIERS = frozenset({'ANY', 'SOME', 'ALL'})
+#: The operators that compare for equality, which MySQL applies to an enum's member
+#: index when the other side is a number.
+_EQUALITY_OPERATORS = frozenset({'=', '<>', '!='})
 
 
 class ColumnRules(SortKeyRules):
@@ -73,24 +78,37 @@ class ColumnRules(SortKeyRules):
             self.rules.add('like_upper')
 
     def refuse_enum_order(self) -> None:
-        """Refuse a statement that compares or aggregates an enum by its order.
+        """Refuse a statement that compares or aggregates an enum by its order or index.
 
         Every column read by an operand of ``<``, ``<=``, ``>``, ``>=`` or ``BETWEEN``
-        (the operand being the column, call, parenthesized expression or subquery
-        beside the operator), or inside ``MIN()`` or ``MAX()``, is resolved; one the
+        (the operand being the column, call, parenthesized expression, ``CASE ... END``
+        expression, subquery, or ``ANY``, ``SOME`` or ``ALL`` subquery beside the
+        operator), inside ``MIN()`` or ``MAX()``, or by an operand of ``=``, ``<>`` or
+        ``!=`` whose other operand is a number, is resolved; one the
         profile marks `ColumnOrder.ENUM` refuses the statement, as does one naming an
         expression of a derived table, whose enum provenance is not followed. Any other
         column that does not resolve is left to the other rules.
 
         Raises:
-            RefusedError: ``enum_order_comparison`` or ``enum_min_max``, naming the
-                column; ``enum_order_unresolved``, naming the derived column.
+            RefusedError: ``enum_order_comparison``, ``enum_min_max`` or
+                ``enum_number_comparison``, naming the column; ``enum_order_unresolved``,
+                naming the derived column.
         """
         for position in range(len(self.sig)):
             token = self.token(position)
             if token.kind is TokenKind.OPERATOR and token.text in _ORDER_OPERATORS:
                 spans = [self._primary_before(position), self._primary_after(position + 1)]
                 self._refuse_enum_in(spans, 'enum_order_comparison')
+            elif token.kind is TokenKind.OPERATOR and token.text in _EQUALITY_OPERATORS:
+                spans = []
+                if self._is_number(position - 1):
+                    spans.append(self._primary_after(position + 1))
+                after = position + 1
+                if after < len(self.sig) and self.token(after).text in {'-', '+'}:
+                    after += 1
+                if self._is_number(after):
+                    spans.append(self._primary_before(position))
+                self._refuse_enum_in(spans, 'enum_number_comparison')
             elif self.keyword(position) == 'BETWEEN':
                 left_end = position - 1 if self.keyword(position - 1) == 'NOT' else position
                 low = self._primary_after(position + 1)
@@ -181,8 +199,8 @@ class ColumnRules(SortKeyRules):
     def _primary_before(self, position: int) -> tuple[int, int]:
         """Return the span of the operand that ends just before a position.
 
-        It is a parenthesized group (with the function it calls, if any), a column
-        reference, or one token.
+        It is a parenthesized group (with the function it calls, if any), a ``CASE ...
+        END`` expression, a column reference, or one token.
         """
         last = position - 1
         if self.is_punctuation(last, ')'):
@@ -190,16 +208,24 @@ class ColumnRules(SortKeyRules):
             if opening > 0 and self.roles[self.sig[opening - 1]] == 'function':
                 opening -= 1
             return opening, position
+        if self.keyword(last) == 'END':
+            return self._case_start(last), position
         reference = self._reference_before(position)
         return (last, position) if reference is None else reference
 
     def _primary_after(self, position: int) -> tuple[int, int]:
         """Return the span of the operand that starts at a position.
 
-        It is a parenthesized group, a function call, a column reference, or one token.
+        It is a parenthesized group, a function call, a ``CASE ... END`` expression, an
+        ``ANY``, ``SOME`` or ``ALL`` with its parenthesized subquery, a column reference,
+        or one token.
         """
         if self.is_punctuation(position, '('):
             return position, self.match[position] + 1
+        if self.keyword(position) == 'CASE':
+            return position, self._case_end(position) + 1
+        if self.keyword(position) in _QUANTIFIERS and self.is_punctuation(position + 1, '('):
+            return position, self.match[position + 1] + 1
         if (
             position < len(self.sig)
             and self.roles[self.sig[position]] == 'function'
@@ -211,3 +237,33 @@ class ColumnRules(SortKeyRules):
             while self.is_punctuation(end, '.') and self.is_identifier(end + 1):
                 end += 2
         return position, end
+
+    def _is_number(self, position: int) -> bool:
+        """Say whether the token at a position is a number."""
+        return 0 <= position < len(self.sig) and self.token(position).kind is TokenKind.NUMBER
+
+    def _case_start(self, end: int) -> int:
+        """Return the position of the ``CASE`` that the ``END`` at a position closes."""
+        depth = 0
+        for position in range(end, -1, -1):
+            word = self.keyword(position)
+            if word == 'END':
+                depth += 1
+            elif word == 'CASE':
+                depth -= 1
+                if depth == 0:
+                    return position
+        raise RefusedError('unsupported_statement', 'END')
+
+    def _case_end(self, start: int) -> int:
+        """Return the position of the ``END`` that closes the ``CASE`` at a position."""
+        depth = 0
+        for position in range(start, len(self.sig)):
+            word = self.keyword(position)
+            if word == 'CASE':
+                depth += 1
+            elif word == 'END':
+                depth -= 1
+                if depth == 0:
+                    return position
+        raise RefusedError('unsupported_statement', 'CASE')

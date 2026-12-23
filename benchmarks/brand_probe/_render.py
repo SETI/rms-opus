@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from benchmarks.bench_server import GIB
-from benchmarks.brand_probe._compare import verdict_counts
+from benchmarks.brand_probe._compare import NOT_RUN, VERIFIED_LOADS, dump_identity, verdict_counts
 from benchmarks.brand_probe._script import MYSQL, POSTGRESQL, Part
 from benchmarks.brand_probe._session import (
     BASELINE,
@@ -546,7 +546,7 @@ def _verdict_lines(comparison: Comparison, differences: Path) -> list[str]:
     for pass_name, variant in comparison.runs:
         for unit, verdict in sorted(comparison.verdicts[variant].items()):
             shown = verdict.verdict_in(pass_name)
-            if shown == 'equal':
+            if shown in ('equal', NOT_RUN):
                 continue
             listed += 1
             if (unit, variant) not in written:
@@ -726,7 +726,8 @@ def render(comparison: Comparison, differences: Path) -> str:
         differences: Where to write the rows in which a statement's two brands differ.
 
     Returns:
-        The Markdown: the sessions; the PostgreSQL variants; whether there is a spread;
+        The Markdown: whether the sessions record no verified load; the sessions; the
+        PostgreSQL variants; whether there is a spread;
         per pass the blocks, the search builds, the totals by scenario family, in the
         warm pass the share of time spent fetching, and the statements left out of the
         sums; the connection cost; the statements per verdict; the units whose rows are
@@ -748,6 +749,14 @@ def render(comparison: Comparison, differences: Path) -> str:
         f'PostgreSQL database `{postgresql.get("database")}`, its text columns collated '
         f"`{postgresql.get('text_collation')}`; MySQL timed on the copy's {mysql_copy} schema.",
         '',
+    ]
+    if dump_identity(comparison.sessions[0]) is None:
+        lines += [
+            f'No session records the verified loads it timed (`{VERIFIED_LOADS}`), so '
+            'nothing shows that the sessions timed copies of one dump.',
+            '',
+        ]
+    lines += [
         *_session_lines(comparison.sessions),
         '',
         *_variant_lines(comparison),

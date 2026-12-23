@@ -26,8 +26,8 @@ where MySQL puts NULLs. ``=`` against a string literal is left as written. ``LIK
 column the profile sorts by ``upper()`` becomes ``upper(column) LIKE upper(pattern)``,
 which that column's ``upper()`` index can serve; any other ``LIKE`` becomes ``ILIKE``.
 An ``enum`` sorts by member position on both servers, but MySQL compares it by its
-string in ``MIN``, ``MAX``, ``<``, ``<=``, ``>``, ``>=`` and ``BETWEEN``, so those uses
-are refused.
+string in ``MIN``, ``MAX``, ``<``, ``<=``, ``>``, ``>=`` and ``BETWEEN``, and with a number
+by its member index, so those uses are refused.
 
 The captured statements name their tables without a schema. The PostgreSQL side holds
 them in a schema named as the MySQL schema is, which a runner selects with

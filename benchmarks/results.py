@@ -73,9 +73,9 @@ HIGHER_IS_BETTER_SUFFIX = '_per_s'
 #: came from two commits, two interpreters, two servers, imports shared among importers
 #: in two ways, incremental updates of two schemas or bundle sets mixed with each other or
 #: with full imports, or web runs that warmed, promoted, reset, served or ran the
-#: concurrency scenario differently, or were held to another memory scope or served
-#: another schema or copy (``web_measurement``, which only web runs record), is not one
-#: label's runs.
+#: concurrency scenario differently, or were held to another memory scope or budget or
+#: served another schema or copy (``web_measurement``, which only web runs record), is not
+#: one label's runs.
 PINNED_ENVIRONMENT_KEYS = (
     'git_sha',
     'git_dirty',

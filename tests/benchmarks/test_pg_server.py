@@ -227,6 +227,15 @@ def test_a_budget_that_is_not_positive_is_refused(
         pg_server.load_postgres_config(_server_toml(tmp_path), memory_budget_gb=0.0)
 
 
+def test_a_data_root_holding_a_comma_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connection's ``host`` would read it as two hosts, so the server could not be reached."""
+    monkeypatch.setenv('HOME', str(tmp_path))
+    with pytest.raises(ServerError, match=r'data root .*/pg,copy holds a comma'):
+        pg_server.load_postgres_config(_server_toml(tmp_path, data_root='~/pg,copy'))
+
+
 def test_a_socket_path_the_server_would_refuse_is_refused_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -491,7 +500,12 @@ class _Connection:
 
 
 def _connecting(monkeypatch: pytest.MonkeyPatch, datadir: str | None) -> list[_Connection]:
-    """Make ``psycopg.connect`` return connections to a server serving `datadir`."""
+    """Make ``psycopg.connect`` return connections to a server serving `datadir`.
+
+    Every libpq variable a connection would refuse is removed from the environment first.
+    """
+    for name in pg_server.inherited_environment(()):
+        monkeypatch.delenv(name)
     opened: list[_Connection] = []
 
     def connect(**parameters: Any) -> _Connection:
@@ -520,6 +534,55 @@ def test_a_connection_reads_nothing_that_chooses_the_server_from_the_environment
         'autocommit': True,
     }
     assert not opened[0].closed
+
+
+def test_the_variables_of_the_parameters_given_are_left_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They fill in nothing given, and a service file is read only for a service."""
+    config = _config(tmp_path)
+    opened = _connecting(monkeypatch, str(config.datadir))
+    for name, value in [
+        ('PGHOST', '/elsewhere'),
+        ('PGHOSTADDR', '203.0.113.1'),
+        ('PGPORT', '1'),
+        ('PGUSER', 'someone'),
+        ('PGDATABASE', 'other'),
+        ('PGOPTIONS', '-c work_mem=7MB'),
+        ('PGSERVICEFILE', str(tmp_path / 'pg_service.conf')),
+    ]:
+        monkeypatch.setenv(name, value)
+    PostgresServer(config).connect('opus')
+    assert opened[0].parameters['host'] == str(config.socket_dir)
+    assert opened[0].parameters['dbname'] == 'opus'
+
+
+@pytest.mark.parametrize(
+    'name', ['PGSERVICE', 'PGTZ', 'PGDATESTYLE', 'PGGEQO', 'PGSSLMODE', 'PGCLIENTENCODING']
+)
+def test_a_libpq_variable_a_connection_would_take_from_is_refused_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A service or a session setting from the environment would reach the session."""
+    config = _config(tmp_path)
+    opened = _connecting(monkeypatch, str(config.datadir))
+    monkeypatch.setenv(name, 'x')
+    with pytest.raises(ServerError, match=f'the environment sets {name}, which a connection'):
+        PostgresServer(config).connect()
+    assert opened == []
+
+
+def test_libpq_names_the_variable_of_each_parameter_not_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The driver's own list is read, so a parameter given is not refused for its variable."""
+    monkeypatch.setenv('PGSERVICE', 'b1_nonexistent_service')
+    monkeypatch.setenv('PGHOST', '/elsewhere')
+    monkeypatch.delenv('PGTZ', raising=False)
+    assert 'PGSERVICE' in pg_server.inherited_environment(('host',))
+    assert 'PGHOST' not in pg_server.inherited_environment(('host',))
+    assert 'PGHOST' in pg_server.inherited_environment(())
+    assert 'PGTZ' not in pg_server.inherited_environment(())
 
 
 @pytest.mark.parametrize('served', ['/elsewhere/data', None], ids=['another', 'unread'])

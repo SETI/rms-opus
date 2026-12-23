@@ -211,6 +211,17 @@ var o_utils = {
         let idx = slug.indexOf(":");
         slug = idx === -1 ? slug : slug.slice(0, idx);
         return slug;
+    },
+
+    /**
+     * Find a column by slug, whatever unit the column is shown in.
+     * @param {string[]} cols Column slugs, each possibly with a ":unit" suffix.
+     * @param {string} slug The slug to find, with or without a unit.
+     * @returns {number} The index of the column in cols, or -1 if it is not there.
+     */
+    findColumnIndex: function(cols, slug) {
+        slug = o_utils.getSlugWithoutUnit(slug);
+        return cols.findIndex((col) => o_utils.getSlugWithoutUnit(col) === slug);
     }
 };
 

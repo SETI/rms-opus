@@ -196,6 +196,12 @@ let o_sortMetadata = {
         $("#op-add-sort-metadata").removeClass("show").hide();
     },
 
+    /**
+     * Show the "Add Metadata Field to Sort" menu at the click, listing the
+     * table's unsorted columns.
+     * @param {JQuery.ClickEvent} e The click that opens the menu.
+     * @returns {void}
+     */
     showMenu: function(e) {
         // make this like a default right click menu
         let tab = opus.getViewTab();
@@ -208,7 +214,7 @@ let o_sortMetadata = {
             let slug = $(obj).data("slug");
             let label = $(obj).data("label");
             if ($(obj).find(".op-column-ordering").data("sort") === "none") {
-                html += `<a class="dropdown-item font-sm" data-slug="${slug}" href="#" >${label}</a>`;
+                html += `<a class="dropdown-item small" data-slug="${slug}" href="#" >${label}</a>`;
             }
         });
         $("#op-add-sort-metadata .op-sort-list").html(html);
@@ -311,8 +317,12 @@ let o_sortMetadata = {
         o_hash.updateURLFromCurrentHash();
     },
 
+    /**
+     * Restore the default sort order and reload the results.
+     * @returns {void}
+     */
     resetSortOrder: function () {
-        opus.prefs.order = DEFAULT_SORT_ORDER;
+        opus.prefs.order = DEFAULT_SORT_ORDER.split(",");
         o_hash.updateURLFromCurrentHash();
         o_sortMetadata.renderSortedDataFromBeginning();
     },
