@@ -98,12 +98,19 @@ The servers, all on the local machine:
   that the two servers can be timed on the same statements
   (:ref:`dev_guide_benchmarks_probe`). ``server.toml``'s ``[postgresql]`` table names
   the installation and the data root, which holds the data directory, the socket, the
-  server log and a lock file, and is readable by your account alone.
+  server log and a lock file, and is readable by your account alone. Its path holds
+  no comma, which a connection would read as the end of one host and the start of
+  another; a configuration naming such a data root is refused.
   ``benchmarks/scenarios/postgresql.conf.template`` is the configuration, and
   :ref:`dev_guide_benchmarks_pg_tuning` states the rule behind every setting in it.
   The server has no TCP listener, and its one authentication rule admits your account
   through the socket as the database user of the same name (``peer``), the superuser
-  ``initdb`` created. It runs in a systemd scope that holds it to the memory budget
+  ``initdb`` created. The harness's own connections name the socket directory, the
+  port, the account, the database and the session options themselves, and are refused
+  while the environment sets any other variable ``libpq`` would read for them
+  (``PGSERVICE``, ``PGTZ`` and ``PGSSLMODE`` among them), which no connection parameter
+  overrides: the refusal names each one, and unsetting them lets the command run.
+  The server runs in a systemd scope that holds it to the memory budget
   (:ref:`dev_guide_benchmarks_pg_scope`), as MySQL does when it is started for a
   comparison of the two. Every ``pg_server`` command that changes the
   server holds the lock file while it runs, so a second is refused rather than stopping
@@ -1462,7 +1469,8 @@ a session of each brand, each records ``server_scope_memory_max_bytes`` and
 ``served_schema`` (a MySQL session timed without ``--memory-scope`` records no
 ``server_scope_memory_max_bytes``),
 they share the commit, the scenarios, the cold and warm states, the server model, the
-cache and its size, the memory budget and limit and the schema served, and the
+cache and its size, the memory limit and the schema served, their web runs were sized
+from one memory budget, as each file's ``web_measurement`` records it, and the
 PostgreSQL sessions served one copy; it names what differs and refuses.
 
 A spread leaves out an **outlying run**: one more than three robust standard deviations
@@ -1611,7 +1619,10 @@ which holds everything one copy needs and nothing that belongs in the repository
     ``verified/DATABASE.json`` in the dump directory. It holds MySQL's
     ``web_runs.lock`` and the PostgreSQL server's harness lock from before it deletes the
     old record until it has written the new one, so no load or drop changes a copy while
-    it is read. A MySQL web run changes the
+    it is read. It refuses a PostgreSQL copy whose rows a web run saved and did not put
+    back, before it deletes anything: the copy then holds what that run wrote, and the
+    ``bench_web`` command that puts the rows back, which the refusal names, needs the
+    old record. A MySQL web run changes the
     schema it serves -- it empties the search tables and writes sessions -- so a copy
     is verified against its source before that source is served, or against a source
     restored from the dump.
@@ -1757,7 +1768,9 @@ means, and a translation records the rules that changed it.
 The rules keep MySQL's meaning where PostgreSQL's differs. Identifiers are
 double-quoted in their exact case, and string literals are written so PostgreSQL reads
 the same value. The ``MAX_EXECUTION_TIME`` hint is removed and its limit kept for the
-runner; other hints, index hints and comments are removed. ``LIMIT offset, count`` is
+runner, except on a write's own ``SELECT``, where the statement is refused: MySQL
+would honor the hint on that ``SELECT`` timed alone and not on the write. Other hints,
+index hints and comments are removed. ``LIMIT offset, count`` is
 rewritten. A sort key on a column that can be NULL gets ``NULLS FIRST`` ascending and
 ``NULLS LAST`` descending, where MySQL puts NULLs. A sort key on a text column sorts by
 the column where the profile classes it ``bytes``, by ``upper(column)`` where it classes
@@ -1768,7 +1781,11 @@ spells it; a sort key that is a position in a select list holding ``*`` or ``x.*
 refused. A sort key on an ``enum`` is left as it is, since both servers sort an enum
 by member position; but MySQL compares an enum by its string in ``MIN``, ``MAX``,
 ``<``, ``<=``, ``>``, ``>=`` and ``BETWEEN``, where PostgreSQL uses the position, so a
-statement using an enum column there is refused. ``LIKE`` on a column the profile
+statement using an enum column there is refused, whether the column stands alone or
+inside a call, a parenthesized expression, a ``CASE`` expression or a subquery, an
+``ANY``, ``SOME`` or ``ALL`` one included. MySQL also reads an enum beside ``=``,
+``<>`` or ``!=`` and a number as its member index, which PostgreSQL refuses, so that
+statement is refused as well. ``LIKE`` on a column the profile
 classes ``upper`` becomes ``upper(column) LIKE upper(pattern)`` (and ``upper()`` of an
 ``ESCAPE`` character), which the copy's ``upper()`` index can serve for a prefix; any
 other ``LIKE`` becomes ``ILIKE``. Both are case-insensitive as MySQL's collations are,
@@ -1959,6 +1976,9 @@ session of the two servers:
     leaves the statement compared in the other.
 ``missing``
     One server has no successful execution of it at all.
+``not_run``
+    In one pass, neither server executed it: it is neither counted nor timed in that
+    pass.
 
 A server whose own executions of a statement disagree is named **unstable** beside the
 verdict. Only ``equal`` and ``equal_unordered`` statements, in a pass in which no
@@ -1973,7 +1993,8 @@ Comparing sessions
 
 takes the result files of one or more sessions of each server and refuses them unless
 they share one capture, one copy directory, one verified dump (the dump the
-``verified_loads`` name; sessions that record none are compared only with each other),
+``verified_loads`` name; sessions that record none are compared only with each other,
+and the comparison then says that nothing shows they timed copies of one dump),
 one text profile, one way of connecting and the one memory limit read from the servers'
 scopes; among the PostgreSQL sessions, one database, one text collation and one set of
 settings per planner variant's name; and among the MySQL sessions, one MySQL schema timed
