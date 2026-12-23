@@ -16,8 +16,12 @@ from pathlib import Path
 import pytest
 
 from import_tests.tools.db_credentials import (
+    BRAND_ENV_VAR,
+    DATABASE_ENV_VAR,
+    DEFAULT_BRAND,
     DEFAULT_HOST,
     DEFAULT_USER,
+    ENV_VARS,
     HOST_ENV_VAR,
     PASSWORD_ENV_VAR,
     USER_ENV_VAR,
@@ -30,11 +34,12 @@ from opus_config import OPUS_CONFIG_ENV_VAR, ConfigError
 CI_CONFIG_HOST = 'localhost'
 CI_CONFIG_USER = 'opus_ci_user'
 CI_CONFIG_PASSWORD = 'opus_ci_password'
+CI_CONFIG_BRAND = 'MySQL'
 
 
 @pytest.fixture
 def unset_test_variables(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Remove the three ``OPUS_TEST_DB_*`` variables from the environment.
+    """Remove the ``OPUS_TEST_DB_*`` variables from the environment.
 
     Whoever is running the suite may have any of them exported, and a test of what
     happens when none is set has to hold whatever the developer's shell says.
@@ -42,14 +47,15 @@ def unset_test_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     Parameters:
         monkeypatch: The patcher, which restores the environment afterwards.
     """
-    for name in (HOST_ENV_VAR, USER_ENV_VAR, PASSWORD_ENV_VAR):
+    for name in ENV_VARS:
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.mark.usefixtures('unset_test_variables')
 def test_environment_names_the_server(
     monkeypatch: pytest.MonkeyPatch, ci_config_path: Path
 ) -> None:
-    """All three variables set is what CI does, and it wins over the configuration file."""
+    """The variables set is what CI does, and they win over the configuration file."""
     monkeypatch.setenv(OPUS_CONFIG_ENV_VAR, str(ci_config_path))
     monkeypatch.setenv(HOST_ENV_VAR, '127.0.0.1')
     monkeypatch.setenv(USER_ENV_VAR, 'root')
@@ -60,6 +66,24 @@ def test_environment_names_the_server(
     assert credentials.host == '127.0.0.1'
     assert credentials.user == 'root'
     assert credentials.password == 'opus_import_tests'
+    assert credentials.brand == DEFAULT_BRAND
+    assert credentials.database == ''
+
+
+@pytest.mark.usefixtures('unset_test_variables')
+def test_environment_names_a_postgresql_server(
+    monkeypatch: pytest.MonkeyPatch, ci_config_path: Path
+) -> None:
+    """The brand and the database a PostgreSQL connection opens come from the set too."""
+    monkeypatch.setenv(OPUS_CONFIG_ENV_VAR, str(ci_config_path))
+    monkeypatch.setenv(BRAND_ENV_VAR, 'PostgreSQL')
+    monkeypatch.setenv(DATABASE_ENV_VAR, 'opus_tests')
+
+    credentials = resolve_credentials()
+
+    assert credentials.brand == 'PostgreSQL'
+    assert credentials.database == 'opus_tests'
+    assert credentials.host == DEFAULT_HOST
 
 
 @pytest.mark.usefixtures('unset_test_variables')
@@ -87,7 +111,7 @@ def test_one_variable_makes_the_environment_the_only_source(
 def test_configuration_file_supplies_the_server(
     monkeypatch: pytest.MonkeyPatch, ci_config_path: Path
 ) -> None:
-    """With no variable set, the host, user and password come out of ``OPUS_CONFIG``."""
+    """With no variable set, the server comes out of ``OPUS_CONFIG``."""
     monkeypatch.setenv(OPUS_CONFIG_ENV_VAR, str(ci_config_path))
 
     credentials = resolve_credentials()
@@ -95,6 +119,8 @@ def test_configuration_file_supplies_the_server(
     assert credentials.host == CI_CONFIG_HOST
     assert credentials.user == CI_CONFIG_USER
     assert credentials.password == CI_CONFIG_PASSWORD
+    assert credentials.brand == CI_CONFIG_BRAND
+    assert credentials.database == ''
 
 
 @pytest.mark.usefixtures('unset_test_variables')
@@ -111,6 +137,7 @@ def test_neither_source_falls_back_to_a_local_root(monkeypatch: pytest.MonkeyPat
     assert credentials.host == DEFAULT_HOST
     assert credentials.user == DEFAULT_USER
     assert credentials.password == ''
+    assert credentials.brand == DEFAULT_BRAND
 
 
 @pytest.mark.usefixtures('unset_test_variables')

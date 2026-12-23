@@ -52,6 +52,8 @@ REQUIRED_KEYS = [
 # nobody leaves the first three empty, and the reader supplies a default for the rest.
 # It neither requires nor refuses any of them.
 OPTIONAL_KEYS = [
+    'OPUS_DB_BRAND',
+    'OPUS_DB_DATABASE',
     'OPUS_DB_DUMP_DIR',
     'OPUS_PEER_DB_HOST',
     'OPUS_IMPORT_MAIL_TO',
@@ -219,6 +221,66 @@ def test_the_deploy_refuses_to_run_as_the_wrong_account(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert 'definitely-not-this-account' in result.stdout
     assert getpass.getuser() in result.stdout
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'brand', 'database'),
+    [
+        ({}, 'MySQL', ''),
+        ({'OPUS_DB_BRAND': 'MySQL', 'OPUS_DB_DATABASE': ''}, 'MySQL', ''),
+        ({'OPUS_DB_BRAND': 'PostgreSQL', 'OPUS_DB_DATABASE': 'opus'}, 'PostgreSQL', 'opus'),
+        (
+            {'OPUS_DB_BRAND': 'PostgreSQL', 'OPUS_DB_DATABASE': 'é' * 31 + 'o'},
+            'PostgreSQL',
+            'é' * 31 + 'o',
+        ),
+    ],
+    ids=['absent', 'mysql', 'postgresql', 'postgresql-63-bytes'],
+)
+def test_the_brand_and_its_database_are_exported(
+    tmp_path: Path, overrides: dict[str, str], brand: str, database: str
+) -> None:
+    """Absent is MySQL, so a deploy.env written for MySQL alone reads as it did; every
+    script, and the generator in its own process, sees the brand the file names."""
+    secrets = _make_environment(tmp_path, **overrides)
+    probe = (
+        f'bash -c \'[[ "${{OPUS_DB_BRAND}}" == "{brand}" '
+        f'&& "${{OPUS_DB_DATABASE-unset}}" == "{database}" ]]\''
+    )
+    result = _read(secrets, probe)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'message'),
+    [
+        ({'OPUS_DB_BRAND': 'PostgreSQL'}, 'OPUS_DB_DATABASE'),
+        ({'OPUS_DB_BRAND': 'PostgreSQL', 'OPUS_DB_DATABASE': ''}, 'OPUS_DB_DATABASE'),
+        ({'OPUS_DB_BRAND': 'postgresql'}, "must be 'MySQL' or 'PostgreSQL',"),
+        (
+            {'OPUS_DB_BRAND': 'PostgreSQL', 'OPUS_DB_DATABASE': 'o' * 64},
+            'is longer than the 63 bytes',
+        ),
+        (
+            {'OPUS_DB_BRAND': 'PostgreSQL', 'OPUS_DB_DATABASE': 'é' * 32},
+            'is longer than the 63 bytes',
+        ),
+    ],
+    ids=[
+        'postgresql-without-a-database',
+        'postgresql-with-an-empty-one',
+        'unknown-brand',
+        'postgresql-64-letters',
+        'postgresql-64-bytes',
+    ],
+)
+def test_a_brand_the_chain_cannot_serve_is_refused(
+    tmp_path: Path, overrides: dict[str, str], message: str
+) -> None:
+    """Refused when the file is read, where the fix is a line of deploy.env."""
+    result = _read(_make_environment(tmp_path, **overrides))
+    assert result.returncode == 1
+    assert message in result.stdout
 
 
 @pytest.mark.parametrize('bad', ['True', 'yes', '1', ''])

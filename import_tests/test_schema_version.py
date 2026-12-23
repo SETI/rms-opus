@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from import_tests.tools import build_run, fixture_layout, golden_io, negative_cases
+from import_tests.tools import brand_sql, build_run, fixture_layout, golden_io, negative_cases
 from opus_deploy import scripts
 from opus_import.schema_version import (
     SCHEMA_STATE_APPENDING,
@@ -130,12 +130,12 @@ def _query(
         params: Values for its placeholders.
 
     Returns:
-        Its rows.
+        Its rows; none for a statement that returns none.
     """
     with contextlib.closing(golden_io.connect(credentials, schema)) as connection:
         with contextlib.closing(connection.cursor()) as cursor:
             cursor.execute(statement, params or None)
-            rows = list(cursor.fetchall())
+            rows = [] if cursor.description is None else list(cursor.fetchall())
         connection.commit()
     return rows
 
@@ -242,7 +242,8 @@ def _no_table(credentials: DatabaseCredentials, schema: str) -> None:
         credentials: How to reach the server.
         schema: The schema.
     """
-    _query(credentials, schema, f'DROP TABLE IF EXISTS {SCHEMA_VERSION_TABLE}')
+    for statement in brand_sql.drop_table_statements(credentials, SCHEMA_VERSION_TABLE):
+        _query(credentials, schema, statement)
 
 
 def _row(

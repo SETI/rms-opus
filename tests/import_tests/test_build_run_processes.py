@@ -8,7 +8,7 @@ import subprocess  # nosec B404 - the test runs this interpreter on its own scri
 import sys
 from pathlib import Path
 
-from import_tests.tools import build_run
+from import_tests.tools import concurrent_steps
 
 #: How long the waiting process looks for the other's signal before it gives up.
 _WAIT_S = 10
@@ -57,7 +57,7 @@ def test_a_later_process_that_fills_its_pipe_does_not_stall_an_earlier_one(
     waiter = _python(_WAITER, str(signal), str(_WAIT_S))
     flooder = _python(_FLOODER, str(signal), str(_FLOOD_BYTES))
 
-    outputs = build_run.communicate_all([waiter, flooder])
+    outputs = concurrent_steps.communicate_all([waiter, flooder])
 
     assert waiter.returncode == 0
     assert outputs[0] == ('saw it\n', '')
@@ -66,4 +66,4 @@ def test_a_later_process_that_fills_its_pipe_does_not_stall_an_earlier_one(
 
 def test_no_process_is_nothing_to_wait_for() -> None:
     """An empty list returns at once, with no thread started."""
-    assert build_run.communicate_all([]) == []
+    assert concurrent_steps.communicate_all([]) == []

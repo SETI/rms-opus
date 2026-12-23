@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from import_tests.tools import build_run, fixture_layout, golden_io
+from import_tests.tools import brand_sql, build_run, fixture_layout, golden_io
 from opus_import.import_fault import IMPORT_FAULT_ENV_VAR
 from opus_import.steps.do_import_pool import FAIL_FAULT_SITE, STALL_FAULT_SITE
 
@@ -204,12 +204,7 @@ def _alive(pid: int) -> bool:
 
 def _sessions(credentials: DatabaseCredentials, schema: str) -> int:
     """Return how many server sessions are using a schema."""
-    rows = golden_io.query(
-        credentials,
-        None,
-        'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE DB = %s',
-        [schema],
-    )
+    rows = golden_io.query(credentials, None, *brand_sql.schema_sessions_query(credentials, schema))
     return int(rows[0][0])
 
 

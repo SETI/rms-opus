@@ -22,6 +22,22 @@
 #     exists, names a schema, and the schema is not the target. Prints nothing
 #     otherwise: on a first deploy, and on a redeploy of the schema being served.
 #
+# check_served_database <deployed opus.toml>
+#     Compares the brand the file names (a file naming none reads MySQL) with deploy.env's
+#     OPUS_DB_BRAND and, on PostgreSQL, the database it names with OPUS_DB_DATABASE; the
+#     host is not compared. Returns 0 when the file is absent, as on a first deploy into
+#     an installation root, or when both are the same. Otherwise prints what each names,
+#     and that an installation of another brand or database is deployed into an
+#     installation root of its own, and returns 1: the sessions and carts are carried
+#     over within one brand and one database, so a deploy or an update does not take the
+#     served schema's name to another brand or another PostgreSQL database. The file is
+#     read by previous_db_name's rule, and the database deploy.env names is compared
+#     with it escaped by toml_escape, as the file was written.
+#
+# toml_escape <text>
+#     Prints the text as _write_opus_toml.sh writes a value into a TOML basic string: a
+#     backslash and a double quote each after a backslash. Its rule is the generator's.
+#
 # carry_over_sessions <served schema>
 #     Replaces the target schema's sessions and carts with the served schema's unexpired
 #     sessions that own a cart, and their carts (opus_import
@@ -77,6 +93,42 @@ previous_db_name() {
         echo "${served}"
     fi
     return 0
+}
+
+toml_escape() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+check_served_database() {
+    local deployed_toml=$1
+    local line
+    local served_brand=MySQL
+    local served_database=""
+    if [[ ! -f ${deployed_toml} ]]; then
+        return 0
+    fi
+    while IFS= read -r line || [[ -n ${line} ]]; do
+        if [[ ${line} =~ ^brand\ *=\ *\"(.*)\" ]]; then
+            served_brand=${BASH_REMATCH[1]}
+        elif [[ ${line} =~ ^database\ *=\ *\"(.*)\" ]]; then
+            served_database=${BASH_REMATCH[1]}
+        fi
+    done < "${deployed_toml}"
+    # The file holds the database as the generator escaped it, so deploy.env's is
+    # compared escaped the same way.
+    if [[ ${served_brand} == "${OPUS_DB_BRAND}" ]]; then
+        if [[ ${OPUS_DB_BRAND} != PostgreSQL \
+            || ${served_database} == "$(toml_escape "${OPUS_DB_DATABASE}")" ]]; then
+            return 0
+        fi
+    fi
+    echo "ERROR: the installation being served reads ${served_brand}${served_database:+, database ${served_database}},"
+    echo "       and deploy.env names ${OPUS_DB_BRAND}${OPUS_DB_DATABASE:+, database ${OPUS_DB_DATABASE}}."
+    echo "       An installation of another brand or database is deployed into an"
+    echo "       installation root of its own: a copy of the deploy scripts whose deploy.env"
+    echo "       names another OPUS_DIR. Sessions and carts are not carried between brands"
+    echo "       or databases."
+    return 1
 }
 
 carry_over_sessions() {

@@ -102,6 +102,32 @@ def test_a_spec_is_accepted_and_turned_into_what_pip_installs(
 
 
 @pytest.mark.skipif(BASH is None, reason='needs bash')
+@pytest.mark.parametrize(
+    ('spec', 'brand', 'needed'),
+    [
+        ('==3.25.0', 'MySQL', 'rms-opus==3.25.0'),
+        ('', 'MySQL', 'rms-opus'),
+        ('==3.25.0', 'PostgreSQL', 'rms-opus[postgresql]==3.25.0'),
+        ('', 'PostgreSQL', 'rms-opus[postgresql]'),
+        ('@main', 'PostgreSQL', f'rms-opus[postgresql] @ git+{_REPOSITORY}@main'),
+        (
+            '@ git+https://github.com/someone/rms-opus@v3.25.0',
+            'PostgreSQL',
+            'rms-opus[postgresql] @ git+https://github.com/someone/rms-opus@v3.25.0',
+        ),
+    ],
+)
+def test_a_postgresql_installation_brings_its_driver(
+    tmp_path: Path, spec: str, brand: str, needed: str
+) -> None:
+    """The brand chooses the distribution: PostgreSQL's extra holds the driver its
+    installation connects with, and MySQL's requirement is the bare one."""
+    status, output = _source(tmp_path, f'opus_requirement {shlex.quote(spec)} {shlex.quote(brand)}')
+    assert status == 0, output
+    assert output.strip() == needed
+
+
+@pytest.mark.skipif(BASH is None, reason='needs bash')
 @pytest.mark.parametrize('spec', _REFUSED)
 def test_anything_else_is_refused(tmp_path: Path, spec: str) -> None:
     """``check_version_spec`` names the script, the argument and both forms."""
