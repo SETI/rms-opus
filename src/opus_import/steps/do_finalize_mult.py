@@ -13,7 +13,7 @@ or added can stop or start referencing any value. It has three parts:
    distinct ids are read from the key without a scan of the observation table. A pinned
    field keeps every row its list gives, since the list is the intended set of choices;
    the one row it may hold beyond them, the absent value the import adds under
-   `opus_import.steps.do_import_mult.PINNED_ABSENT_ID`, is deleted like any other once
+   `opus_import.steps.do_import_mult.pinned_absent_id`, is deleted like any other once
    no observation holds it. An unpinned field's deleted id stays used: a value the import
    adds takes the next id of the field's counter, ``mult_field.last_id``, which never
    goes down for it. A pinned field's ids are the ones its ``mult_options`` list gives,

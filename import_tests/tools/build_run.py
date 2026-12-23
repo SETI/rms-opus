@@ -16,7 +16,6 @@ of the run.
 
 from __future__ import annotations
 
-import contextlib
 import math
 import os
 import pickle
@@ -25,19 +24,24 @@ import shutil
 import site
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 import coverage
 
-from import_tests.tools import fixture_layout, golden_io, holdings_survey, shelf_manifests
+from import_tests.tools import (
+    brand_sql,
+    fixture_layout,
+    golden_io,
+    holdings_survey,
+    schema_copy,
+    shelf_manifests,
+)
 from import_tests.tools.golden_io import DatabaseCredentials
-from opus_import import generations
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
 #: The environment variable the pipeline reads its configuration file from.
 CONFIG_ENV_VAR = 'OPUS_CONFIG'
@@ -364,6 +368,8 @@ def write_opus_config(
     for directory in (paths.log_dir, paths.root / 'tar', paths.root / 'manifest'):
         directory.mkdir(parents=True, exist_ok=True)
     text = _CONFIG_TEMPLATE.format(
+        brand=toml_string(credentials.brand),
+        database=toml_string(credentials.database),
         host=toml_string(credentials.host),
         user=toml_string(credentials.user),
         password=toml_string(credentials.password),
@@ -387,9 +393,9 @@ def write_opus_config(
 #: validates the whole file, so a run's configuration is a complete one.
 _CONFIG_TEMPLATE = """\
 [database]
-brand = "MySQL"
+brand = "{brand}"
 host = "{host}"
-database = ""
+database = "{database}"
 schema = "{schema}"
 user = "{user}"
 password = "{password}"
@@ -912,42 +918,10 @@ def copy_run_schema(
     """
     schema = fixture_layout.schema_name(os.getpid(), case)
     created_schemas.append(schema)
-    clone_schema(credentials, run.schema if source is None else source, schema)
+    schema_copy.clone_schema(credentials, run.schema if source is None else source, schema)
     paths = sibling_paths(run, case)
     write_opus_config(paths, schema, credentials)
     return SchemaCopy(schema, paths)
-
-
-def clone_schema(credentials: DatabaseCredentials, source: str, target: str) -> None:
-    """Copy every table of a schema, keys, foreign keys and rows, into a new schema.
-
-    Each table is created from ``SHOW CREATE TABLE`` on the source, which carries its
-    keys and foreign keys, with ``foreign_key_checks`` off so that tables may be created
-    and filled in any order. Each view is then created from ``SHOW CREATE VIEW``, its
-    source schema's name replaced by the target's and its definer left out. The target is
-    dropped first if it exists.
-
-    Parameters:
-        credentials: How to reach the database server.
-        source: The schema to copy.
-        target: The new schema.
-    """
-    drop_schema(credentials, target)
-    golden_io.execute(credentials, None, f'CREATE DATABASE `{target}`')
-    with contextlib.closing(golden_io.connect(credentials, target)) as connection:
-        with contextlib.closing(connection.cursor()) as cursor:
-            cursor.execute('SET SESSION foreign_key_checks = 0')
-            for listed in golden_io.list_tables(credentials, source):
-                table = generations.physical_table_name(listed)
-                cursor.execute(f'SHOW CREATE TABLE `{source}`.`{table}`')
-                cursor.execute(cursor.fetchall()[0][1])
-                cursor.execute(f'INSERT INTO `{table}` SELECT * FROM `{source}`.`{table}`')
-            for view in golden_io.list_views(credentials, source):
-                cursor.execute(f'SHOW CREATE VIEW `{source}`.`{view}`')
-                definition = str(cursor.fetchall()[0][1]).replace(f'`{source}`.', f'`{target}`.')
-                cursor.execute(re.sub(r' DEFINER=`[^`]*`@`[^`]*`', '', definition))
-            cursor.execute('SET SESSION foreign_key_checks = 1')
-        connection.commit()
 
 
 def drop_schema(credentials: DatabaseCredentials, schema: str) -> None:
@@ -960,87 +934,4 @@ def drop_schema(credentials: DatabaseCredentials, schema: str) -> None:
         credentials: How to reach the database server.
         schema: The schema to drop.
     """
-    golden_io.execute(credentials, None, f'DROP DATABASE IF EXISTS `{schema}`')
-
-
-def communicate_all(processes: Sequence[subprocess.Popen[str]]) -> list[tuple[str, str]]:
-    """Wait for every process to exit, draining all of their pipes at once.
-
-    Draining one process's pipes at a time would leave the others' undrained, and a
-    process that fills a pipe then blocks, holding whatever it holds -- a claimed bundle,
-    or a lock another of the processes waits for -- until its turn comes.
-
-    Parameters:
-        processes: Processes started with their standard output and error piped, as text.
-
-    Returns:
-        Each process's standard output and error, in the order of `processes`.
-    """
-    if len(processes) == 0:
-        return []
-    with ThreadPoolExecutor(max_workers=len(processes)) as executor:
-        return list(executor.map(lambda process: process.communicate(), processes))
-
-
-def run_concurrently(
-    config_files: Sequence[Path],
-    arguments: Sequence[str],
-    *,
-    extra_environment: Mapping[str, str] | None = None,
-    while_running: Callable[[], None] | None = None,
-) -> list[StepResult]:
-    """Start one ``opus_import`` invocation per configuration at once, and wait for all.
-
-    Parameters:
-        config_files: Each process's configuration, which names its own log directory.
-        arguments: The command line every process runs, after ``python -m opus_import``.
-        extra_environment: Variables added to every process's environment, or None.
-        while_running: Called once the processes have started, while their pipes are
-            drained, or None. If it raises, every process is killed and the exception
-            propagates.
-
-    Returns:
-        What each invocation did, in the order of `config_files`.
-
-    Raises:
-        OSError: A process could not be started; the ones already started are killed
-            and reaped first.
-    """
-    processes: list[subprocess.Popen[str]] = []
-    try:
-        for config_file in config_files:
-            environment = {**run_environment(config_file), **(extra_environment or {})}
-            processes.append(
-                subprocess.Popen(  # nosec B603 - this interpreter and the pipeline's own module
-                    [str(THIS_PYTHON), '-m', 'opus_import', *arguments],
-                    cwd=fixture_layout.REPO_ROOT,
-                    env=environment,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-            )
-    except BaseException:
-        for process in processes:
-            process.kill()
-            process.communicate()
-        raise
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        drained = executor.submit(communicate_all, processes)
-        try:
-            if while_running is not None:
-                while_running()
-        except BaseException:
-            for process in processes:
-                process.kill()
-            raise
-        outputs = drained.result()
-    return [
-        StepResult(
-            arguments=tuple(arguments),
-            returncode=process.returncode,
-            stdout=stdout,
-            stderr=stderr,
-        )
-        for process, (stdout, stderr) in zip(processes, outputs, strict=True)
-    ]
+    golden_io.execute(credentials, None, brand_sql.drop_schema(credentials, schema))

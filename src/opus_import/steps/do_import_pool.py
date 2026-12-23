@@ -39,7 +39,7 @@ import pdsfile
 from opus_import import import_util, surface_geometry
 from opus_import.deferred import Capture, DeferredJson, Event, LocalId, MultRef
 from opus_import.import_fault import InjectedImportFaultError, import_fault_argument
-from opus_import.importdb.super import close_inherited_connections
+from opus_import.importdb.connection import close_inherited_connections
 from opus_import.steps import do_import_mult
 
 if TYPE_CHECKING:
@@ -209,7 +209,7 @@ def _initialize_worker(parent_pid: int) -> None:
     on its way out, and this is the only place it deals with what it inherited:
 
     * every inherited database connection is let go of without a word sent on it
-      (`opus_import.importdb.super.close_inherited_connections`), and the worker's
+      (`opus_import.importdb.connection.close_inherited_connections`), and the worker's
       context has no database;
     * on Linux, the kernel is asked to kill the worker when the import's process dies,
       and a worker whose parent died before that request exits at once; elsewhere a

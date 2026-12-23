@@ -59,7 +59,8 @@ if TYPE_CHECKING:
 
     from opus_config import OpusConfig
     from opus_import.generations import GenerationState
-    from opus_import.importdb.super import ImportDBSuper, WarningHandler
+    from opus_import.importdb.connection import WarningHandler
+    from opus_import.importdb.super import ImportDBSuper
 
 LOGNAME = 'opus_import.main'
 

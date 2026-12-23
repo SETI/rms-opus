@@ -364,7 +364,7 @@ def registry_states(schema: str | None) -> list[tuple[str, str]]:
         registry.
 
     Raises:
-        opus_import.importdb.super.ImportDBError: If the schema cannot be read, which includes
+        opus_import.importdb.errors.ImportDBError: If the schema cannot be read, which includes
             a schema that does not exist.
     """
     db = open_target_db(get_config(), schema, read_only=True)

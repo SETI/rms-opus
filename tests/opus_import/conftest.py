@@ -15,6 +15,8 @@ from opus_config import OPUS_CONFIG_ENV_VAR
 from opus_config.config import ImportConfig
 from opus_import import bundle_registry, cli, import_processes, import_util
 from opus_import.context import ImportContext
+from opus_import.importdb.mysql_queries import MySQLQueries
+from opus_import.importdb.super import ImportDBSuper
 from opus_import.steps import (
     do_import,
     do_import_mult,
@@ -181,7 +183,26 @@ def row_selected(row: dict[str, Any], where: str, params: list[Any]) -> bool:
     return True
 
 
-class RegistryDB:
+class MySQLForms:
+    """MySQL's form of each part of a step's own query, for a stand-in database.
+
+    A stand-in that answers `general_select` by matching the statement's text sees MySQL's
+    statements, the ones `opus_import.importdb.mysql_queries.MySQLQueries` gives.
+    """
+
+    _null_count = staticmethod(MySQLQueries._null_count)
+    value_or_null_text = staticmethod(MySQLQueries.value_or_null_text)
+    null_safe_equal = staticmethod(MySQLQueries.null_safe_equal)
+    like_ignoring_case = staticmethod(MySQLQueries.like_ignoring_case)
+    folded_text = staticmethod(MySQLQueries.folded_text)
+    repeated_values_query = staticmethod(MySQLQueries.repeated_values_query)
+    largest_integer = staticmethod(MySQLQueries.largest_integer)
+    # The brand-independent methods themselves, over this stand-in's query forms.
+    count_nulls = ImportDBSuper.count_nulls
+    in_values_condition = ImportDBSuper.in_values_condition
+
+
+class RegistryDB(MySQLForms):
     """A stand-in holding a few small tables as lists of rows, and recording events."""
 
     def __init__(self, tables: dict[str, list[dict[str, Any]]] | None = None) -> None:

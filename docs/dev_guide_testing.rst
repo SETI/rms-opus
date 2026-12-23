@@ -14,8 +14,8 @@ itself:
 
 ``import_tests/``
     The import pipeline, end to end, against a few megabytes of real archive metadata
-    checked into the repository. It needs a MySQL server, but no PDS holdings and no
-    database anyone prepared. :ref:`dev_guide_import_fixture` describes the fixture it
+    checked into the repository. It needs a MySQL or PostgreSQL server, but no PDS
+    holdings and no database anyone prepared. :ref:`dev_guide_import_fixture` describes the fixture it
     runs against.
 
 ``integration_tests/``
@@ -78,20 +78,20 @@ says which run measures what, and why ``pytest --cov`` on its own needs
 Running the import suite
 ------------------------
 
-``pytest import_tests`` needs a MySQL server and nothing else -- no holdings, no import,
-no prepared database.
+``pytest import_tests`` needs a MySQL or PostgreSQL server and nothing else -- no
+holdings, no import, no prepared database.
 
-It looks for that server in two places. ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER`` and
-``OPUS_TEST_DB_PASSWORD`` name one for the suite alone, and are read as a set: if any of
-the three is set, the environment is what describes the server, and the other two default
-to ``root`` with no password on ``127.0.0.1``. If none of them is set, the host, user and
-password come from the ``[database]`` table of the ``OPUS_CONFIG`` file -- which every run
-of the suite already has, since ``pytest-django`` configures Django from it at collection
--- so a configuration that already names your own MySQL server needs no second set of
-variables.
+It looks for that server in two places. ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``,
+``OPUS_TEST_DB_PASSWORD``, ``OPUS_TEST_DB_BRAND`` and ``OPUS_TEST_DB_DATABASE`` name one
+for the suite alone, and are read as a set: if any of them is set, the environment is
+what describes the server, and the others default to ``root`` with no password on
+``127.0.0.1``, the ``MySQL`` brand and no database. If none of them is set, the host,
+user, password, brand and database come from the ``[database]`` table of the
+``OPUS_CONFIG`` file -- which every run of the suite already has, since ``pytest-django``
+configures Django from it at collection -- so a configuration that already names your
+own MySQL server needs no second set of variables.
 
-Only the host, user and password are taken from that file; the schema it names is never
-touched. Each run creates schemas named ``opus_import_test_<pid>`` and drops every one of
+Only those are taken from that file; the schema it names is never touched. Each run creates schemas named ``opus_import_test_<pid>`` and drops every one of
 them when the session ends, pass or fail, so nothing is left on the server to clean up.
 The account therefore needs every privilege on the schemas named
 ``opus_import_test_%``: it creates and drops them, and in them creates, alters and drops
@@ -103,6 +103,40 @@ when you have not exported one -- the suite tries to connect as that dummy confi
 ``opus_ci_user`` and fails rather than falling back to ``root``, and a file that cannot be
 read at all stops the session outright. Export a real configuration, or the three
 variables, to run against something else.
+
+**The brand** is what the whole suite runs on: the import runs it starts, the schemas it
+creates, copies and drops, and every statement a test sends to read or plant rows. The
+goldens are the same on both. Where the two servers ask a question differently -- a
+catalog read, a named lock, a JSON array, a statement that drops a key -- the test asks
+it through ``import_tests/tools/brand_sql.py``, which gives each brand's form, and
+``import_tests/tools/schema_copy.py`` copies a schema either way. A test of something
+one brand alone has skips on the other. On PostgreSQL the variables also name the
+database to create the schemas in, which must exist::
+
+    OPUS_TEST_DB_BRAND=PostgreSQL OPUS_TEST_DB_HOST=<host or socket directory> \
+    OPUS_TEST_DB_USER=<user> OPUS_TEST_DB_DATABASE=<database> \
+    pytest import_tests
+
+On PostgreSQL, give the suite a database of its own, one nothing else uses while the
+suite runs. Beside its schemas, a few tests reach the database itself. The test that
+kills an import waits until no session of the database names itself ``opus_import``
+(the import's ``application_name``), since one session cannot see another's schema, so
+any other import connected to the database keeps it waiting until it fails. One test
+gives the database a ``statement_timeout`` for a moment, which every session that
+connects meanwhile takes, and then puts back the setting the database had, or none.
+The schema comparer's tests make a publication, a foreign-data wrapper with its server,
+and the extension ``citext``, and remove what they made; a test that would make one the
+database already has skips and leaves it as it is.
+
+On PostgreSQL the account needs ``CREATE`` on that database, to create its schemas (and
+the comparer's publication and ``citext``), and to set ``session_replication_role``, which
+the tests that plant a row its foreign keys would refuse set to ``replica``: a superuser
+may, as may an account granted ``SET`` on that parameter. A few tests need more, and an
+account without it skips them, the reason naming what it lacks. The test that gives the
+database a ``statement_timeout`` needs the database's owner or a superuser. The schema
+comparer's test of an object of every kind, and its planted foreign table and operator
+family, need a superuser, since only a superuser may make a foreign-data wrapper, an
+operator family or a publication of a whole schema.
 
 It runs serially: the run is one long import followed by fast assertions, so ``-n`` buys
 nothing, and a session-scoped fixture under xdist would run the import once per worker
@@ -177,6 +211,105 @@ executed-functions tests skipping because the report they read is not there. Mea
 coverage takes two commands, and under Python 3.12 several times as long;
 :ref:`dev_guide_import_fixture` gives both and says when each is wanted.
 
+.. _dev_guide_testing_sql_capture:
+
+Capturing the SQL the import suite sends
+----------------------------------------
+
+A change to the import's database layer is held to sending the statements it sent before.
+``import_tests/tools/sql_capture/`` is how that is shown: it records every statement a
+run of ``pytest import_tests`` sends to MySQL, grouped by test, and compares two
+recordings.
+
+Record with the plugin, naming an empty directory, and pin the hash seed so that a set of
+strings iterates in the same order in this process as it does in the pipeline's
+subprocesses, which the suite already pins::
+
+    export PYTHONHASHSEED=0
+    export OPUS_SQL_CAPTURE_DIR=/path/to/an/empty/directory
+    pytest import_tests -p import_tests.tools.sql_capture.plugin
+
+Compare two recordings; the exit status is 0 when they are equal and 1 when they differ::
+
+    python -m import_tests.tools.sql_capture.compare <before> <after>
+
+**Where it hooks in.** Every statement MySQLdb sends passes through a method of
+``MySQLdb.connections.Connection``, which every connection of every process in a run is
+an instance of: the pipeline's, Django's and the suite's own. The recording wraps the
+cursor's ``execute`` and ``executemany``, which give the statement as written -- its text
+with the placeholders, and its parameters -- and every connection method that puts a
+command on the wire, ``query``, ``commit``, ``rollback``, ``close`` and the rest. A wire
+``query`` that no cursor method made is recorded as its own kind of entry, which is how a
+statement that went round the cursor would show. The plugin puts a ``sitecustomize.py``
+on ``PYTHONPATH``, so the processes the suite starts -- the pipeline's, its forked workers
+and ``manage.py migrate`` -- record too, each to a file of its own, and a statement
+carries the test that was running when its process was started.
+
+**What else it records.** A connection's constructor is recorded with its arguments --
+host, user, database, options -- except a password, given by keyword or by position,
+which is recorded only as given, never its value. A ``LOAD DATA LOCAL INFILE`` statement
+is recorded with the file it reads, read before the statement runs: its SHA-256, its line
+count and its size, and a compressed copy under ``infiles/`` in the capture directory,
+kept once for each content. A process that ends normally, or through ``os._exit``, writes
+a last line saying so, so a file without one is a process that was killed. When the run
+ends the plugin adds the run's time window, in UTC and in local time, to ``run.json``.
+
+**What the comparer ignores.** Rows the server returned, and timing, which a recording
+never holds; the order in which several connections sent their statements, which is a
+race, though the order within one connection is compared; and the values that differ
+between two runs of the same code -- process ids, temporary file names, a session's key
+and expiry, the order of a set -- which ``import_tests.tools.sql_capture.normalize``
+lists with the reason for each. The report counts how often each applied in each
+capture.
+
+A time is masked only when it is the clock's: when it falls inside the run's recorded
+window, read as UTC or as local time. Its mark keeps what the code chose -- which of the
+two zones, a ``datetime`` or text, naive or aware and with which zone, and the text's
+layout -- so a naive time that became aware, or a time written in another layout, is a
+difference. A time outside the window, such as a date in the data or a cut-off the code
+computes, is compared as it was sent, and a capture with no window masks no time at all.
+A loaded file's lines are normalized the same way before their digest is compared.
+
+The run's base temporary directory, which the run's paths start with, is not guessed at:
+the plugin writes the directory the run used, under every spelling the run may hold
+(resolved, and as ``--basetemp`` named it), to ``run.json``, and the comparer replaces
+each wherever it appears, in a statement, a parameter or a process's command line. Two
+runs given different ``--basetemp`` directories therefore compare equal as they are.
+
+A server-wide lock's name hashes the schema's name and what the lock is for. Every lock
+the import takes is named back from the schemas the capture holds, so taking a different
+lock in the same place is a difference. A lock made from anything else -- one of the
+suite's own -- is numbered by its first use on its connection: a change that made two
+such locks one, or one lock two, shows; what the lock was made from does not.
+
+**The tests the scheduler decides.** A few tests start several processes or threads, and
+some of what they send is not the same twice. ``import_tests.tools.sql_capture.timing``
+names each with the reason, in one of two classes:
+
+* A *polling* test waits for something by asking again and again, or kills a process at
+  a moment it does not choose. It is compared statement by statement like any other,
+  after removing the polls on an explicit allow-list (``timing.POLLS``) and any
+  connection opened for nothing but polls; a stream of a killed process is compared up
+  to where it stopped, and must be the start of its partner.
+* A *racing* test has importers racing for bundles and for new mult ids, or two
+  transactions racing into a deadlock, so which process sends which statement, with which
+  ids and in what order, and which transaction ends how, varies. It is compared in a
+  bounded form: the set of statement texts; the set of transaction units, each the
+  statements of a connection up to and including a ``COMMIT`` or ``ROLLBACK``; and for
+  each text the set of distinct parameter lists, after masking the values the race
+  chooses (``timing.RACE_COLUMNS``, and the mult id columns of a loaded file). The
+  parameters of the texts in ``timing.RACE_PARAMETERS`` are not compared, and a mult
+  insert that lost its race and rolled back (``timing.OPTIONAL_UNITS``) may appear on one
+  side only. Of two transactions that deadlock (``timing.VICTIM_UNITS``), which one the
+  server rolled back is not compared, only that their endings are the same set on both
+  sides.
+
+The report lists the tests of each class, how many statements each allow-list entry
+removed and each mask or exclusion covered on each side, and what a racing test leaves
+uncompared: the order of its units, how many times a statement or unit was sent, the
+masked values, the excluded parameters and a deadlock's victim. A difference names the
+test, the process and the statements on each side.
+
 .. _running-the-integration-suites:
 
 Running the integration suite
@@ -202,8 +335,9 @@ empty ``user_searches`` and ``search_results`` between tests, so ``-n`` would ha
 pulling the ground out from under each other.
 
 **It runs on either brand**, whichever the configuration names; on PostgreSQL the
-database is a copy of an import in
-:ref:`the application layout <dev_guide_benchmarks_application_layout>`. The
+schema is an import made there, or a copy of a MySQL import in
+:ref:`the application layout <dev_guide_benchmarks_application_layout>`, which is the
+same layout. The
 application asks its dialect for what differs, and the suite's own brand-specific
 plumbing -- the raw SQL a test arranges or reads state with, and the stand-in for a
 statement that runs out of time -- is in ``integration_tests/brand.py``. A test that
@@ -230,8 +364,9 @@ Populating a database to run it against
 
 Two ways, and they do the same work: **by hand**, which is what to use while developing
 and what shows what each step does, and **in one command**, which is what the self-hosted
-CI job runs. Both need the holdings, a MySQL server, and a checkout with the distribution
-installed.
+CI job runs. Both need the holdings and a checkout with the distribution installed. By
+hand needs a database server of the brand the configuration names, MySQL or PostgreSQL;
+the one command needs a MySQL server, since it writes a MySQL configuration of its own.
 
 The scripts divide along the same line, which is why they are in two directories:
 ``scripts/import/`` holds the wrappers a person runs and answers prompts from, and
@@ -309,9 +444,11 @@ Two coverage configurations
 * ``[tool.coverage]`` in ``pyproject.toml`` measures :mod:`opus_support`,
   :mod:`opus_config`, :mod:`opus_import` and :mod:`opus_log_analyzer` -- the Django
   application is not in it. The ``Import Tests`` job runs ``pytest import_tests --cov``,
-  and ``fail_under`` is the floor that one run has to stay at or above. Any other suite
-  measured against this configuration reaches far less of those four packages, which is
-  why a plain ``pytest --cov`` has to pass ``--cov-fail-under=0`` to mean anything.
+  and ``fail_under`` is the floor that one run has to stay at or above; the job that
+  runs the same suite on PostgreSQL, ``Import Tests (PostgreSQL 16)``, measures nothing.
+  Any other suite measured against this configuration reaches far less of those four
+  packages, which is why a plain ``pytest --cov`` has to pass ``--cov-fail-under=0`` to
+  mean anything.
 
 * ``integration_tests/.coveragerc`` measures ``src/opus_app/apps``,
   ``integration_tests/test_api`` and ``src/opus_support``, and is gated at **100%**. That
@@ -393,10 +530,10 @@ it is.
 
 ``--import-tests`` adds the import suite to whatever else is running -- on its own, to the
 full run; alongside another ``--*`` flag, to that selection. It is opt-in because it is the
-one check that needs a reachable MySQL server, and because it is the slowest check by
-far. It uses the bare form, without
-coverage, and finds its server itself, from ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``
-and ``OPUS_TEST_DB_PASSWORD`` or, with none of those set, from the ``OPUS_CONFIG`` file --
+one check that needs a reachable MySQL or PostgreSQL server, and because it is the
+slowest check by far. It uses the bare form, without
+coverage, and finds its server itself, from the ``OPUS_TEST_DB_*`` variables or, with
+none of those set, from the ``OPUS_CONFIG`` file --
 which this script points at ``tests/fixtures/opus_ci.toml`` unless you exported one, and
 that file's credentials are dummies. A failure fails the script, like any other check.
 

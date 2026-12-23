@@ -181,9 +181,12 @@ Defining the column
    * - ``comments``
      - A note for whoever reads the schema. Nothing consumes it.
 
-The ``field_type`` values, and the SQL each produces, are decided by
-:meth:`opus_import.importdb.mysql.ImportDBMySQL.create_table`; a value it does not
-recognize raises :exc:`NotImplementedError` rather than being guessed at.
+The ``field_type`` values, and the SQL each produces, are decided by the MySQL brand:
+the fixed ones by :data:`opus_import.importdb.mysql.MYSQL_FIELD_TYPE_SQL`, a width type
+such as ``varchar40`` by :data:`opus_import.importdb.mysql.MYSQL_WIDTH_FIELD_TYPE`, and
+``enum`` (:data:`opus_import.importdb.mysql.MYSQL_ENUM_FIELD_TYPE`), whose values come
+from ``field_enum_options``. A value none of them recognizes raises
+:exc:`NotImplementedError` rather than being guessed at.
 
 .. list-table::
    :header-rows: 1
@@ -470,6 +473,47 @@ one of four kinds, told apart by its keys -- a column (``field_name``), a link
 
 A schema change that breaks one of these fails here first. A new key or a new
 table-level entry is added to the test in the same change that adds it to a schema.
+
+.. _dev_guide_table_schemas_version:
+
+Changing a schema and the schema version
+----------------------------------------
+
+A release serves only a database whose ``schema_version`` row holds the release's own
+:data:`~opus_import.schema_version.SCHEMA_VERSION` (:ref:`dev_guide_database_schema_version`).
+A schema change that a database imported before it does not have -- a table, a column,
+a column's type, a key, or contents the import writes from the schemas -- therefore
+raises the version, so that such a database is refused and the release is deployed with
+a fresh import. A change that leaves such a database correct keeps the version.
+
+``tests/opus_import/test_table_schema_record.py``, in the database-free unit suite, makes
+that decision impossible to skip. ``tests/opus_import/fixtures/table_schema_record.json``
+records the version and a digest of every ``.json`` file in
+``src/opus_import/table_schemas/`` and every ``.csv`` file in
+``src/opus_import/dictionary_data/``, and the test fails, naming each difference, when a
+file is added, removed or changed or the version is not the recorded one. A file's
+digest is of what the import reads from it rather than of its bytes: re-indenting a
+file does not change it, and reordering entries or keys does. Only those data files are
+covered. Which tables an import creates and how a database brand renders a type or a key
+are decided in Python, the contents computed from the holdings come from the holdings,
+and no digest sees either.
+
+After changing a schema:
+
+1. Decide whether a database imported before the change has everything the change
+   needs. If it does not, raise :data:`~opus_import.schema_version.SCHEMA_VERSION` in
+   ``src/opus_import/schema_version.py``.
+2. Record the state, from the repository root, and commit the rewritten record with the
+   change:
+
+   .. code-block:: bash
+
+       OPUS_CONFIG=tests/fixtures/opus_ci.toml pytest \
+           tests/opus_import/test_table_schema_record.py --regenerate-table-schema-record
+
+The test cannot judge the decision. What it guarantees is that a schema change arrives
+with a rewritten record, which shows in the change's diff beside the schema edit, where a
+reviewer can see whether the version moved.
 
 Choosing a column's keys
 ------------------------

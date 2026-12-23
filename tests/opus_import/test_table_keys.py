@@ -16,14 +16,15 @@ from pathlib import Path
 
 import pytest
 
-from opus_import import import_util, table_keys
+from opus_import import table_keys
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 from opus_import.table_keys import TableKey
 
 #: Where the packaged table schemas are.
-TABLE_SCHEMA_DIR = Path(str(import_util.TABLE_SCHEMA_DIR))
+_SCHEMA_DIR = Path(str(TABLE_SCHEMA_DIR))
 
 #: Every packaged table schema.
-_SCHEMAS = sorted(TABLE_SCHEMA_DIR.glob('*.json'))
+_SCHEMAS = sorted(_SCHEMA_DIR.glob('*.json'))
 
 #: The ones whose tables a fresh import creates with only the keys a load needs.
 _FILTERED = [path for path in _SCHEMAS if table_keys.is_key_filtered_table(path.stem)]
@@ -116,7 +117,7 @@ def test_foreign_keys_come_after_the_plain_keys_they_rely_on(path: Path) -> None
 
 def test_obs_general_keeps_only_its_primary_key_and_bundle_key() -> None:
     """``opus_id`` is a plain key now, so it waits for finalization like the others."""
-    schema = _schema(TABLE_SCHEMA_DIR / 'obs_general.json')
+    schema = _schema(_SCHEMA_DIR / 'obs_general.json')
     assert table_keys.create_time_keys('obs_general', schema) == [
         TableKey('primary', ('id',)),
         TableKey('key', ('bundle_id',)),
@@ -126,7 +127,7 @@ def test_obs_general_keeps_only_its_primary_key_and_bundle_key() -> None:
 
 def test_a_child_is_keyed_on_obs_general_id_and_gains_its_foreign_key_on_it() -> None:
     """A child's primary key is its observation's id, which its one foreign key uses."""
-    schema = _schema(TABLE_SCHEMA_DIR / 'obs_pds.json')
+    schema = _schema(_SCHEMA_DIR / 'obs_pds.json')
     kept = table_keys.create_time_keys('obs_pds', schema)
     added = table_keys.add_secondary_indexes('obs_pds', schema)
     assert kept == [TableKey('primary', ('obs_general_id',))]
@@ -145,7 +146,7 @@ def test_the_surface_geometry_table_is_keyed_on_the_body_then_the_observation() 
     rows are contiguous, and a pair of displayed range columns that both carry a key is
     one key over both.
     """
-    schema = _schema(TABLE_SCHEMA_DIR / 'obs_surface_geometry_target.json')
+    schema = _schema(_SCHEMA_DIR / 'obs_surface_geometry_target.json')
     table = 'obs_surface_geometry_target'
     assert table_keys.create_time_keys(table, schema) == [
         TableKey('primary', ('target_name', 'obs_general_id')),
@@ -161,7 +162,7 @@ def test_the_surface_geometry_table_is_keyed_on_the_body_then_the_observation() 
 
 def test_obs_files_is_keyed_on_its_observation_and_file_number() -> None:
     """``obs_files`` is created with its composite primary key, and gains one secondary key."""
-    schema = _schema(TABLE_SCHEMA_DIR / 'obs_files.json')
+    schema = _schema(_SCHEMA_DIR / 'obs_files.json')
     assert table_keys.create_time_keys('obs_files', schema) == [
         TableKey('primary', ('obs_general_id', 'file_number'))
     ]
@@ -176,7 +177,7 @@ def test_obs_files_is_keyed_on_its_observation_and_file_number() -> None:
 )
 def test_any_other_table_is_created_with_every_key_it_declares(table: str) -> None:
     """Outside the observation and mult tables nothing waits for finalization."""
-    schema = _schema(TABLE_SCHEMA_DIR / f'{table}.json')
+    schema = _schema(_SCHEMA_DIR / f'{table}.json')
     assert table_keys.create_time_keys(table, schema) == table_keys.declared_keys(schema)
     assert table_keys.add_secondary_indexes(table, schema) == []
 
@@ -213,7 +214,7 @@ def test_a_key_the_schema_cannot_declare_is_refused(entry: dict[str, object], me
 
 def test_a_table_level_key_lists_its_columns_in_order() -> None:
     """``search_results`` keys a search's rows by position and by observation."""
-    schema = _schema(TABLE_SCHEMA_DIR / 'search_results.json')
+    schema = _schema(_SCHEMA_DIR / 'search_results.json')
     assert table_keys.declared_keys(schema) == [
         TableKey('primary', ('search_id', 'sort_order')),
         TableKey('unique', ('search_id', 'obs_general_id')),

@@ -19,6 +19,9 @@ read which indexes the site's traffic uses -- are in their own chapter:
 
     https://rms-opus.readthedocs.io/en/latest/user_guide_database_server.html
 
+What a PostgreSQL server needs is in the installation chapter, under "A
+PostgreSQL server".
+
 
 --------------------------------------------------------------------------------
   THE ONE RULE
@@ -104,6 +107,28 @@ everything else the chain needs underneath it, it creates.
    opus.toml at mode 0600, so a deploy run as anyone else builds an
    installation the web server cannot read. The scripts refuse rather than
    letting that reach the switch.
+
+   OPUS_DB_BRAND says which database server OPUS imports into and serves
+   from: MySQL, which a deploy.env without it means, or PostgreSQL. On
+   PostgreSQL each OPUS database is a schema of one PostgreSQL database,
+   which OPUS_DB_DATABASE names, and wherever these notes say "database" of
+   an OPUS database they mean that schema. Before the first import, as the
+   server's superuser, create the account and the database it owns, on this
+   server and on OPUS_PEER_DB_HOST if there is one (opus being the names
+   OPUS_DB_USER and OPUS_DB_DATABASE give):
+
+    sudo -u postgres createuser --pwprompt opus
+    sudo -u postgres createdb --owner=opus --encoding=UTF8 \
+        --template=template0 opus
+
+   The scripts in database/ copy a schema to a second server with pg_dump,
+   pg_restore and psql; on Ubuntu 24.04 they are the package
+   postgresql-client-16. The second server runs the first's major release or a
+   later one, and the client programs are of a major release no earlier than
+   the first server's and no later than the second's, such as the second's own:
+   pg_dump dumps no server later than itself, and a server refuses settings that
+   pg_restore writes for a later release than its own. load_db.sh refuses,
+   before loading anything, a second server that does not fit.
 
 
 --------------------------------------------------------------------------------
@@ -374,10 +399,15 @@ for a while.
 
   database/                           dump_db.sh and load_db.sh: copy a finished
                                       database to the server OPUS_PEER_DB_HOST
-                                      names, through OPUS_DB_DUMP_DIR. Both run
-                                      scripts end with them when deploy.env
+                                      names, through OPUS_DB_DUMP_DIR, with
+                                      mysqldump and mysql on MySQL and pg_dump,
+                                      pg_restore and psql on PostgreSQL. Both
+                                      run scripts end with them when deploy.env
                                       sets those; load_db.sh can give the copy
-                                      a name of its own.
+                                      a name of its own, and refuses one the
+                                      server already has, or on PostgreSQL one
+                                      the import cannot open. _postgresql.sh is
+                                      what the two share on PostgreSQL.
   log_analyzer/                       Cron templates for the log-analyzer
                                       reports. Fill in the placeholders.
   deploy.env.template                 The contract for secrets/deploy.env.

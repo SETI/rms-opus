@@ -5,7 +5,8 @@ from __future__ import annotations
 import datetime
 from typing import Any
 
-from opus_import import bundle_registry
+from opus_import import bundle_registry, import_util
+from opus_import.steps import do_import_index
 from opus_import.steps.do_import_index import TableRowSink
 
 from .conftest import make_context
@@ -13,6 +14,9 @@ from .conftest import make_context
 
 class _LoadingDB:
     """A stand-in recording every load and every delete, in order."""
+
+    #: Whether the database checks foreign keys while a bundle loads.
+    keeps_foreign_keys_checked = False
 
     def __init__(self, transaction_rows: int) -> None:
         """Hold the load size the sink reads."""
@@ -271,3 +275,88 @@ def test_an_observation_is_added_in_the_generation_the_import_writes() -> None:
         ('obs_general', {'id': 10, 'added_generation': 4}),
         ('obs_files', {'obs_general_id': 10}),
     ]
+
+
+#: What the packaged schemas' foreign keys reference, for the tables of `ORDER` and the
+#: junction tables of ``obs_general``'s two list columns.
+_PARENTS = {
+    'obs_surface_geometry_target': ('obs_general',),
+    'obs_files': ('obs_general',),
+    'obs_general_target_name': ('obs_general',),
+    'obs_general_target_class': ('obs_general',),
+}
+
+
+def _parent_sink(transaction_rows: int, *, checked: bool) -> tuple[TableRowSink, _RowKeepingDB]:
+    """Return a junction sink knowing each table's parents, over a database that checks
+    foreign keys while it loads or one that does not."""
+    db = _RowKeepingDB(transaction_rows)
+    db.keeps_foreign_keys_checked = checked
+    ctx = make_context(db=db)
+    ctx.bundle_ids = bundle_registry.BundleIds(_RANGE)
+    sink = TableRowSink(
+        ctx,
+        list(ORDER),
+        {'obs_general': ['target_name', 'target_class']},
+        parents=dict(_PARENTS),
+    )
+    return sink, db
+
+
+def test_the_parents_are_read_from_the_schemas_foreign_keys() -> None:
+    """Each table's foreign keys name its parents; a junction table's are read from its
+    own packaged schema, and a table without foreign keys has none."""
+    ctx = make_context()
+    schemas = {}
+    for name in ORDER:
+        schema = import_util.read_schema_for_table(ctx, name)
+        assert schema is not None
+        schemas[name] = schema
+    junctions = {'obs_general': ['target_name', 'target_class']}
+    assert do_import_index._parents(ctx, schemas, junctions) == _PARENTS
+
+
+def test_where_keys_are_checked_a_child_tables_load_loads_its_parents_waiting_rows_first() -> None:
+    """A child table reaching a transaction's worth first loads the rows waiting for the
+    table it references, so every row it loads has its parent stored."""
+    sink, db = _parent_sink(2, checked=True)
+    sink.add('obs_general', {'id': 10, 'target_name': None, 'target_class': None})
+    sink.add('obs_files', {'obs_general_id': 10, 'file_number': 1})
+    sink.add('obs_files', {'obs_general_id': 10, 'file_number': 2})
+    assert _loads(db) == [('load', 'obs_general', 1), ('load', 'obs_files', 2)]
+
+
+def test_where_keys_are_checked_a_junction_tables_load_loads_obs_general_first() -> None:
+    """The junction rows of an observation wait behind its ``obs_general`` row."""
+    sink, db = _parent_sink(2, checked=True)
+    sink.add('obs_general', {'id': 10, 'target_name': '[4, 9]', 'target_class': '[1]'})
+    assert _loads(db) == [
+        ('load', 'obs_general', 1),
+        ('load', 'obs_general_target_name', 2),
+    ]
+    sink.finish()
+    assert [event for event in _loads(db) if event[2] > 0] == [
+        ('load', 'obs_general', 1),
+        ('load', 'obs_general_target_name', 2),
+        ('load', 'obs_general_target_class', 1),
+    ]
+
+
+def test_where_keys_are_checked_a_child_loads_alone_when_no_parent_row_waits() -> None:
+    """With its parent's rows already loaded, a child's load loads nothing else."""
+    sink, db = _parent_sink(1, checked=True)
+    sink.add('obs_general', {'id': 10, 'target_name': None, 'target_class': None})
+    sink.add('obs_files', {'obs_general_id': 10, 'file_number': 1})
+    assert _loads(db) == [('load', 'obs_general', 1), ('load', 'obs_files', 1)]
+
+
+def test_where_keys_are_not_checked_each_table_loads_alone() -> None:
+    """Knowing the parents changes nothing where the database does not check the keys
+    while it loads: a child loads as its own rows reach a transaction's worth."""
+    sink, db = _parent_sink(2, checked=False)
+    sink.add('obs_general', {'id': 10, 'target_name': None, 'target_class': None})
+    sink.add('obs_files', {'obs_general_id': 10, 'file_number': 1})
+    sink.add('obs_files', {'obs_general_id': 10, 'file_number': 2})
+    assert _loads(db) == [('load', 'obs_files', 2)]
+    sink.finish()
+    assert _loads(db)[1:2] == [('load', 'obs_general', 1)]

@@ -46,7 +46,8 @@ directory has a chapter of its own, it is named beside it.
     ├── .github/
     │   ├── workflows/
     │   │   ├── run-tests.yml       # GitHub-hosted: lint, type check, spelling, unit
-    │   │   │                       #   tests, import suite, docs build, package
+    │   │   │                       #   tests, import suite on MySQL and on
+    │   │   │                       #   PostgreSQL, docs build, package
     │   │   ├── run-integration.yml # self-hosted: full import + golden-response API suite
     │   │   └── publish_to_pypi.yml, publish_to_test_pypi.yml
     │   ├── dependabot.yml        # weekly updates to the actions the workflows use
@@ -56,7 +57,8 @@ directory has a chapter of its own, it is named beside it.
     │   │                         #   opus.toml.template it writes out as
     │   │                         #   the opus_config_template command
     │   ├── opus_support/         # unit, time, clock, angle and orbit conversions,
-    │   │                         #   and the server's string collation
+    │   │                         #   the server's string collation, and what
+    │   │                         #   both PostgreSQL clients share
     │   ├── opus_import/          # the import pipeline
     │   │   ├── cli.py, __main__.py       # the command-line surface
     │   │   ├── context.py                # the per-run context every step is handed
@@ -82,9 +84,19 @@ directory has a chapter of its own, it is named beside it.
     │   │   ├── surface_geometry.py       # obs_surface_geometry_target's categories
     │   │   ├── validation_queries.py     # the rows validation reads, and how
     │   │   ├── import_fault.py           # named failure points for the recovery tests
-    │   │   ├── importdb/                 # the SQL backend: super.py (the abstract base
-    │   │   │                             #   both brands inherit), mysql.py, and the
-    │   │   │                             #   unimplemented postgresql.py stub
+    │   │   ├── importdb/                 # the SQL backend: super.py (the interface a
+    │   │   │                             #   brand inherits), built on the layers
+    │   │   │                             #   statements.py, connection.py, catalog.py,
+    │   │   │                             #   rows.py, bulk_load.py and index_build.py;
+    │   │   │                             #   definition.py (a table schema read as a
+    │   │   │                             #   neutral definition), errors.py, mysql.py,
+    │   │   │                             #   settings.py (the connection settings
+    │   │   │                             #   every brand takes), and pg_layout/ (the
+    │   │   │                             #   PostgreSQL table layout: types, indexes
+    │   │   │                             #   and names, from the table schemas or
+    │   │   │                             #   from a dump's MySQL catalog), and
+    │   │   │                             #   postgresql/ (the PostgreSQL brand, a
+    │   │   │                             #   layer a module)
     │   │   ├── obs/                      # the obs_* class hierarchy, one row per observation
     │   │   ├── steps/                    # the do_* steps; the do_import_* modules are
     │   │   │                             #   internals of do_import, not steps
@@ -108,9 +120,12 @@ directory has a chapter of its own, it is named beside it.
     │   │                         #   out, and running it from inside an installation a
     │   │                         #   deploy replaces is what that avoids
     │   │   └── server/                   # package data: the deploy and database
-    │   │                                 #   scripts, the log-analyzer cron templates,
-    │   │                                 #   and deploy.env.template, the contract for
-    │   │                                 #   the secrets/deploy.env beside a copy
+    │   │                                 #   scripts (database/_postgresql.sh is what
+    │   │                                 #   dump_db.sh and load_db.sh do on
+    │   │                                 #   PostgreSQL), the log-analyzer cron
+    │   │                                 #   templates, and deploy.env.template, the
+    │   │                                 #   contract for the secrets/deploy.env
+    │   │                                 #   beside a copy
     │   └── opus_log_analyzer/    # the log analyzer
     │       ├── log_analyzer.py, error_analyzer.py   # its two programs
     │       ├── opus/                     # what only OPUS logs need
@@ -123,8 +138,10 @@ directory has a chapter of its own, it is named beside it.
     │                             #   code computes: the console-script entry points, and
     │                             #   the deploy chain's two shell scripts, run as shell
     ├── import_tests/             # the import pipeline end to end against the checked-in
-    │   │                         #   mini-holdings fixture; needs MySQL, no holdings
-    │   ├── tools/                # the recorder, the builder and the golden generator
+    │   │                         #   mini-holdings fixture; needs MySQL or
+    │   │                         #   PostgreSQL, no holdings
+    │   ├── tools/                # the recorder, the builder, the golden generator, and
+    │   │                         #   the statement capture (sql_capture/)
     │   ├── goldens/              # the expected contents of every table the import writes
     │   └── fixtures/             # the negative cases and the unexecuted-method whitelist
     ├── integration_tests/        # the suites that need an imported database and the

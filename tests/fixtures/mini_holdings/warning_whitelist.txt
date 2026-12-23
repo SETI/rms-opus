@@ -10,8 +10,8 @@
 # messages -- and admitted one at a time, never in a batch.
 
 # The suite imports into a schema of its own, which does not exist until the first
-# invocation asks for it.
-Created new database "opus_import_test_\d+"
+# invocation asks for it. MySQL calls the schema a database.
+Created new (database|schema) "opus_import_test_\d+"
 
 # The first invocation is `--scorched-earth --yes`, which is how the run starts from
 # nothing. Saying so loudly is correct on a production database.

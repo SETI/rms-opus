@@ -31,6 +31,7 @@ import pytest
 
 import opus_support
 from opus_import import import_util, list_junctions, mult_fields
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR, packaged_table_definition
 from opus_import.importdb.mysql import (
     MYSQL_CHARSET_SQL,
     MYSQL_ENUM_FIELD_TYPE,
@@ -38,11 +39,13 @@ from opus_import.importdb.mysql import (
     is_renderable_field_type,
     takes_charset,
 )
-from opus_import.steps.do_import_mult import PINNED_ABSENT_ID
+from opus_import.importdb.mysql_queries import integer_field_type_limit
+from opus_import.importdb.pg_layout.column_types import INTEGER_LIMITS
+from opus_import.importdb.pg_layout.schema_files import packaged_mult_id_type
 from opus_import.table_keys import ON_DELETE_VALUES, TABLE_LEVEL_KEY_KINDS
 
 #: The packaged schema directory, as a path.
-_SCHEMA_DIR = Path(str(import_util.TABLE_SCHEMA_DIR))
+_SCHEMA_DIR = Path(str(TABLE_SCHEMA_DIR))
 
 #: The JSON files there that are not lists of entries.
 _NOT_ENTRY_LISTS = {'param_info_ranges.json'}
@@ -486,9 +489,17 @@ def test_every_mult_options_row_is_a_mult_row() -> None:
     """Seven values, typed as `import_util.MultOption` says, with integer orders.
 
     The pin and the group pin are integers, never strings of digits: the import refuses
-    a string. An id fits ``mult.id``, a ``SMALLINT UNSIGNED``, below its largest value,
-    which a pinned field's absent value takes when its list has none.
+    a string. An id fits ``mult.id`` below its largest value on either brand, which a
+    pinned field's absent value takes when its list has none.
     """
+    definition = packaged_table_definition('mult')
+    mult_id = None if definition is None else definition.column('id')
+    assert mult_id is not None
+    mysql_largest = integer_field_type_limit(mult_id.field_type)
+    postgresql_type = packaged_mult_id_type()
+    assert mysql_largest is not None
+    assert postgresql_type is not None
+    largest = min(mysql_largest, INTEGER_LIMITS[postgresql_type])
     wrong: list[str] = []
     for name, column in _columns():
         rows = column.get('mult_options')
@@ -501,7 +512,7 @@ def test_every_mult_options_row_is_a_mult_row() -> None:
             option = import_util.MultOption(*row)
             if not (
                 _is_int(option.id)
-                and 0 <= option.id < PINNED_ABSENT_ID
+                and 0 <= option.id < largest
                 and isinstance(option.value, str | None)
                 and isinstance(option.label, str)
                 and _is_int(option.pin)
