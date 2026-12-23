@@ -6,7 +6,8 @@ what the import costs on each brand, and what the reviews of the stage found. It
 describes the local branch `pg-import` with the web application's branch and every
 review fix merged (the code of commit `50f4618a`). The complete-scale runs, which
 rfrench approved on 2026-12-21, were made at `bd5043c8`, which differs from `50f4618a`
-in tests and documents only; they have a section of their own.
+in tests and documents only; they have a section of their own. The runs with six
+importers of 2026-12-22 were made at `dc35e296`, which adds harness changes only.
 
 Each result below says which commit it was measured at, because not every
 measurement has been repeated on the final code. What has not been repeated is listed
@@ -35,8 +36,15 @@ under "What is owed".
   over 72,599,897 rows on each side. The PostgreSQL import took 0.80 of MySQL's time,
   in one session a brand and under memory conditions that differ; both are stated
   with the figures.
-- The sequence production runs, `opus_import_all` with several importers at once, has
-  not been run on PostgreSQL at complete scale.
+- The sequence production runs, `opus_import_all` with several importers at once,
+  completes on PostgreSQL at complete scale. With six importers and both servers held
+  to 24 GiB, the PostgreSQL import took 0.75 of MySQL's time, again in one session a
+  brand: the importers' phase took the same time on both, and the finalization took
+  0.23 of MySQL's.
+- An import by six importers and an import by one process hold the same rows once each
+  mult id is read as the value it stands for, but for the spelling of one field's
+  values, which follows the order the bundles arrive in on both brands and by the code
+  before this work.
 
 ## What was compared, and how
 
@@ -130,7 +138,8 @@ interrupt (`port_evidence/import_i12/merged/README.md`).
 
 `scripts/run-all-checks.sh` on the same code: every gate passes, 6,811 unit tests. At
 `bd5043c8`, which adds the test that ties `SCHEMA_VERSION` to the schema files, every
-gate passes with 6,830.
+gate passes with 6,830, and at `dc35e296`, with the harness changes of 2026-12-22,
+with 6,868.
 
 The suite has not been run as an account that is not a superuser logging in as
 itself, because the harness's servers admit only the account that runs them. The
@@ -290,12 +299,8 @@ What these figures can and cannot bear:
   the same limit on both and so refuses the pair; the table is rendered from the two
   result files by a script in the evidence directory that uses the harness's own
   summary functions.
-- **One process.** Neither brand ran the sequence production runs, `opus_import_all`
-  with several importers at once. The harness does not run that mode on PostgreSQL,
-  because its checks of the bundle registry and the queue are written as statements
-  of MySQL. For scale: an earlier MySQL import of the same holdings, by the code
-  before this work and with six importers, spent 1,450 s on its bundle imports,
-  against 5,911 s here.
+- **One process.** Neither session ran the sequence production runs, `opus_import_all`
+  with several importers at once; the next section does.
 - **The load at the start.** The gate opened at a one-minute load of 1.18 for MySQL
   and 1.14 for PostgreSQL. The MySQL run's own record reads 5.81, taken eight seconds
   later, after the harness had restarted the server; PostgreSQL's reads 1.11.
@@ -309,13 +314,96 @@ sizes each key build's sort at a quarter of the pool, up to 4,294,967,295 bytes;
 pool, one such sort and the server's other memory pass 24 GiB. The sizing is the
 import's on `main` as on this branch, so this is not of the PostgreSQL work. The
 session was run again with the server unlimited (`i12cm2`), and its peak of 24.33 GiB
-is consistent with that account. Two questions follow, for rfrench:
+is consistent with that account. rfrench ruled on 2026-12-22 that the harness's
+limited mode is to leave room for the key builds, and that the same sizing is not a
+risk in production. A MySQL server started in its memory scope now has five eighths of
+the budget as its buffer pool, 15 GiB of 24, and the scope's limit is the budget as
+before; a server started without the scope keeps three quarters. The buffer pool's
+size is held to one value within a result file and between compared results, and a
+command that restarts the server refuses one whose pool its restarts would change.
 
-- whether the harness's limited MySQL mode should leave room for the key builds, so
-  that a complete-scale import can finish under it and the brands can be compared by
-  the harness's own rule;
-- whether the same sizing is a risk on a production server whose buffer pool is a
-  like share of its memory. Production's settings were not examined.
+## Complete scale with six importers
+
+Run on 2026-12-22 at `dc35e296`, after rfrench asked for the parallel sequence to be
+timed. `bench_import --coordinator` and `--importers` run on PostgreSQL: the harness
+reads the bundle registry from the PostgreSQL schema. The other sessions on the
+machine again held back new heavy jobs for the two timed sessions.
+
+**What was run.** `opus_import_all` with six importers and 24 workers in all, which
+registers the bundles, imports them from one queue and finishes the database:
+
+1. An untimed import on PostgreSQL 16.16 at a 6 GiB budget (session `i13cq1`), to see
+   that the sequence completes at this scale and what memory its importers take.
+2. A timed import on MySQL 8.0.46 in its 24 GiB scope, with the 15 GiB pool (`i13cm1`).
+3. A timed import on PostgreSQL 16.16 in its 24 GiB scope (`i13cp1`).
+
+Each exited 0 with 985 bundles done and 1,627,081 observations. Both servers reached
+their scope's limit and neither was killed; the MySQL server's resident memory peaked
+at 21.2 GB by a sample once a minute, where the one before it had passed 24 GiB.
+
+**Times.** One session a brand. `compare --brands` accepts the two result files.
+
+| Metric | MySQL 8.0.46 | PostgreSQL 16.16 | PostgreSQL / MySQL |
+| --- | --- | --- | --- |
+| Whole import, s | 2,902 | 2,182 | 0.75 |
+| Registration, s | 198.9 | 190.8 | 0.96 |
+| Importers, s | 1,722 | 1,765 | 1.02 |
+| Finalization, s | 975.9 | 220.6 | 0.23 |
+| Observations a second | 945.1 | 922.1 | 0.98 |
+| Importers' peak memory (PSS), kB | 1.815e+07 | 2.033e+07 | 1.12 |
+| Schema's size, bytes | 3.323e+10 | 3.875e+10 | 1.17 |
+
+The PostgreSQL import wrote 34.84 GB of write-ahead log; the MySQL import wrote
+27.79 GB of redo log. The load gate opened at a one-minute load of 1.81 for MySQL,
+after a wait of 90 seconds, and at 1.28 for PostgreSQL.
+
+What these figures can and cannot bear:
+
+- **One session a brand**, as before. The whole difference between the brands is in
+  the finalization; the importers' phase differs by 2.5%, which one session a brand
+  cannot tell from nothing.
+- **MySQL's pool is the scoped one.** Its finalization took 975.9 s here and 394.5 s in
+  the one-process session, which ran without a limit and with an 18 GiB pool; the two
+  differ in the sequence as well as in the pool, so neither cause is separated here.
+  An earlier MySQL import with six importers, by the code before this work, without a
+  limit and with the 18 GiB pool, spent 1,232 s in its finalization.
+- **The untimed session is not a figure.** It took 2,359 s on a 6 GiB server beside
+  other work.
+
+**Equality.** An import by several importers numbers its mult ids in the order the
+values arrive, so the comparer, which compares ids, reports it different from an
+import by one process, as it does at test scale. A script of the evidence directory
+compares the tables that hold mult ids with each id read as the value it stands for,
+by a count and an order-independent digest of the rows computed in the server:
+
+- The two imports by six importers against each other: all 25 such tables the same.
+- Each against the one-process import of `i12cp1`: 23 the same; `mult` and
+  `obs_profile` different. The `mult` rows that differ are three values of
+  `obs_profile.quality_score`, stored as `fair`, `good` and `poor` by the one-process
+  import and as `FAIR`, `GOOD` and `POOR` by six importers, with the same labels.
+
+The spelling is not of the PostgreSQL work. On MySQL the one-process import of
+`i12cm2` holds the lower-case values, and both the six-importer import of `i13cm1`
+and one made on 2026-12-17 by the code before this work hold the upper-case ones:
+bundle sets give the field in different cases, and the first to arrive sets what is
+stored.
+
+`pg_compare` over every table, the one-process import of `i12cp1` against the timed
+six-importer import of `i13cp1`, exits 1 with 46 differences
+(`compare_direct_coordinator.txt`), and each is one of the kinds above:
+
+- Four are the objects only an import by several importers has: the `import_process`
+  table, its sequence, and its enum, which is reported as an enum and as a type. The
+  table's six rows are the whole difference in row count, 72,599,897 against
+  72,599,903.
+- Fifteen are tables whose rows differ, and every one is among the 25 compared by
+  value. Twenty-six are the columns of those tables that differ, and every one is a
+  column the by-value comparison reads as a mult id.
+- One is `mult.value`, the spelling above.
+
+`table_names` and `partables` differ only in the column that holds a mult id,
+`target_name` and `trigger_val`; their own ids are the same
+(`logs/small_table_diff_cp1.log`). Every other table is equal as `pg_compare` reads it.
 
 ## What is different on PostgreSQL
 
@@ -339,13 +427,16 @@ import's own machinery. `docs/user_guide_installation.rst` and
 
 ## What is owed
 
-- **The parallel sequence on PostgreSQL at complete scale**: `opus_import_all` with
-  several importers has run on PostgreSQL only at test scale, in the import suite. It
-  has been neither timed nor compared at complete scale, and the harness cannot time
-  it there until its parallel modes read the registry and the queue on PostgreSQL.
-- **A second session a brand at complete scale**, if the 0.80 is to be relied on, and
-  a MySQL server under the same limit as PostgreSQL's, which waits on the first
-  question above.
+- **A second session a brand at complete scale**, if the ratios are to be relied on.
+- **The spelling of `obs_profile.quality_score`'s values**, which depends on the order
+  the bundles arrive in. Filed at rfrench's word as issue 1602, low priority. No effect
+  was found in the web application, which returns labels and compares values without
+  regard to case.
+- **A comparer rule for mult ids**, if imports by several importers are to be compared
+  by `pg_compare` itself rather than by a script.
+- The scoped pool's share was set from one measurement at a 24 GiB budget. By the same
+  arithmetic a budget below about 10.5 GiB does not leave room for the key builds of
+  a complete-scale import; the smaller budgets' rule is unchanged.
 - A timed comparison at test scale under the restored refusal, if one is wanted.
 - The CI job that runs the import suite on PostgreSQL has never run on GitHub: the
   stage is not pushed.
@@ -362,4 +453,5 @@ each round of fixes (`fix_a`, `fix_b`, `race`, `ext_x`, `ext_y`, `ext_z`) and fo
 merged code (`merged`). `import_i10/README.md` says how each file of the comparison,
 the golden runs and the timings was made. `import_i12/final/` holds the test-scale
 acceptance of the final code and `import_i12/complete/` the complete-scale runs, each
-with a README.
+with a README. `import_i13/` holds the harness changes of 2026-12-22, their reviews,
+the sessions with six importers and the comparisons by value.

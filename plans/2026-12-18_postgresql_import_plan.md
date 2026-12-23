@@ -1357,3 +1357,42 @@ with evidence in `port_evidence/import_i12/merged/` (its README):
 - Put to rfrench: whether the harness's limited MySQL mode should leave room for the
   key builds; whether the same sizing is a risk on a production server; and whether
   the parallel modes are to be added to the PostgreSQL bench and timed.
+
+*rfrench's rulings of 2026-12-22*, on the three questions: the harness's limited MySQL
+mode is to leave room for the key builds; the sizing is not a risk in production; and
+the parallel sequence is to be timed on PostgreSQL.
+
+*The harness changes and the runs with six importers* (2026-12-22), with evidence in
+`port_evidence/import_i13/` (its README). The gate report has the figures.
+
+- `7e9ae12a`: `bench_import --coordinator` and `--importers` run on PostgreSQL, the
+  bundle registry read from the PostgreSQL schema; each queue importer's configuration
+  names the server the run writes to, which it had not. A MySQL server started in its
+  memory scope has five eighths of the budget as its buffer pool; one started without
+  the scope keeps three quarters. The pool's size is held to one value within a result
+  file, between compared results and among one server's sessions.
+- `dc35e296`: the fixes of the reviews. CodeRabbit and astra both found that a command
+  which records the server's settings and then restarts it could record one pool and
+  measure with another; every such command now refuses that server. astra found that
+  the brand probe's comparison mixed pools; it refuses them. A second CodeRabbit
+  question, whether result files without a recorded pool still load, was checked
+  against the code and needed no change.
+- Every gate passed at `dc35e296`, 6,868 unit tests. Test-scale sessions with six
+  importers exited 0 on both brands.
+- Complete scale, six importers and 24 workers: an untimed PostgreSQL session on the
+  6 GiB server (`i13cq1`), then timed sessions on MySQL in its 24 GiB scope (`i13cm1`,
+  2,902 s) and PostgreSQL in its (`i13cp1`, 2,182 s; 0.75). Every one exited 0, and
+  `compare --brands` accepts the timed pair. The importers' phase took 1,722 s and
+  1,765 s; the finalization 975.9 s and 220.6 s.
+- An import by several importers numbers its mult ids by arrival, so `pg_compare`
+  reports it different from an import by one process. Compared with each id read as
+  its value (`mult_compare.py` of the evidence), the two six-importer imports are the
+  same, and each differs from the one-process import only in `mult` and `obs_profile`,
+  by the case of three values of `obs_profile.quality_score`. MySQL shows the same
+  difference between its one-process and six-importer imports, the six-importer import
+  of 2026-12-17 by the code before this work included.
+  The spelling is filed as issue 1602.
+- `pg_compare` over every table, the one-process PostgreSQL import against the timed
+  six-importer one, exits 1 with 46 differences: the `import_process` objects, the
+  rows and columns of the tables that hold mult ids, and `mult.value` for the
+  spelling. Nothing else differs.
