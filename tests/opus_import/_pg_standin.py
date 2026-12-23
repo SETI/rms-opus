@@ -31,6 +31,11 @@ SCHEMA_QUERY = 'SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = %s)'
 #: The schema every stand-in brand opens.
 SCHEMA = 'opus_test'
 
+#: The socket descriptor every stand-in connection reports: a number no process holds. A
+#: pool worker forked from the test process closes the descriptor of every connection
+#: that process still holds, and a stand-in outlives its test until it is collected.
+SOCKET_DESCRIPTOR = 2**31 - 1
+
 
 class Info:
     """A connection's information: the server's version, and the state of its transaction."""
@@ -166,7 +171,7 @@ class Connection:
 
     @staticmethod
     def fileno() -> int:
-        return 7
+        return SOCKET_DESCRIPTOR
 
     def clear(self) -> None:
         """Forget every event and statement recorded so far."""

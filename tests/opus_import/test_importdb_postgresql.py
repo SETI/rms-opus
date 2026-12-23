@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime
 import inspect
+import os
 import re
 import subprocess
 import sys
@@ -31,6 +32,7 @@ from opus_import.importdb.super import ImportDBSuper
 
 from ._pg_standin import (
     SCHEMA_QUERY,
+    SOCKET_DESCRIPTOR,
     Connection,
     Logger,
     Server,
@@ -446,10 +448,16 @@ def test_an_identifier_outside_opus_shapes_is_refused(
 def test_the_socket_is_the_connections_until_it_closes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Its descriptor, then nothing once closed."""
     db, conn = open_brand(monkeypatch)
-    assert db.socket_descriptor() == 7
+    assert db.socket_descriptor() == SOCKET_DESCRIPTOR
     db.close()
     assert db.socket_descriptor() is None
     assert conn.events == ['disconnect']
+
+
+def test_the_stand_ins_socket_is_a_descriptor_no_process_holds() -> None:
+    """So a pool forked while a stand-in is alive has none of its own descriptors closed."""
+    with pytest.raises(OSError, match='Bad file descriptor'):
+        os.fstat(SOCKET_DESCRIPTOR)
 
 
 def test_a_connection_the_server_ended_has_no_socket(monkeypatch: pytest.MonkeyPatch) -> None:
