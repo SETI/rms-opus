@@ -41,6 +41,14 @@ under "What is owed".
   to 24 GiB, the PostgreSQL import took 0.75 of MySQL's time, again in one session a
   brand: the importers' phase took the same time on both, and the finalization took
   0.23 of MySQL's.
+- The web application was timed at complete scale on the schema a PostgreSQL import
+  built, against MySQL on the schema a MySQL import built, each by six importers and
+  each server held to 24 GiB, in three sessions a brand. After a cold start PostgreSQL
+  took 0.58 of MySQL's time over the scenarios and served 2.2 to 3.2 times the
+  requests under concurrency. Warm, the two do not differ in throughput, and the
+  fetches of a page of results take longer on PostgreSQL. The import-built schema is
+  slower than a copy of a MySQL import on those fetches; the import runs no `VACUUM`,
+  and whether that is the cause was not tested.
 - An import by six importers and an import by one process hold the same rows once each
   mult id is read as the value it stands for, but for the spelling of one field's
   values, which follows the order the bundles arrive in on both brands and by the code
@@ -443,6 +451,103 @@ six-importer import of `i13cp1`, exits 1 with 46 differences
 `target_name` and `trigger_val`; their own ids are the same
 (`logs/small_table_diff_cp1.log`). Every other table is equal as `pg_compare` reads it.
 
+## The web application on a schema an import built
+
+Every web figure before this one was taken on a copy: a MySQL import loaded into
+PostgreSQL by the harness's `brand_copy`. On 2026-12-23 the application was timed on
+the schema a PostgreSQL import itself built, served as that import and the server's
+autovacuum left it. The harness ran no `ANALYZE`, `VACUUM`, `CLUSTER` or `REINDEX` on
+it.
+
+Nine sessions of three runs each, in the order M P C three times, on the code at
+`473709a1`:
+
+- **M**: MySQL 8.0.46 on `i13cm1`, the MySQL import by six importers.
+- **P**: PostgreSQL 16.16 on `i13cp1`, the PostgreSQL import by six importers.
+- **C**: PostgreSQL 16.16 on the copy of `i12cm2`, a MySQL import by one process.
+
+Each server ran alone in a 24 GiB memory scope, every other harness server stopped.
+Before each session the 1-minute load average was at or below 1.5. All nine sessions
+exited 0. `compare --brands` renders M against P and P against C; it refuses M against
+C, since that copy is of another import. A figure below is a brand's median of its
+three sessions' medians, and two figures are **apart** when neither brand's range of
+session medians overlaps the other's.
+
+### MySQL against PostgreSQL, each on its own import
+
+The sum of the 34 scenario wall clocks:
+
+| State | MySQL | PostgreSQL | PostgreSQL / MySQL |
+|---|---|---|---|
+| db-cold | 91.94 s | 53.21 s | 0.58 |
+| app-cold | 74.84 s | 41.97 s | 0.56 |
+| warm | 0.48 s | 0.62 s | 1.28 |
+
+Of the 78 request latencies, how many are apart and which brand is faster:
+
+| State | Apart | PostgreSQL faster | MySQL faster |
+|---|---|---|---|
+| db-cold | 54 | 38 | 16 |
+| app-cold | 57 | 39 | 18 |
+| warm | 24 | 4 | 20 |
+
+Under concurrency:
+
+| Metric | MySQL | PostgreSQL | Ratio | Apart |
+|---|---|---|---|---|
+| db-cold, shared searches, requests a second | 3.87 | 12.33 | 3.19 | yes |
+| db-cold, distinct searches, requests a second | 1.41 | 3.07 | 2.17 | yes |
+| app-cold, shared searches, requests a second | 4.45 | 13.13 | 2.95 | yes |
+| app-cold, distinct searches, requests a second | 1.50 | 4.66 | 3.12 | yes |
+| warm, shared searches, requests a second | 1,182 | 1,191 | 1.01 | no |
+| warm, distinct searches, requests a second | 1,676 | 1,600 | 0.96 | no |
+
+- **Cold, PostgreSQL is faster where the time is.** Each of the 19 scenarios that take
+  MySQL more than a second after a database cold start is apart and faster on
+  PostgreSQL, at 0.18 to 0.93 of MySQL's time. The widest gap is the menu counts of a
+  broad search, 5.06 s on MySQL and 0.89 s on PostgreSQL.
+- **Cold, MySQL is faster on some short requests.** Autocompletion of a bundle id and
+  the categories request take 1.5 to 2.2 times MySQL's time, at tens of milliseconds,
+  and are apart.
+- **Warm, the fetches of a page of results are slower on PostgreSQL.** They are 13 of
+  the 20 warm latencies on which MySQL is the faster and apart; the widest is 2.6 times
+  MySQL's, 5.0 ms against 13.0 ms. No warm request takes more than 54 ms on either
+  brand.
+- The server's largest `memory.peak` was 14.3 GB on MySQL and 10.6 GB on PostgreSQL.
+
+### The import-built schema against the copy
+
+On PostgreSQL 16.16 alone, the two schemas differ less than the brands do, and the
+import-built one is the slower: the sum of the scenario wall clocks is 1.17 of the
+copy's after a database cold start, 1.04 after an application cold start and 1.24 warm.
+The page fetches carry the warm difference: the fetch that is 2.6 times MySQL's on the
+import-built schema takes 5.4 ms on the copy.
+
+The two were not built alike. The copy loads each table whole and ends with
+`VACUUM (FREEZE, ANALYZE)`. The import runs no `VACUUM`, and its tables were written by
+six importers at once. On 2026-12-23 no table of the import-built schema had been
+vacuumed by hand, autovacuum had vacuumed each of them, and over the eleven largest
+tables an import writes the share of pages marked all-visible was between 65.6% and
+96.7%, against 99.6% or more for the same tables of the copy. **Whether that share,
+the order of the rows or something else makes the page fetches slower was not
+tested.** A `VACUUM` of the import-built schema followed by the same sessions would
+say.
+
+The import-built schema holds 49 tables and the copy 48; the one more is
+`import_process`, which only an import by several importers has.
+
+### What these figures can bear
+
+- Three sessions a brand, and the ranges overlap for many figures; the tables say which
+  are apart.
+- One process of another session ran for the first six minutes of the first MySQL
+  session. The load average inside a session, 1.0 to 10.8, is the harness's own
+  workers.
+- M and P are imports of the same holdings by the same code. C is a copy of an earlier
+  MySQL import, by one process.
+- The copy is not what a deployment serves. It is here to say how much of the
+  difference between the brands belongs to the layout the import leaves.
+
 ## What is different on PostgreSQL
 
 None of these changes what an import of the holdings holds; each is a behavior of the
@@ -465,7 +570,10 @@ import's own machinery. `docs/user_guide_installation.rst` and
 
 ## What is owed
 
-- **A second session a brand at complete scale**, if the ratios are to be relied on.
+- **A second session a brand at complete scale**, if the import's ratios are to be
+  relied on.
+- **Whether a `VACUUM` at the end of a PostgreSQL import closes the gap to the copy** on
+  the fetches of a page of results. Not tested; the import runs none.
 - **The spelling of `obs_profile.quality_score`'s values**, which depends on the order
   the bundles arrive in. Filed at rfrench's word as issue 1602, low priority. No effect
   was found in the web application, which returns labels and compares values without
@@ -491,3 +599,8 @@ the golden runs and the timings was made. `import_i12/final/` holds the test-sca
 acceptance of the final code and `import_i12/complete/` the complete-scale runs, each
 with a README. `import_i13/` holds the harness changes of 2026-12-22, their reviews,
 the sessions with six importers and the comparisons by value.
+`web_import_built/` holds the web sessions on an import-built schema: its
+`run_complete.sh` is the driver of the nine complete-scale sessions, `logs/` their
+logs and the two renderings of `compare --brands` (`complete_compare_M_P.md`,
+`complete_compare_P_C.md`), and `complete/summarize.py` the script that counts a
+rendering's rows.
