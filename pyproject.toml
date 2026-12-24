@@ -192,9 +192,10 @@ benchmarks = [
 # What OPUS needs to run on MySQL: mysqlclient, the driver Django's mysql backend and
 # the import pipeline's MySQL brand use. It ships no Linux wheel, so installing it
 # compiles it, which needs a C compiler, pkg-config and the MySQL client development
-# headers.
+# headers. The floor is the one Django's mysql backend enforces: it refuses an older
+# mysqlclient as it loads.
 mysql = [
-  "mysqlclient",
+  "mysqlclient>=1.4.3",
 ]
 # What OPUS needs to run on PostgreSQL: psycopg, the driver Django's postgresql backend
 # and the import pipeline's PostgreSQL brand use. Its binary extra carries its own
