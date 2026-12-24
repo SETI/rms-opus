@@ -31,7 +31,7 @@ The order, and what forces it
         TN[do_table_names]
         C[do_cart:<br/>recreate the empty cart table]
         DJ[do_django:<br/>reset user_searches and search_results,<br/>flush the web cache]
-        A[analyze the tables]
+        A[settle the tables:<br/>their statistics and the brand's housekeeping]
         UM[do_update_mult_info]
         V[do_validate]
         D[do_dictionary]
@@ -60,7 +60,7 @@ The order, and what forces it
 * **The cart and search tables come after the import** because ``cart`` carries a
   foreign key onto ``obs_general``, which must exist first; a schema without it logs an
   error and gets no cart.
-* **The tables are analyzed after them**, so that the statistics count every table's
+* **The tables are settled after them**, so that the statistics count every table's
   rows.
 * **The dictionary comes after them** because nothing else depends on it.
 * **The schema version comes last** because its row is what makes the schema
@@ -690,9 +690,10 @@ is pending, or a revert is unfinished. Its steps, in order:
 #. last, ``revertible`` is cleared.
 
 It then runs the mult step (:ref:`dev_guide_import_steps_do_finalize_mult`) and
-``ANALYZE``. ``revertible`` stays set for as long as retired rows remain, so the web
-application keeps a child table's rows to the served observations until the last is gone
-(:ref:`dev_guide_webapp_tools`), and a begin is refused until then. A test makes it fail
+settles the tables (``--analyze-tables``). ``revertible`` stays set for as long as
+retired rows remain, so the web application keeps a child table's rows to the served
+observations until the last is gone (:ref:`dev_guide_webapp_tools`), and a begin is
+refused until then. A test makes it fail
 after a step through ``OPUS_IMPORT_FAULT=purge_generations:<step>``; every step can run
 again, so a rerun finishes the work.
 
@@ -1312,10 +1313,16 @@ Its functions:
     cart rows that name the bundle's observations.
 
 :func:`~opus_import.steps.do_import_tables.analyze_all_tables`
-    Runs the backend's analyze over every ``obs_`` table and the mult tables, for
+    Settles every ``obs_`` table and the mult tables for reading
+    (:meth:`~opus_import.importdb.catalog.ImportDBCatalog.settle_table`), for
     ``--analyze-tables``, which :mod:`opus_import.cli` runs after the auxiliary, cart
-    and search tables. ``cart`` and the auxiliary tables are not analyzed; each auxiliary
-    table is analyzed by its swap.
+    and search tables: each table's statistics are recomputed, with whatever
+    housekeeping the brand's reads depend on. On MySQL that is ``ANALYZE TABLE``, for
+    the key distribution InnoDB's reads depend on; on PostgreSQL it is ``VACUUM
+    (ANALYZE)``, for the statistics and for the pages the visibility map marks
+    all-visible, of which an index-only scan reads no table page
+    (:ref:`dev_guide_import_db_postgresql`). ``cart`` and the auxiliary tables are not
+    settled; each auxiliary table is analyzed by its swap.
 
 .. _dev_guide_import_steps_do_import_index:
 

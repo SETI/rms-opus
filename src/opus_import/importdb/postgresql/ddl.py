@@ -1,4 +1,4 @@
-"""How the PostgreSQL brand creates, drops, renames and analyzes a table, and the view.
+"""How the PostgreSQL brand creates, drops, renames, analyzes and settles a table, and the view.
 
 `PostgreSQLDDL` sends the statements the PostgreSQL layout renders
 (`opus_import.importdb.pg_layout`), so that every object it creates has the type, the
@@ -28,18 +28,25 @@ name and the definition the layout gives it:
   serializes the creation of tables, so two processes creating the view in a schema
   that lacks it never race: PostgreSQL's ``CREATE OR REPLACE VIEW`` creates the
   view's row type, and of two creating one view at once, one fails.
+- A table is analyzed by ``ANALYZE``, and settled for reading by ``VACUUM (ANALYZE)``:
+  PostgreSQL's reads depend on the statistics and on the visibility map, since an
+  index-only scan reads a row's table page unless the map marks the page all-visible,
+  and a vacuum is what marks it.
 
-Every statement runs in a transaction of its own, which PostgreSQL's DDL is part of.
-The session's ``lock_timeout`` bounds a wait for a row lock as InnoDB's lock wait does,
-but MySQL bounds a wait for a table's metadata lock by ``lock_wait_timeout``, a year by
-default: so each statement here that waits for a table's lock lifts the limit for its
-own transaction (`lock_wait_lifted`), except a rename and a bounded re-creation of the
-view, whose every attempt waits the caller's bound and no longer
+Every statement but the vacuum runs in a transaction of its own, which PostgreSQL's DDL
+is part of; ``VACUUM`` runs in none, so it is sent with the connection in autocommit
+(`PostgreSQLDDL._autocommit_with_no_lock_limit`). The session's ``lock_timeout`` bounds
+a wait for a row lock as InnoDB's lock wait does, but MySQL bounds a wait for a table's
+metadata lock by ``lock_wait_timeout``, a year by default: so each statement here that
+waits for a table's lock lifts the limit for its own transaction (`lock_wait_lifted`),
+or for the session while the vacuum runs, except a rename and a bounded re-creation of
+the view, whose every attempt waits the caller's bound and no longer
 (`PostgreSQLDDL._execute_waiting_for_locks`).
 """
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 from opus_import import generations, importdb
@@ -68,10 +75,15 @@ from opus_import.importdb.postgresql.connection import (
     SQLSTATE_DEADLOCK_DETECTED,
     SQLSTATE_LOCK_NOT_AVAILABLE,
 )
-from opus_import.importdb.postgresql.locks import PostgreSQLLocks, advisory_lock_key
+from opus_import.importdb.postgresql.locks import (
+    LOCK_TIMEOUT_QUERY,
+    NO_LOCK_TIMEOUT,
+    PostgreSQLLocks,
+    advisory_lock_key,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from opus_import.importdb.definition import TableDefinition
     from opus_import.importdb.pg_layout.layout import TableLayout
@@ -84,6 +96,9 @@ LIFT_LOCK_TIMEOUT = 'SET LOCAL lock_timeout = 0'
 #: The statement that gives ``lock_timeout`` back the session's own value, which the
 #: connection set at its start, for the rest of the transaction.
 RESTORE_LOCK_TIMEOUT = 'SET LOCAL lock_timeout TO DEFAULT'
+
+#: The statement that gives ``lock_timeout`` a value for the rest of the session.
+SESSION_LOCK_TIMEOUT_STATEMENT = "SELECT set_config('lock_timeout', %s, false)"
 
 #: What `opus_import.importdb.lock_name` is given, beside the schema, for the lock that
 #: serializes the creation of tables, and of the ``obs_general`` view, in a schema.
@@ -440,6 +455,72 @@ class PostgreSQLDDL(PostgreSQLLocks):
             `lock_wait_lifted` of ``ANALYZE``.
         """
         return lock_wait_lifted([f'ANALYZE {self._qualified_table(table_name)}'])
+
+    def _settle_table(self, table_name: str) -> None:
+        """Send ``VACUUM (ANALYZE)``, which marks the table's pages all-visible and analyzes it.
+
+        The vacuum marks each page whose rows every transaction sees all-visible in the
+        visibility map, so that an index-only scan reads no table page for it, and then
+        recomputes the statistics as ``ANALYZE`` does. It is sent with the connection in
+        autocommit and with no lock limit (`_autocommit_with_no_lock_limit`), and waits for
+        the table's lock as ``ANALYZE`` does. The lock it takes leaves the table's readers and
+        writers free, and it rewrites nothing.
+
+        Parameters:
+            table_name: The table, ``obs_general`` naming ``obs_general_rows``.
+
+        Raises:
+            ImportDBError: If the server rejects a statement, logged.
+        """
+        cmd = f'VACUUM (ANALYZE) {self._qualified_table(table_name)}'
+        failure = f'Failed to settle table "{table_name}"'
+        with self._autocommit_with_no_lock_limit(failure):
+            self._run(cmd, failure=failure, mutates=True)
+
+    @contextlib.contextmanager
+    def _autocommit_with_no_lock_limit(self, failure: str) -> Iterator[None]:
+        """Run the body's statements in autocommit, each waiting as long as its locks take.
+
+        ``VACUUM`` runs in no transaction block, which psycopg opens before a statement
+        outside autocommit, and in no string of several statements, so its lock limit
+        cannot be lifted in its own transaction as `lock_wait_lifted` lifts it. The
+        session's ``lock_timeout`` is read and set to no limit for the session, in one
+        transaction that commits, and the connection is put in autocommit. However the
+        body ends, the connection then leaves autocommit and ``lock_timeout`` gets back the
+        value read, so the session is as it was; when that fails after the body has
+        failed, the body's failure is raised with the other noted on it. A read-only run
+        changes neither, since its body sends nothing.
+
+        Parameters:
+            failure: What failed, for the fatal line of a failure here or in the body.
+
+        Yields:
+            Nothing; the body runs in autocommit, with no lock limit.
+
+        Raises:
+            ImportDBError: If the server rejects a statement here, or psycopg refuses to
+                change autocommit, logged.
+        """
+        if self.read_only:
+            yield
+            return
+        with self._statements(failure), self.conn.cursor() as cur:
+            self._execute(LOCK_TIMEOUT_QUERY, cur=cur)
+            previous = cur.fetchall()[0][0]
+            self._execute(SESSION_LOCK_TIMEOUT_STATEMENT, [NO_LOCK_TIMEOUT], cur=cur)
+        autocommit = self.conn.autocommit
+
+        def restore() -> None:
+            try:
+                with self._statements(failure, commit=False):
+                    self.conn.autocommit = autocommit
+            finally:
+                self._run(SESSION_LOCK_TIMEOUT_STATEMENT, [previous], failure=failure)
+
+        with self._restoring(restore):
+            with self._statements(failure, commit=False):
+                self.conn.autocommit = True
+            yield
 
     def create_obs_general_view(
         self,

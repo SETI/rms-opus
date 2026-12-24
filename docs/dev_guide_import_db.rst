@@ -107,6 +107,7 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
             +rename_tables_atomically()
             +run_ddl()
             +analyze_table()
+            +settle_table()
             #_read_table_names()*
             #_read_columns()*
             #_create_table_statement()*
@@ -114,6 +115,7 @@ its own: the SQL it renders and the driver it sends it through. Read from the bo
             #_rename_tables_statement()*
             #_execute_waiting_for_locks()*
             #_analyze_table_statement()*
+            #_settle_table()*
         }
         class ImportDBRows {
             <<abstract>>
@@ -381,6 +383,11 @@ is its own:
        it.
    * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.analyze_table`\ ``(table_name)``
      - Recompute the table's key distribution statistics.
+   * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.settle_table`\ ``(table_name)``
+     - Settle a table for reading once the import has finished writing it: its
+       statistics, and whatever housekeeping the brand's reads depend on
+       (``_settle_table``). The finishing step ``--analyze-tables`` runs it on each
+       table it covers. It is refused while a transaction is open on the connection.
    * - :meth:`~opus_import.importdb.catalog.ImportDBCatalog.run_ddl`\ ``(cmd)``
      - Run one statement that changes a table's definition.
    * - :meth:`~opus_import.importdb.rows.ImportDBRows.insert_rows` / :meth:`~opus_import.importdb.rows.ImportDBRows.upsert_rows`
@@ -556,6 +563,9 @@ the layers call. The docstrings in ``src/opus_import/importdb/`` give each full 
    * - ``_execute_waiting_for_locks(cmd, what, *, lock_wait_timeout_s, attempts)``
      - Run a DDL statement with a bounded wait for its locks, tried again when the wait
        times out; the swap's rename.
+   * - ``_settle_table(table_name)``
+     - Send what settles a table for reading, logging each statement and sending none
+       in a read-only run.
    * - ``_obs_general_type()``
      - What ``obs_general`` is in the brand's catalog, or None when it is absent, so that
        ``create_table`` gives a table without its view one.
@@ -922,9 +932,9 @@ The brands side by side
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 Both brands give the layers and the steps the same results, each by means of its own.
-The values a caller reads and sends, what a failure means, the named locks and the
-writes of rows are set side by side here; each brand's own section, after this one, says
-the rest.
+The values a caller reads and sends, what a failure means, the named locks, the writes
+of rows and a table's statistics are set side by side here; each brand's own section,
+after this one, says the rest.
 
 **Values read and sent.** A caller reads a value in the same form from either brand: a
 single-precision number to six significant digits, a JSON value as its text, unparsed,
@@ -1063,6 +1073,29 @@ transactions. The statements differ:
      - ``DELETE c FROM ... JOIN``
      - ``DELETE ... USING``
 
+**Statistics and settling.** ``analyze_table`` recomputes a table's statistics alone,
+for a step that reads them next: the index build, and a swap's ``__new`` table.
+``settle_table`` settles a table for reading once the import has finished writing it,
+for the finishing step ``--analyze-tables``: its statistics, and whatever housekeeping
+the brand's reads depend on. Each waits for the table's lock as long as it takes, and
+``settle_table`` is refused inside a transaction.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 30 50
+
+   * - Operation
+     - MySQL
+     - PostgreSQL
+   * - ``analyze_table``
+     - ``ANALYZE TABLE``
+     - ``ANALYZE``, with ``lock_timeout`` lifted for its transaction
+   * - ``settle_table``
+     - ``ANALYZE TABLE``: InnoDB's reads depend on the key distribution alone
+     - ``VACUUM (ANALYZE)``, in autocommit, with ``lock_timeout`` lifted for the session
+       while it runs: PostgreSQL's reads depend on the statistics and on the visibility
+       map (:ref:`dev_guide_import_db_postgresql`)
+
 .. _dev_guide_import_db_mysql:
 
 MySQL: ImportDBMySQL
@@ -1170,6 +1203,11 @@ the set, which MySQL applies atomically. A foreign key follows the table it refe
 through a rename, and a key name the server generated from the old table name is renamed
 with it, so the table schemas are not read.
 
+**Settling a table.** ``_settle_table`` sends ``ANALYZE TABLE``, the statement
+``analyze_table`` sends, which recomputes the key distribution the optimizer plans from.
+InnoDB's purge removes the old versions of changed rows by itself, in the background, so
+the key distribution is all a settled table is given.
+
 **Waits for a table's lock.** A statement that changes a table's definition waits for the
 table's metadata lock as long as the session's ``lock_wait_timeout`` allows, a year by
 default. A rename and a bounded re-creation of the view (``_execute_waiting_for_locks``)
@@ -1241,8 +1279,8 @@ brand-independent ones are, each the base class of the next:
 - :mod:`~opus_import.importdb.postgresql.catalog`: the table names and a table's
   columns.
 - :mod:`~opus_import.importdb.postgresql.locks`: the named locks.
-- :mod:`~opus_import.importdb.postgresql.ddl`: creating, dropping, renaming and analyzing
-  a table, and the ``obs_general`` view.
+- :mod:`~opus_import.importdb.postgresql.ddl`: creating, dropping, renaming, analyzing
+  and settling a table, and the ``obs_general`` view.
 - :mod:`~opus_import.importdb.postgresql.keys`: reading and building a table's keys, and
   an identity's next id.
 - :mod:`~opus_import.importdb.postgresql.writes`: inserts, upserts, updates, counters,
@@ -1390,15 +1428,29 @@ and its name is the table's own, where PostgreSQL 16 and 17 record none. A table
 under the same temporary name while those names are held gets each with a number
 appended, and swaps in as the first did.
 
+**Settling a table.** ``_settle_table`` sends ``VACUUM (ANALYZE)``, which marks each
+page whose rows every transaction sees all-visible in the table's visibility map, and
+then recomputes the statistics as ``ANALYZE`` does. An index-only scan reads a row's
+table page unless the map marks the page all-visible, so a table settled this way
+answers such a scan from its index alone. The vacuum takes a lock that leaves the
+table's readers and writers free, and rewrites nothing. ``VACUUM`` runs in no
+transaction block and in no string of several statements, so it is sent alone with the
+connection in autocommit: the session's ``lock_timeout`` is read and set to no limit for
+the session, in one transaction that commits, and the connection is put in autocommit;
+however the vacuum ends, the connection then leaves autocommit and ``lock_timeout`` gets
+back the value read. A failure is logged and raised as every statement's is
+(:ref:`dev_guide_import_db_statements`), and a read-only run logs the vacuum and sends
+nothing, not the read of ``lock_timeout`` either.
+
 **Waits for a table's lock.** A statement that changes a table's definition, analyzes it
 or builds its keys, and the unbounded view, lifts ``lock_timeout`` for its own
 transaction and gives it back after, so that it waits for the table's lock as long as it
-takes. A rename and a bounded re-creation of the view
-(``_execute_waiting_for_locks``) set ``lock_timeout`` to the caller's bound for each
-attempt; an attempt that times out, or that the server ends to break a deadlock with a
-reader, is rolled back whole, logged and tried again. While a rename waits, a reader that
-asks for one of its tables waits behind it; once it commits, a reader's
-next statement finds the new table under the name.
+takes; the vacuum that settles a table lifts it for the session while it runs. A rename
+and a bounded re-creation of the view (``_execute_waiting_for_locks``) set
+``lock_timeout`` to the caller's bound for each attempt; an attempt that times out, or
+that the server ends to break a deadlock with a reader, is rolled back whole, logged and
+tried again. While a rename waits, a reader that asks for one of its tables waits behind
+it; once it commits, a reader's next statement finds the new table under the name.
 
 **The view.** ``create_obs_general_view`` replaces ``obs_general`` with the layout's view
 of ``obs_general_rows`` (``CREATE OR REPLACE VIEW`` run as its invoker), with the served

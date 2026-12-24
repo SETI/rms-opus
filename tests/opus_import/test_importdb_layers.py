@@ -7,8 +7,9 @@ layers above it without writing the flow itself:
 
 * **The catalog** (`opus_import.importdb.catalog.ImportDBCatalog`): table names read once
   and named logically, columns read once per table and forgotten after a definition
-  changes, and a table schema handed to the brand as a neutral definition with the keys
-  it is created with.
+  changes, a table schema handed to the brand as a neutral definition with the keys it is
+  created with, and each ``obs_`` and mult table settled by the finishing step, outside
+  a transaction.
 * **Rows** (`opus_import.importdb.rows.ImportDBRows`): batches split into packets of
   `opus_import.importdb.rows.INSERT_PACKET_ROWS`, an upsert's rows grouped by the columns
   they carry first.
@@ -24,6 +25,7 @@ layers above it without writing the flow itself:
 from __future__ import annotations
 
 import abc
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -40,10 +42,13 @@ from opus_import.importdb.mysql import ImportDBMySQL
 from opus_import.importdb.rows import INSERT_PACKET_ROWS, ImportDBRows
 from opus_import.importdb.settings import ConnectionSettings
 from opus_import.importdb.super import ImportDBSuper
+from opus_import.steps import do_import_tables
 from opus_import.table_keys import TableKey, create_time_keys, declared_keys
 
 if TYPE_CHECKING:
     import pdslogger
+
+    from opus_import.context import ImportContext
 
 #: The fast path the stand-in brand names.
 _FAST_PATH = 'stand-in load'
@@ -164,6 +169,9 @@ class _Brand(ImportDBSuper):
 
     def _analyze_table_statement(self, table_name: str) -> str:
         return f'ANALYZE {table_name}'
+
+    def _settle_table(self, table_name: str) -> None:
+        self._run(f'SETTLE {table_name}', failure='settle', mutates=True)
 
     def _obs_general_type(self) -> str | None:
         return 'view'
@@ -341,7 +349,7 @@ def test_a_table_the_catalog_knows_is_left_alone() -> None:
     assert db.events == []
 
 
-def test_a_read_only_run_creates_drops_and_analyzes_nothing_and_says_so() -> None:
+def test_a_read_only_run_creates_drops_analyzes_and_settles_nothing_and_says_so() -> None:
     """Each statement is skipped and logged; the names cache never gains a table."""
     db = _db(read_only=True)
     db.log_sql = True
@@ -349,6 +357,7 @@ def test_a_read_only_run_creates_drops_and_analyzes_nothing_and_says_so() -> Non
     db.create_table('new_table', [{'field_name': 'id', 'field_type': 'uint4'}])
     db.drop_table('cart')
     db.analyze_table('obs_general')
+    db.settle_table('obs_general')
 
     assert db.events == []
     assert not db.table_exists('new_table')
@@ -359,11 +368,42 @@ def test_a_read_only_run_creates_drops_and_analyzes_nothing_and_says_so() -> Non
         '[SIM] Created table "new_table"',
         '[SIM] Dropped table "cart"',
         '[SIM] Analyzed table "obs_general"',
+        '[SIM] Settled table "obs_general"',
         '[SIM]  SQL COMMAND: CREATE new_table',
         '[SIM]  SQL COMMAND: DROP cart',
         '[SIM]  SQL COMMAND: ANALYZE obs_general',
+        '[SIM]  SQL COMMAND: SETTLE obs_general',
     ):
         assert line in log
+
+
+def test_the_finishing_step_settles_each_observation_and_mult_table_in_order() -> None:
+    """Each in a unit of its own, by its logical name; no other table, and no ANALYZE."""
+    db = _db()
+    db.listed_tables = ['obs_pds', 'cart', 'mult', 'obs_general_rows', 'mult_field', 'partables']
+
+    do_import_tables.analyze_all_tables(cast('ImportContext', SimpleNamespace(db=db)))
+
+    assert db.events == [
+        'SETTLE mult',
+        'commit',
+        'SETTLE mult_field',
+        'commit',
+        'SETTLE obs_general',
+        'commit',
+        'SETTLE obs_pds',
+        'commit',
+    ]
+
+
+def test_a_table_is_settled_only_outside_a_transaction() -> None:
+    """Refused before anything is sent: each brand's statements end or refuse one."""
+    db = _db()
+
+    with pytest.raises(ImportDBError, match='outside a transaction'), db.transaction():
+        db.settle_table('obs_pds')
+
+    assert db.events == ['rollback']
 
 
 def test_a_rename_waits_for_its_locks_and_renames_the_cached_names() -> None:

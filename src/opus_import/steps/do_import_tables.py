@@ -15,7 +15,8 @@ every table in the schema but Django's own: the ones `OPUS_TABLE_PREFIXES` and
 `OPUS_TABLE_NAMES` name.
 
 These are the table-preparation internals of `opus_import.steps.do_import`, not a step of
-their own.
+their own, and `analyze_all_tables`, which settles the same tables for reading for the
+finishing step ``--analyze-tables``.
 """
 
 from __future__ import annotations
@@ -523,7 +524,11 @@ def create_tables_for_import(
 
 
 def analyze_all_tables(ctx: ImportContext) -> None:
-    """Recompute the key distribution statistics of every ``obs_`` and mult table.
+    """Settle every ``obs_`` and mult table for reading, for ``--analyze-tables``.
+
+    Each table's statistics are recomputed, with whatever housekeeping the brand's reads
+    depend on (`opus_import.importdb.catalog.ImportDBCatalog.settle_table`): on MySQL
+    ``ANALYZE TABLE``, on PostgreSQL ``VACUUM (ANALYZE)``.
 
     Parameters:
         ctx: The import run's context, for the open database.
@@ -532,4 +537,4 @@ def analyze_all_tables(ctx: ImportContext) -> None:
     assert db is not None
     table_names = sorted(db.table_names(prefix=['obs_', *mult_fields.MULT_TABLES]))
     for table_name in table_names:
-        db.analyze_table(table_name)
+        db.settle_table(table_name)

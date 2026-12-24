@@ -7,6 +7,12 @@ whenever a definition changes -- and it owns the walk from an OPUS table schema 
 table: it reads the schema into a neutral `opus_import.importdb.definition.TableDefinition`,
 chooses the keys the table is created with, and hands both to the brand to render.
 
+A table's statistics are recomputed in two ways. `ImportDBCatalog.analyze_table`
+recomputes them alone, for a step that reads them next; `ImportDBCatalog.settle_table`,
+which the finishing step ``--analyze-tables`` runs on each table it covers, settles the
+table for reading: its statistics, and whatever housekeeping the brand's reads depend
+on.
+
 A read-only run sends no statement that changes a table: each is logged, with a
 ``[SIM]`` marker on the line that says what it did. A table the run would have created
 or renamed is not added to the name cache, so a later read does not expect a table the
@@ -319,6 +325,32 @@ class ImportDBCatalog(ImportDBConnection):
             simulated = '[SIM] ' if self.read_only else ''
             self.logger.log('debug', f'{simulated}Analyzed table "{table_name}"')
 
+    def settle_table(self, table_name: str) -> None:
+        """Settle a table for reading, once the import has finished writing it.
+
+        A settled table has statistics that count its rows, and whatever housekeeping the
+        brand's reads depend on has been done on it (`_settle_table`). It is what the
+        finishing step ``--analyze-tables`` does to each table it covers; `analyze_table`
+        is what a step that goes on to use the table's statistics itself runs. A table is
+        settled outside a transaction, since each brand's statements end or refuse one.
+
+        Parameters:
+            table_name: The table.
+
+        Raises:
+            ImportDBError: If the server rejects a statement, or a transaction is open on
+                this connection, before anything is sent.
+        """
+        if self._in_transaction:
+            raise ImportDBError(
+                f'Table "{table_name}" is settled outside a transaction, and one is open'
+            )
+        with self._operation('settle_table'):
+            self._settle_table(table_name)
+
+            simulated = '[SIM] ' if self.read_only else ''
+            self.logger.log('debug', f'{simulated}Settled table "{table_name}"')
+
     @abc.abstractmethod
     def _read_table_names(self) -> list[str]:
         """Return the names of the schema's base tables, as the server has them.
@@ -415,6 +447,19 @@ class ImportDBCatalog(ImportDBConnection):
 
         Returns:
             The statement.
+        """
+
+    @abc.abstractmethod
+    def _settle_table(self, table_name: str) -> None:
+        """Send what settles a table for reading: its statistics and the brand's housekeeping.
+
+        A read-only run logs each statement and sends none.
+
+        Parameters:
+            table_name: The table.
+
+        Raises:
+            ImportDBError: If the server rejects a statement, logged.
         """
 
     @abc.abstractmethod

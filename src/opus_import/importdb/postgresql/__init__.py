@@ -13,8 +13,8 @@ next, as the brand-independent layers are:
 - `opus_import.importdb.postgresql.catalog`: the table names and a table's columns, read
   from the server's catalog.
 - `opus_import.importdb.postgresql.locks`: named locks as session advisory locks.
-- `opus_import.importdb.postgresql.ddl`: creating, dropping, renaming and analyzing a
-  table, and the ``obs_general`` view, as the PostgreSQL layout gives them.
+- `opus_import.importdb.postgresql.ddl`: creating, dropping, renaming, analyzing and
+  settling a table, and the ``obs_general`` view, as the PostgreSQL layout gives them.
 - `opus_import.importdb.postgresql.keys`: reading and building a table's keys and foreign
   keys, and setting an identity's next id.
 - `opus_import.importdb.postgresql.writes`: inserting, upserting, updating, counting and

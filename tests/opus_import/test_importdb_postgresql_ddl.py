@@ -1,11 +1,13 @@
-"""What the PostgreSQL brand sends to create, drop, rename, analyze and key a table.
+"""What the PostgreSQL brand sends to create, drop, rename, analyze, settle and key a table.
 
 Against the stand-in psycopg connection (`tests.opus_import._pg_standin`), each test pins
 the statements of one operation, their parameters, their order and their commits: a
 table created, with the advisory lock, the collation and the ``to_regclass`` block; a
 table and its enum types dropped; the renames a swap sends, every object named from the
-table renamed with it, each attempt bounded and retried; the ``obs_general`` view; the
-keys read back and built; and an identity's next id. Every packaged table is created and
+table renamed with it, each attempt bounded and retried; the ``obs_general`` view; a
+table settled by ``VACUUM (ANALYZE)`` in autocommit with no lock limit, the session as it
+was afterwards however the vacuum ends; the keys read back and built; and an identity's
+next id. Every packaged table is created and
 keyed with exactly the statements the layout renders, and the names the layout gives a
 table under a swap's temporary names collide with no other.
 """
@@ -40,7 +42,7 @@ from opus_import.importdb.pg_layout.statements import (
     index_statement,
     view_statement,
 )
-from opus_import.importdb.postgresql import catalog, ddl, keys
+from opus_import.importdb.postgresql import catalog, ddl, keys, locks
 from opus_import.table_keys import TableKey, add_secondary_indexes, is_key_filtered_table
 
 from ._pg_standin import SCHEMA, Connection, Logger, open_brand, query_events, statement_events
@@ -706,6 +708,131 @@ def test_a_table_is_analyzed_with_no_lock_limit(monkeypatch: pytest.MonkeyPatch)
     db, conn = open_brand(monkeypatch)
     db.analyze_table('obs_general')
     assert conn.events == statement_events(_lifted('ANALYZE "opus_test"."obs_general_rows"'))
+
+
+#: The vacuum that settles ``obs_general``'s base table.
+_VACUUM = 'VACUUM (ANALYZE) "opus_test"."obs_general_rows"'
+
+#: The session's ``lock_timeout`` as the stand-in reads it.
+_SESSION_LOCK_TIMEOUT = '50s'
+
+#: The events before the vacuum: the session's lock limit read and lifted for the session
+#: in one unit, committed, then the connection put in autocommit.
+_LIFTED_FOR_THE_SESSION = [
+    'open',
+    f'execute {locks.LOCK_TIMEOUT_QUERY} None',
+    'fetchall',
+    f"execute {ddl.SESSION_LOCK_TIMEOUT_STATEMENT} ['0']",
+    'close',
+    'commit',
+    'autocommit True',
+]
+
+#: The events after the vacuum: the connection out of autocommit, and the session's lock
+#: limit given back the value read, committed.
+_SESSION_RESTORED = [
+    'autocommit False',
+    *statement_events(ddl.SESSION_LOCK_TIMEOUT_STATEMENT, [_SESSION_LOCK_TIMEOUT]),
+]
+
+
+def _settling() -> Connection:
+    """Return a stand-in connection that reads the session's ``lock_timeout``."""
+    return Connection({locks.LOCK_TIMEOUT_QUERY: [(_SESSION_LOCK_TIMEOUT,)]})
+
+
+def test_a_table_is_settled_by_a_vacuum_in_autocommit_with_no_lock_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``obs_general`` is its base table; the session is as it was afterwards."""
+    db, conn = open_brand(monkeypatch, _settling())
+
+    db.settle_table('obs_general')
+
+    assert conn.events == [
+        *_LIFTED_FOR_THE_SESSION,
+        *statement_events(_VACUUM),
+        *_SESSION_RESTORED,
+    ]
+    assert conn.autocommit is False
+    assert conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+
+
+def test_a_refused_vacuum_is_fatal_and_leaves_the_session_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The server's failure is raised as the import's, logged; the session is put back."""
+    conn = _settling()
+    conn.refusals = {'VACUUM': psycopg.errors.QueryCanceled('canceling statement')}
+    logger = Logger()
+    db, conn = open_brand(monkeypatch, conn, logger=logger)
+
+    with pytest.raises(ImportDBError, match='canceling statement') as excinfo:
+        db.settle_table('obs_general')
+
+    assert isinstance(excinfo.value.__cause__, psycopg.errors.QueryCanceled)
+    assert ('fatal', 'Failed to settle table "obs_general": canceling statement') in (
+        logger.messages
+    )
+    assert conn.events == [
+        *_LIFTED_FOR_THE_SESSION,
+        'open',
+        f'execute {_VACUUM} None',
+        'rollback',
+        'close',
+        *_SESSION_RESTORED,
+    ]
+    assert conn.autocommit is False
+
+
+def test_a_refused_lift_vacuums_nothing_and_leaves_autocommit_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lift's unit is rolled back, which undoes the session's setting with it."""
+    conn = _settling()
+    conn.refusals = {
+        ddl.SESSION_LOCK_TIMEOUT_STATEMENT: [psycopg.errors.QueryCanceled('canceling statement')]
+    }
+    db, conn = open_brand(monkeypatch, conn)
+
+    with pytest.raises(ImportDBError, match='canceling statement'):
+        db.settle_table('obs_general')
+
+    assert conn.events == [
+        'open',
+        f'execute {locks.LOCK_TIMEOUT_QUERY} None',
+        'fetchall',
+        f"execute {ddl.SESSION_LOCK_TIMEOUT_STATEMENT} ['0']",
+        'rollback',
+        'close',
+    ]
+    assert conn.autocommit is False
+
+
+def test_a_table_is_not_settled_inside_a_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refused before anything is sent, since ``VACUUM`` runs in no transaction."""
+    db, conn = open_brand(monkeypatch, _settling())
+
+    with pytest.raises(ImportDBError, match='outside a transaction'), db.transaction():
+        db.settle_table('obs_general')
+
+    assert conn.events == ['rollback']
+    assert conn.autocommit is False
+
+
+def test_a_read_only_run_logs_the_vacuum_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not the read of the session's lock limit either, nor a change to autocommit."""
+    logger = Logger()
+    db, conn = open_brand(monkeypatch, _settling(), read_only=True, logger=logger)
+    db.log_sql = True
+
+    db.settle_table('obs_general')
+
+    assert conn.events == []
+    assert ('debug', f'[SIM]  SQL COMMAND: {_VACUUM} PARAMS: None') in logger.messages
+    assert ('debug', '[SIM] Settled table "obs_general"') in logger.messages
 
 
 # Keys

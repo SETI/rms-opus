@@ -250,6 +250,16 @@ def test_an_unreachable_server_is_fatal(monkeypatch: pytest.MonkeyPatch) -> None
     assert logger.messages[-1][1].startswith('Unable to connect to MySQL server "host": ')
 
 
+def test_a_table_is_settled_by_analyze_table() -> None:
+    """One statement, committed: InnoDB's reads depend on the key distribution alone."""
+    conn = _Connection()
+    db = _connected(conn)
+
+    db.settle_table('obs_pds')
+
+    assert conn.events == _one_statement('ANALYZE TABLE `obs_pds` None')
+
+
 def test_an_idle_timeout_is_set_without_a_commit() -> None:
     """A session setting must not end a transaction the caller holds open."""
     conn = _Connection()

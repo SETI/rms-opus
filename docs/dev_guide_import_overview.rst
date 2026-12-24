@@ -95,10 +95,10 @@ scripts refuse to promote it until ``--write-schema-version`` sets it back to
 ``--validate`` and ``--write-schema-version`` follow as invocations of their own, as
 they do after a fresh import. Each finalization step then either does its work again,
 because an append invalidates it -- the duplicate step, the mult step, the auxiliary
-tables, the cart and search tables, ``ANALYZE`` and validation -- or finds nothing to
-do, as ``--create-indexes`` does on tables that already carry every key. A table first
-created by an append, because its bundle is the first to need it, is created with only
-the keys a load needs and keyed by the ``--finalize`` that follows.
+tables, the cart and search tables, the settling of the tables and validation -- or
+finds nothing to do, as ``--create-indexes`` does on tables that already carry every
+key. A table first created by an append, because its bundle is the first to need it, is
+created with only the keys a load needs and keyed by the ``--finalize`` that follows.
 
 A schema holding another release's version is imported into on neither path: it is
 re-imported under the release that will serve it, starting from
@@ -284,9 +284,9 @@ forced by something:
    :mod:`~opus_import.steps.do_table_names`), **recreate the cart, recreate the search
    tables empty and flush the web application's cache** (:mod:`~opus_import.steps.do_cart`,
    :mod:`~opus_import.steps.do_django`),
-   then analyze the tables. Each auxiliary table is derived from the imported tables --
-   from which of them exist, and from their schemas -- and ``cart`` carries a foreign
-   key onto ``obs_general``, so all of them must follow the import.
+   then settle the tables for reading. Each auxiliary table is derived from the imported
+   tables -- from which of them exist, and from their schemas -- and ``cart`` carries a
+   foreign key onto ``obs_general``, so all of them must follow the import.
 6. **Write the mult presentation from the schemas**
    (:mod:`~opus_import.steps.do_update_mult_info`) and **validate**
    (:mod:`~opus_import.steps.do_validate`).

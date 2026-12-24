@@ -1564,6 +1564,21 @@ ORDER BY `k`.`TABLE_NAME`, `k`.`CONSTRAINT_NAME`, `k`.`ORDINAL_POSITION`""",
         """
         return f'ANALYZE TABLE {self.quote_identifier(table_name)}'
 
+    def _settle_table(self, table_name: str) -> None:
+        """Send ``ANALYZE TABLE``: InnoDB's reads depend on the key distribution alone.
+
+        Parameters:
+            table_name: The table.
+
+        Raises:
+            ImportDBError: If the server rejects the statement, logged.
+        """
+        self._run(
+            self._analyze_table_statement(table_name),
+            failure=f'Failed to settle table "{table_name}"',
+            mutates=True,
+        )
+
     def insert_row(self, table_name: str, row: DBRow) -> None:
         """Insert one row.
 

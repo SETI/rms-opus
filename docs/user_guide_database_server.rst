@@ -423,7 +423,10 @@ table's rows and keys, and ``ANALYZE TABLE`` on MySQL, ``ANALYZE`` on PostgreSQL
 refreshes them. Where OPUS's own writes change them, they are refreshed this way:
 
 * **After an import.** ``opus_import --analyze-tables``, the last step of every
-  finalization, refreshes them for every observation and mult table, on either brand.
+  finalization, refreshes them for every observation and mult table: on MySQL with
+  ``ANALYZE TABLE``, and on PostgreSQL with ``VACUUM (ANALYZE)``, whose vacuum marks the
+  table's pages all-visible, so that a search the server can answer from an index alone
+  reads only the index, without waiting for autovacuum to reach the table.
 * **After a copy is loaded on a second server.** On MySQL InnoDB recalculates a table's
   statistics in the background once more than a tenth of its rows have changed
   (``innodb_stats_auto_recalc``, on by default), and ``ANALYZE TABLE`` on each of the

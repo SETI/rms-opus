@@ -408,6 +408,13 @@ differences changes what an import of the holdings holds:
   ``max_parallel_maintenance_workers``, which the import does not raise, and the import
   makes no estimate of a build's temporary space, so ``server_tmpdir`` is unused
   (:ref:`user_guide_database_server_settings_postgresql`).
+- **The end of an import**, ``--analyze-tables``, settles each observation and mult table
+  for reading. On MySQL it runs ``ANALYZE TABLE``, which recomputes the table's key
+  distribution. On PostgreSQL it runs ``VACUUM (ANALYZE)``, which recomputes the table's
+  statistics and marks its pages all-visible, so that a search the server can answer
+  from an index alone reads only the index; it waits for no lock a search or a write
+  holds
+  (:ref:`user_guide_database_server_planner_statistics`).
 
 .. _user_guide_installation_bootstrap:
 

@@ -573,7 +573,9 @@ import's own machinery. `docs/user_guide_installation.rst` and
 - **A second session a brand at complete scale**, if the import's ratios are to be
   relied on.
 - **Whether a `VACUUM` at the end of a PostgreSQL import closes the gap to the copy** on
-  the fetches of a page of results. Not tested; the import runs none.
+  the fetches of a page of results. The import measured here ran none. Since then
+  its last finishing step runs `VACUUM (ANALYZE)` on each table it covers; no web
+  session has been timed on a schema of such an import.
 - **The spelling of `obs_profile.quality_score`'s values**, which depends on the order
   the bundles arrive in. Filed at rfrench's word as issue 1602, low priority. No effect
   was found in the web application, which returns labels and compares values without

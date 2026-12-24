@@ -151,12 +151,14 @@ def purge_generations(ctx: ImportContext) -> bool:
        generation;
     #. last, ``revertible`` is cleared.
 
-    Then it runs finalization's mult step and ``ANALYZE``. ``revertible`` stays set for
-    as long as retired rows remain, which is what tells the web application to keep a
-    child table's rows to the served observations, and what refuses a begin until the
-    purge is finished. The rows it deletes are in no served generation, so no request
-    reads them. Every step can run again harmlessly, so an interrupted purge is finished
-    by running it again; a test makes it fail after a step through `PURGE_FAULT_SITE`.
+    Then it runs finalization's mult step and ``--analyze-tables``, which settles each
+    table for reading (`opus_import.steps.do_import_tables.analyze_all_tables`).
+    ``revertible`` stays set for as long as retired rows remain, which is what tells the
+    web application to keep a child table's rows to the served observations, and what
+    refuses a begin until the purge is finished. The rows it deletes are in no served
+    generation, so no request reads them. Every step can run again harmlessly, so an
+    interrupted purge is finished by running it again; a test makes it fail after a step
+    through `PURGE_FAULT_SITE`.
 
     Parameters:
         ctx: The import run's context.

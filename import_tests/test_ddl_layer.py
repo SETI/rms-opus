@@ -11,9 +11,10 @@ produce in a schema beside it, object for object: relations, columns, indexes,
 constraints, sequences and their owners, enum types, the collation and the view. A swap
 under a reader's open transaction and a writer's held lock waits, retries and leaves
 every object under the name the layout gives it; the view is replaced under a reader and
-dropped; an identity's next id is set; a table is analyzed; two connections creating
-one table at once both succeed; several creating the view at once in a schema without it
-all succeed, as do several connections opened at once on a schema that does not exist.
+dropped; an identity's next id is set; a table is analyzed; the finishing step leaves
+every page of a table it settles all-visible; two connections creating one table at once
+both succeed; several creating the view at once in a schema without it all succeed, as
+do several connections opened at once on a schema that does not exist.
 
 Every test works in schemas of its own, created by the connections it opens and dropped
 on the way out.
@@ -52,6 +53,7 @@ from opus_import.importdb.pg_layout.statements import (
     index_statement,
     view_statement,
 )
+from opus_import.steps import do_import_tables
 from opus_import.table_keys import add_secondary_indexes, declared_keys, is_key_filtered_table
 
 if TYPE_CHECKING:
@@ -136,6 +138,23 @@ _SCHEMA_OPENERS = 6
 
 #: How long a test waits for every creator to wait behind the lock it holds, in seconds.
 _GATE_TIMEOUT_S = 30.0
+
+#: How many rows the test of the finishing step writes: enough for several pages, and
+#: fewer than the inserted rows after which autovacuum vacuums a table, at the server's
+#: default ``autovacuum_vacuum_insert_threshold`` of 1000.
+_SETTLED_ROWS = 600
+
+#: How long a test waits for every older transaction of the database to end before a
+#: vacuum, in seconds (`_wait_for_horizon`).
+_HORIZON_TIMEOUT_S = 60.0
+
+#: The query for how many other sessions of this database hold a snapshot or a
+#: transaction that began no later than a transaction id, given twice.
+_HELD_BACK_QUERY = (
+    'SELECT count(*) FROM pg_stat_activity '
+    'WHERE datname = current_database() AND pid <> pg_backend_pid() '
+    'AND (age(backend_xmin) >= age(%s::xid) OR age(backend_xid) >= age(%s::xid))'
+)
 
 #: The query for how many connections to this database wait for a lock another holds.
 _BLOCKED_QUERY = (
@@ -777,6 +796,55 @@ def test_a_table_is_analyzed(
         [f'"{schemas[0]}"."contexts"'],
     )
     assert rows == [(1.0,)]
+
+
+def _wait_for_horizon(credentials: DatabaseCredentials, xid: str) -> int:
+    """Wait until no other session of the database holds a transaction older than ``xid``.
+
+    Until then a vacuum cannot mark the pages of rows ``xid`` wrote all-visible, since
+    the session's snapshot may not see them; another test's open transaction in the
+    database the suite shares would otherwise decide the outcome.
+
+    Parameters:
+        credentials: How to reach the server.
+        xid: The transaction id that wrote the rows.
+
+    Returns:
+        How many sessions still hold one when the wait gave up; 0 once none does.
+    """
+    deadline = time.monotonic() + _HORIZON_TIMEOUT_S
+    while True:
+        held = int(_admin(credentials, _HELD_BACK_QUERY, [xid, xid])[0][0])
+        if held == 0 or time.monotonic() > deadline:
+            return held
+        time.sleep(0.2)
+
+
+def test_the_finishing_step_marks_every_page_of_a_table_all_visible(
+    credentials: DatabaseCredentials, db: ImportDBSuper, schemas: tuple[str, str]
+) -> None:
+    """``--analyze-tables`` vacuums as it analyzes, so no index-only scan reads the table."""
+    table = f'"{schemas[0]}"."mult_field"'
+    db.create_table('mult_field', _schema('mult_field'), ignore_if_exists=False)
+    _admin(
+        credentials,
+        f'INSERT INTO {table} (field_id, qualified_name, pinned) '
+        "SELECT g, 'obs_table.column_' || g, 0 FROM generate_series(1, %s) AS g",
+        [_SETTLED_ROWS],
+    )
+    xid = _admin(credentials, f'SELECT DISTINCT xmin::text FROM {table}')[0][0]
+    assert _wait_for_horizon(credentials, xid) == 0, 'an older transaction is still open'
+
+    do_import_tables.analyze_all_tables(_context(db))
+
+    rows = _admin(
+        credentials,
+        'SELECT relpages, relallvisible, reltuples FROM pg_class WHERE oid = %s::regclass',
+        [table],
+    )
+    pages, all_visible, tuples = rows[0]
+    assert pages > 1
+    assert (all_visible, tuples) == (pages, float(_SETTLED_ROWS))
 
 
 def test_two_connections_creating_one_table_both_succeed(

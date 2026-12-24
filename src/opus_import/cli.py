@@ -396,7 +396,9 @@ def _create_argument_parser() -> argparse.ArgumentParser:
         '--analyze-tables',
         action='store_true',
         default=False,
-        help='Analyze every observation and mult table (recompute its key distribution)',
+        help='Settle every observation and mult table for reading: recompute its '
+        'statistics with ANALYZE TABLE on MySQL, and vacuum and analyze it with '
+        'VACUUM (ANALYZE) on PostgreSQL',
     )
 
     # Import-related auxiliary functions
@@ -486,7 +488,7 @@ def _create_argument_parser() -> argparse.ArgumentParser:
         action='store_true',
         default=False,
         help='After a switch, end its revertibility and delete the rows no served generation '
-        'shows, then delete unused mult values and analyze the tables; runs alone',
+        'shows, then delete unused mult values and settle the tables; runs alone',
     )
     parser.add_argument(
         '--abandon-generation',
@@ -1353,10 +1355,10 @@ def main() -> None:
 
         # The finalization group's sequence, which later steps extend in place: the keys,
         # then the duplicate step, then the mult step, then the auxiliary tables, the cart
-        # and the cache tables, then ANALYZE. With a pending generation the mult step, the
-        # cart and the search tables' reset wait for the switch or the purge, and the
-        # auxiliary tables are left for the switch; a step added here says which it does:
-        # works on the pending generation, or runs at the switch
+        # and the cache tables, then the settling of the tables. With a pending generation
+        # the mult step, the cart and the search tables' reset wait for the switch or the
+        # purge, and the auxiliary tables are left for the switch; a step added here says
+        # which it does: works on the pending generation, or runs at the switch
         # (opus_import.steps.do_generation).
         if args.create_indexes:
             logger.open(
@@ -1475,7 +1477,7 @@ def main() -> None:
 
         # After the auxiliary tables, so that the statistics count every table's rows.
         if args.analyze_tables:
-            import_util.log_info(ctx, 'Analyzing all tables')
+            import_util.log_info(ctx, 'Settling all tables')
             with ctx.timed('analyze_tables'):
                 _run_finishing_step(
                     logger,

@@ -343,8 +343,11 @@ Import steps
        argument error, checked before the database is opened. ``opus_import`` never
        prompts.
    * - ``--analyze-tables``
-     - Recompute the key distributions of every ``obs_`` table and the mult tables,
-       after the auxiliary, cart and search tables are created.
+     - Settle every ``obs_`` table and the mult tables for reading, after the
+       auxiliary, cart and search tables are created: on MySQL ``ANALYZE TABLE``
+       recomputes each table's key distribution, and on PostgreSQL ``VACUUM (ANALYZE)``
+       marks its pages all-visible and recomputes its statistics
+       (:ref:`dev_guide_import_db_brand_statements`).
 
 Parallelism
 ~~~~~~~~~~~
@@ -565,9 +568,10 @@ process, in order:
        auxiliary tables, which makes the switch irreversible, then deletes the rows no
        served generation shows, re-creates the view with no condition, and only then
        clears ``revertible``; last it deletes the values only the deleted rows used and
-       analyzes the tables. Refused while a revert has stopped part way. One that stopped
-       part way refuses the revert, the begin and every rebuild of the served auxiliary
-       tables or the cart until it is run again, which finishes it.
+       settles the tables (``--analyze-tables``). Refused while a revert has stopped
+       part way. One that stopped part way refuses the revert, the begin and every
+       rebuild of the served auxiliary tables or the cart until it is run again, which
+       finishes it.
    * - ``--abandon-generation``
      - Throws an unswitched pending generation away: the rows it added go, the rows it
        retired come back, and the schema is as it was before ``--begin-generation``.

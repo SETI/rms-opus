@@ -50,7 +50,7 @@ HOLDS_QUERY = (
     + ' AND pid = pg_backend_pid())'
 )
 
-#: The query for the session's ``lock_timeout``, read before a wait lifts it.
+#: The query for the session's ``lock_timeout``, read before a wait or a vacuum lifts it.
 LOCK_TIMEOUT_QUERY = "SELECT current_setting('lock_timeout')"
 
 #: The statement that gives ``lock_timeout`` a value until the transaction ends.

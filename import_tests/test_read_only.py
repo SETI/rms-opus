@@ -14,7 +14,7 @@ pinning:
   have created and swapped in, an id range it would have registered -- is answered from
   what the run kept rather than failing.
 * **The skipped writes are logged**: the statements, and the tables the run would have
-  dropped, created, analyzed and renamed.
+  dropped, created, analyzed, settled and renamed.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ _DEBUG_LOGS = 'opus_import_debug*.log'
 _SKIPPED_STATEMENT = re.compile(r'\[SIM\]\s+SQL COMMAND:')
 
 #: A table a read-only run would have changed, as the database layer logs it.
-_SKIPPED_TABLE_CHANGE = re.compile(r'\[SIM\] (Dropped|Created|Analyzed|Renamed) table')
+_SKIPPED_TABLE_CHANGE = re.compile(r'\[SIM\] (Dropped|Created|Analyzed|Settled|Renamed) table')
 
 
 def _contents(credentials: DatabaseCredentials, schema: str) -> dict[str, str]:
@@ -121,6 +121,7 @@ def test_a_read_only_reimport_and_finalization_change_nothing(
         'Dropped',
         'Created',
         'Analyzed',
+        'Settled',
         'Renamed',
     }
 

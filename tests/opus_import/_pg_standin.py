@@ -7,6 +7,11 @@ prefix, gives a statement's row count by its prefix too, and raises psycopg's ow
 for a statement it is told to refuse: always, or as many times as it is given errors for,
 one per statement, after which the statement runs. A copy records the bytes psycopg's own
 text format writes for each row, with the connection's adapters.
+
+As psycopg's connection does, the stand-in opens a transaction for a statement run outside
+autocommit, which a commit or a rollback ends, and refuses to change autocommit while one
+is open; a change is recorded as an event. As the server does, it refuses ``VACUUM`` in a
+transaction.
 """
 
 from __future__ import annotations
@@ -96,9 +101,22 @@ class Cursor:
             default,
         )
 
+    def _begin(self, cmd: str) -> None:
+        """Open the transaction psycopg opens outside autocommit, in which no vacuum runs."""
+        if self._conn.autocommit:
+            return
+        if self._conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE:
+            self._conn.info.transaction_status = psycopg.pq.TransactionStatus.INTRANS
+        if cmd.startswith('VACUUM'):
+            self._conn.info.transaction_status = psycopg.pq.TransactionStatus.INERROR
+            raise psycopg.errors.ActiveSqlTransaction(
+                'VACUUM cannot run inside a transaction block'
+            )
+
     def execute(self, cmd: str, param_list: Any = None) -> None:
         self._conn.events.append(f'execute {cmd} {param_list}')
         self._conn.executed.append((cmd, param_list))
+        self._begin(cmd)
         self._refuse(cmd)
         self._rows = list(
             next(
@@ -121,6 +139,7 @@ class Cursor:
     @contextlib.contextmanager
     def copy(self, cmd: str) -> Iterator[Copy]:
         self._conn.events.append(f'copy {cmd}')
+        self._begin(cmd)
         self._refuse(cmd)
         copy = Copy(self._conn)
         yield copy
@@ -153,6 +172,18 @@ class Connection:
         self.info = Info(version, f'{version // 10000}.{version % 100}')
         self.adapters = psycopg.adapt.AdaptersMap(psycopg.adapters)
         self.closed = False
+        self._autocommit = False
+
+    @property
+    def autocommit(self) -> bool:
+        return self._autocommit
+
+    @autocommit.setter
+    def autocommit(self, value: bool) -> None:
+        self.events.append(f'autocommit {value}')
+        if self.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+            raise psycopg.ProgrammingError("can't change 'autocommit' now")
+        self._autocommit = value
 
     def cursor(self, name: str | None = None) -> Cursor:
         return Cursor(self, name)
