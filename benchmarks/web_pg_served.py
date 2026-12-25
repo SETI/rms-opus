@@ -28,7 +28,7 @@ import psycopg
 from benchmarks.app_servers import ServerError
 from benchmarks.bench_server import SCHEMA_ROW_READY_STATE, SCHEMA_VERSION_TABLE
 from benchmarks.brand_copy import SAVED_MARK, SAVED_SUFFIX, read_postgres_completion
-from benchmarks.pg_dialect import quote_identifier
+from opus_import.importdb.pg_layout.names import quote_identifier
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

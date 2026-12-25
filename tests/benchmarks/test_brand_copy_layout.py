@@ -29,6 +29,7 @@ from benchmarks.brand_copy._layout import (
     stored_text_statement,
 )
 from benchmarks.brand_copy._pg_layout import copy_layout, described_column
+from benchmarks.brand_copy._text_profile import TextProfile
 from benchmarks.brand_copy._values import TableDigest, canonical_value
 from benchmarks.brand_copy._verify import (
     IndexShape,
@@ -38,7 +39,6 @@ from benchmarks.brand_copy._verify import (
     postgres_select_expression,
     postgres_structure_problems,
 )
-from benchmarks.pg_dialect import TextProfile
 from opus_import.importdb.pg_layout.column_types import (
     APPLICATION_TEXT_COLLATION,
     ColumnClass,

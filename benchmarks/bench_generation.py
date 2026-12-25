@@ -433,8 +433,8 @@ class GenerationBench(ImportBench):
             The result run, of kind `GENERATION_SWITCH_KIND`.
 
         Raises:
-            RunFailedError: If a ``bench_web`` command, another switch or a ``brand_probe``
-                session holds the server's web-runs lock (`MysqlServer.web_runs_held`)
+            RunFailedError: If a ``bench_web`` command, another switch or a ``brand_copy``
+                command holds the server's web-runs lock (`MysqlServer.web_runs_held`)
                 or anything listens on a ``bench_web`` port, the schema has no generation
                 ready to switch, an invocation fails, or the version row and the rows do
                 not show the generation served and the purge done.

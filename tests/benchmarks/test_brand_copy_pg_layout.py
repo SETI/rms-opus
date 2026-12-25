@@ -20,7 +20,7 @@ from benchmarks.brand_copy._definition import (
     Table,
 )
 from benchmarks.brand_copy._pg_layout import copy_layout, index_labels
-from benchmarks.pg_dialect import TextProfile
+from benchmarks.brand_copy._text_profile import TextProfile
 from opus_import import import_util
 from opus_import.importdb.pg_layout.layout import SchemaLayout, TableLayout
 from opus_import.importdb.pg_layout.schema_files import described_schema_layout

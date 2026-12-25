@@ -569,7 +569,7 @@ def _commands(monkeypatch: pytest.MonkeyPatch, events: list[Any], *, appendable:
 def test_a_load_holds_its_servers_lock_and_forgets_the_verification_inside_it(
     monkeypatch: pytest.MonkeyPatch, action: str, locked: Any, unlocked: str
 ) -> None:
-    """MySQL's is held exclusive, as a probe session holds it, so none reads the copy meanwhile."""
+    """MySQL's is held exclusive, so no other command that takes it reads the copy meanwhile."""
     events: list[Any] = []
     _commands(monkeypatch, events, appendable=True)
     _cli.main([action, '--dir', 'copy', *_LABEL])
@@ -590,7 +590,7 @@ def test_a_label_that_would_refuse_the_run_is_refused_before_the_load(
 
 
 def test_drop_reload_holds_the_mysql_lock_exclusive(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A probe session that checked the reload cannot lose it to the drop."""
+    """A command that holds the lock while it reads the reload cannot lose it to the drop."""
     events: list[Any] = []
     _commands(monkeypatch, events, appendable=True)
     _cli.main(['drop-reload', '--dir', 'copy'])

@@ -30,7 +30,6 @@ from benchmarks.bench_server import (
     server_environment,
 )
 from benchmarks.brand_copy import DEFAULT_DATABASE, CopyError, read_verified_copy
-from benchmarks.brand_probe import load_cold_start_limits
 from benchmarks.import_scenarios import holdings_for
 from benchmarks.pg_server import PG_CONF_TEMPLATE, PostgresServer, load_postgres_config
 from benchmarks.results import BRANDS, RESULTS_DIR, Label, append_runs, load_result
@@ -522,7 +521,7 @@ def postgres_web(args: argparse.Namespace, schema: str) -> PostgresWeb:
         PostgresServer(config),
         database=database,
         schema=schema,
-        cold_start_limit=web_postgresql.cold_start_limit(load_cold_start_limits()),
+        cold_start_limit=web_postgresql.COLD_START_LIMIT,
         verified=verified,
     )
 

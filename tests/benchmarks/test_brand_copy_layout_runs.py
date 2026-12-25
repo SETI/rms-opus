@@ -25,8 +25,8 @@ from benchmarks.brand_copy._postgres import (
     PostgresLoadOptions,
     load_postgresql,
 )
+from benchmarks.brand_copy._text_profile import TextProfile
 from benchmarks.brand_copy._verify import Verification
-from benchmarks.pg_dialect import TextProfile
 from tests.benchmarks.test_brand_copy_layout import _FULL, _layout
 from tests.benchmarks.test_brand_copy_layout import _dump as _write_dump
 

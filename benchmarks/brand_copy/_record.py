@@ -217,13 +217,7 @@ class VerifiedCopy:
     Attributes:
         directory: The dump directory.
         source_schema: The MySQL schema that was dumped.
-        reload_schema: The MySQL schema ``load-mysql`` filled.
         database: The PostgreSQL database verified.
-        text_collation: The collation its text columns were given, or ``application``
-            for a copy in the application layout.
-        profile_path: The text profile the PostgreSQL copy was loaded and verified with.
-        profile_sha256: That file's SHA-256 when it was verified, which it still had when
-            the copy was read; a run that reads the profile checks its bytes against it.
         loads: The completion records of the copies verified, by copy (``reload``,
             ``postgresql``): a run checks the live copy it reads still holds its record.
         data_directory: The data directory of the PostgreSQL server the copy was
@@ -232,11 +226,7 @@ class VerifiedCopy:
 
     directory: Path
     source_schema: str
-    reload_schema: str
     database: str
-    text_collation: str
-    profile_path: Path
-    profile_sha256: str
     loads: dict[str, Any]
     data_directory: Path
 
@@ -291,11 +281,7 @@ def read_verified_copy(directory: Path, database: str) -> VerifiedCopy:
     return VerifiedCopy(
         directory=directory,
         source_schema=record['source_schema'],
-        reload_schema=record['reload_schema'],
         database=database,
-        text_collation=record['text_collation'],
-        profile_path=profile,
-        profile_sha256=record['profile'],
         loads=record['loads'],
         data_directory=Path(record['data_directory']),
     )

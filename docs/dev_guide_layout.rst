@@ -34,6 +34,8 @@ directory has a chapter of its own, it is named beside it.
     ├── CLAUDE.md                 # orientation for an AI coding assistant working here
     ├── plans/archive/            # the design documents and the reviews of them behind
     ├── critiques/archive/        #   the current tree; history, not a specification
+    ├── archive/                  # code kept as a record, with its tests and guide text;
+    │                             #   nothing runs, checks or ships it
     ├── .gitattributes            # marks the vendored asset trees linguist-vendored
     ├── .gitmodules, .vscode/     # submodule pins and editor settings
     ├── .cursor/settings.json     # the same editor settings, for Cursor
@@ -141,8 +143,7 @@ directory has a chapter of its own, it is named beside it.
     ├── import_tests/             # the import pipeline end to end against the checked-in
     │   │                         #   mini-holdings fixture; needs MySQL or
     │   │                         #   PostgreSQL, no holdings
-    │   ├── tools/                # the recorder, the builder, the golden generator, and
-    │   │                         #   the statement capture (sql_capture/)
+    │   ├── tools/                # the recorder, the builder and the golden generator
     │   ├── goldens/              # the expected contents of every table the import writes
     │   └── fixtures/             # the negative cases and the unexecuted-method whitelist
     ├── integration_tests/        # the suites that need an imported database and the
@@ -155,9 +156,7 @@ directory has a chapter of its own, it is named beside it.
     ├── benchmarks/               # the benchmark harness: import, database and web
     │   │                         #   measurements on servers it starts itself
     │   ├── brand_copy/           # copies a MySQL import into PostgreSQL, value for value
-    │   ├── pg_dialect/           # translates captured MySQL statements for PostgreSQL
-    │   ├── brand_probe/          # times captured statements on both servers, and
-    │   │                         #   compares those whose rows are equal
+    │   ├── pg_compare/           # compares two schemas of the PostgreSQL server
     │   ├── scenarios/            # what is measured, and the owned servers' settings
     │   └── scratch/              # each session's raw logs and captures; not committed
     ├── scripts/

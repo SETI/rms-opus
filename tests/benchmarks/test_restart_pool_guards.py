@@ -10,10 +10,9 @@ from typing import Any
 
 import pytest
 
-from benchmarks import bench_db, bench_server, option_prototypes
+from benchmarks import bench_db, option_prototypes
 from benchmarks.app_servers import ServerError
 from benchmarks.bench_server import GIB, buffer_pool_size, require_sized_pool
-from benchmarks.brand_probe._targets import MysqlTarget
 from benchmarks.results import REPO_ROOT
 
 #: The pools of a 24 GiB budget, in the memory scope and without it.
@@ -140,25 +139,3 @@ def test_a_prototype_build_refuses_a_pool_its_settle_would_change(
     arguments += ['--source', 'full', '--target', 'copy', '--option', 'facet']
     with pytest.raises(SystemExit, match=f'innodb_buffer_pool_size {SCOPED_POOL}'):
         option_prototypes.main(arguments)
-
-
-def _probe_target(monkeypatch: pytest.MonkeyPatch, pool: int) -> MysqlTarget:
-    """Return a MySQL probe target on a server in its scope running with `pool`."""
-    monkeypatch.setattr(bench_server, 'server_environment', lambda _server: {'recorded': True})
-    return MysqlTarget(_Server(scoped=True, pool=pool), None, 'bench_x')  # type: ignore[arg-type]
-
-
-def test_a_mysql_probe_session_refuses_a_pool_its_cold_starts_would_change(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A probe session restarts the server in its scope for each cold pass."""
-    target = _probe_target(monkeypatch, DEDICATED_POOL)
-    with pytest.raises(ServerError, match=f'innodb_buffer_pool_size {DEDICATED_POOL}'):
-        target.environment()
-
-
-def test_a_mysql_probe_session_records_the_pool_its_cold_starts_give(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A server started in its scope is recorded as it runs."""
-    assert _probe_target(monkeypatch, SCOPED_POOL).environment() == {'recorded': True}

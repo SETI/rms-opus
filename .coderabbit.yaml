@@ -29,6 +29,7 @@ reviews:
     base_branches:
       - ".*"
   path_filters:
+    - "!archive/**"
     - "!tests/fixtures/mini_holdings/**"
     - "!import_tests/goldens/**"
     - "!import_tests/fixtures/**"

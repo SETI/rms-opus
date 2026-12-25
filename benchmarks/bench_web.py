@@ -58,10 +58,10 @@ benchmarks.brand_copy verify``) the copy served must still be, on this server; t
 search tables are emptied by the harness, and the rows the runs write are put back when
 the command ends. The scenarios, both passes, the worker warm-up and every check on a
 scenario are the same; each db-cold reset is the server's cold restart checked against
-``scenarios/brand_probe.toml``'s limit, and what only MySQL records is left out and named
-in the result (`benchmarks.web_postgresql`, `benchmarks.web_pg_served`). The command
-refuses ``--promotion-carts`` and ``--app-cold-only`` there, and refuses to run while the
-harness's MySQL server runs.
+`benchmarks.web_postgresql.COLD_START_LIMIT`, and what only MySQL records is left out and
+named in the result (`benchmarks.web_postgresql`, `benchmarks.web_pg_served`). The
+command refuses ``--promotion-carts`` and ``--app-cold-only`` there, and refuses to run
+while the harness's MySQL server runs.
 ``--server-file`` names a file of ``server.toml``'s form to read the PostgreSQL server
 from, a second installation's, and every step on PostgreSQL goes to that server.
 ``--memory-scope`` holds a MySQL run to the same terms: its server in its memory scope,

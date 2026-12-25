@@ -405,16 +405,14 @@ class MysqlServer:
         A ``bench_web`` command holds it shared for as long as it runs, so any number of
         them run together. A generation switch holds it exclusive, since the switch empties
         the search tables and flushes the cache that a web run measures, and so does a
-        ``brand_probe`` session on MySQL, since it restarts the server and times
-        statements that anything else running would compete with, and so does a
-        ``brand_copy`` ``load-mysql``, ``drop-reload`` or ``verify``, since each changes
-        or reads the copies a probe session runs on. The lock is taken without waiting,
-        so two commands never wait on each other, and the operating system releases it
-        when its holder exits.
+        ``brand_copy`` ``load-mysql``, ``drop-reload`` or ``verify``, since a load is timed
+        and each changes or reads the MySQL reload of a copy. The lock is taken without
+        waiting, so two commands never wait on each other, and the operating system
+        releases it when its holder exits.
 
         Parameters:
-            exclusive: Whether to hold it exclusive, as a switch, a probe session or a
-                copy's load, drop or verification does, rather than shared.
+            exclusive: Whether to hold it exclusive, as a switch or a copy's load, drop
+                or verification does, rather than shared.
 
         Yields:
             Nothing; the lock is held until the block exits.
@@ -430,10 +428,9 @@ class MysqlServer:
                 fcntl.flock(stream, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
             except BlockingIOError:
                 holder = (
-                    'a brand_copy command, a bench_web command, a generation switch or a '
-                    'brand_probe session'
+                    'a brand_copy command, a bench_web command or a generation switch'
                     if exclusive
-                    else 'a brand_copy command, a generation switch or a brand_probe session'
+                    else 'a brand_copy command or a generation switch'
                 )
                 raise ServerError(f'{holder} holds {path}') from None
             try:

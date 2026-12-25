@@ -25,10 +25,13 @@ identity past the dump's ids (`restart_value`).
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from benchmarks.brand_copy._definition import CopyError
-from benchmarks.pg_dialect import ColumnOrder, RefusedError, Token, TokenKind, tokenize
+from benchmarks.brand_copy._text_profile import ColumnOrder
 from opus_import.importdb.pg_layout import model
 from opus_import.importdb.pg_layout.column_types import C_COLLATION, INTEGER_LIMITS, TextStyle
 from opus_import.importdb.pg_layout.layout import schema_layout
@@ -43,7 +46,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from benchmarks.brand_copy._definition import Column, SchemaDefinition, Table, View
-    from benchmarks.pg_dialect import TextProfile
+    from benchmarks.brand_copy._text_profile import TextProfile
     from opus_import.importdb.pg_layout.column_types import Collation
     from opus_import.importdb.pg_layout.layout import SchemaLayout
 
@@ -161,11 +164,73 @@ def described_table(table: Table, roles: Mapping[str, model.SearchRole]) -> mode
         raise CopyError(str(error)) from error
 
 
-def _view_reference(tokens: list[Token], position: int) -> tuple[tuple[str, ...], int]:
+class ViewTokenKind(StrEnum):
+    """What a token of a view's ``SELECT`` is."""
+
+    SPACE = 'space'
+    IDENTIFIER = 'identifier'
+    WORD = 'word'
+    OTHER = 'other'
+
+
+@dataclass(frozen=True)
+class ViewToken:
+    """One token of a view's ``SELECT``.
+
+    Attributes:
+        kind: What it is.
+        text: Its text in the ``SELECT``.
+        value: A backquoted identifier's name, its doubled backquotes made one; or else
+            the text.
+    """
+
+    kind: ViewTokenKind
+    text: str
+    value: str
+
+
+#: A token of a view's ``SELECT`` as MySQL prints it: white space, a backquoted
+#: identifier, a bare word (a keyword, a number or an unquoted name, of the characters
+#: MySQL allows in one), or any other single character.
+_VIEW_TOKEN = re.compile(
+    r'(?P<space>\s+)|`(?P<identifier>(?:[^`]|``)*)`|(?P<word>[0-9A-Za-z_$\x80-\U0010ffff]+)'
+    r'|(?P<other>.)',
+    re.DOTALL,
+)
+
+
+def view_tokens(select: str) -> list[ViewToken]:
+    """Split a view's ``SELECT``, as MySQL prints it, into tokens.
+
+    Every character is in a token, so the tokens' texts joined are the ``SELECT``. A
+    backquote that is not closed is a token of kind `ViewTokenKind.OTHER`, as is any
+    character that is neither white space nor part of a word or a backquoted identifier:
+    punctuation, an operator, a quote opening a string.
+
+    Parameters:
+        select: The ``SELECT``.
+
+    Returns:
+        The tokens, in order.
+    """
+    tokens = []
+    for match in _VIEW_TOKEN.finditer(select):
+        # Each alternative is a named group and the last matches any character, so every
+        # match names the group it is.
+        assert match.lastgroup is not None
+        kind = ViewTokenKind(match.lastgroup)
+        value = match.group()
+        if kind is ViewTokenKind.IDENTIFIER:
+            value = match.group('identifier').replace('``', '`')
+        tokens.append(ViewToken(kind, match.group(), value))
+    return tokens
+
+
+def _view_reference(tokens: list[ViewToken], position: int) -> tuple[tuple[str, ...], int]:
     """Read a dotted name of one to three identifiers; return it and the position after it."""
     names = []
     while True:
-        if position >= len(tokens) or tokens[position].kind is not TokenKind.IDENTIFIER:
+        if position >= len(tokens) or tokens[position].kind is not ViewTokenKind.IDENTIFIER:
             raise CopyError('a name expected')
         names.append(tokens[position].value)
         position += 1
@@ -174,11 +239,11 @@ def _view_reference(tokens: list[Token], position: int) -> tuple[tuple[str, ...]
         position += 1
 
 
-def _expect_word(tokens: list[Token], position: int, word: str) -> int:
+def _expect_word(tokens: list[ViewToken], position: int, word: str) -> int:
     """Require a keyword at a position; return the position after it."""
     if (
         position >= len(tokens)
-        or tokens[position].kind is not TokenKind.WORD
+        or tokens[position].kind is not ViewTokenKind.WORD
         or tokens[position].value.upper() != word
     ):
         raise CopyError(f'{word} expected')
@@ -207,7 +272,9 @@ def described_view(view: View, schema: str) -> model.View:
             schema, naming the view and what was found.
     """
     try:
-        tokens = [token for token in tokenize(view.select) if token.kind is not TokenKind.SPACE]
+        tokens = [
+            token for token in view_tokens(view.select) if token.kind is not ViewTokenKind.SPACE
+        ]
         position = _expect_word(tokens, 0, 'SELECT')
         items = []
         while True:
@@ -228,7 +295,7 @@ def described_view(view: View, schema: str) -> model.View:
                 raise CopyError(f'{".".join(column)} renamed {".".join(alias)}')
             if column[:-1] not in ((), table, table[-1:]):
                 raise CopyError(f'{".".join(column)} is not a column of {".".join(table)}')
-    except (CopyError, RefusedError) as error:
+    except CopyError as error:
         raise CopyError(
             f'view {view.name}: its SELECT is not plain columns of one table under their own '
             f'names, the one form the copy carries ({error})'

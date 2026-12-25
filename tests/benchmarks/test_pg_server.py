@@ -273,7 +273,7 @@ def test_a_server_held_to_the_budget_passes(
 def test_a_server_not_held_to_the_budget_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, memory: ScopeMemory | None, message: str
 ) -> None:
-    """A probe session refuses to time a server that is not in its scope at the budget."""
+    """A command that times the server refuses one that is not in its scope at the budget."""
     server = PostgresServer(_config(tmp_path))
     monkeypatch.setattr(server, 'scope_memory', lambda: memory)
     with pytest.raises(ServerError, match=re.escape(message)):

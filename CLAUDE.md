@@ -91,3 +91,7 @@ state the command that regenerates a set rather than writing the set out.
 current tree and the reviews of them. They are a record of decisions already
 taken, not a specification of work to do, and nothing in them describes the
 software more accurately than the software and its documentation do.
+
+`archive/` holds code kept the same way: tools that did their work, with their tests
+and guide text, as they last ran. Nothing runs, checks or ships it, and nothing live
+imports it; its `README.md` names the commit at which each tool last ran in place.

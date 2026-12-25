@@ -1,4 +1,4 @@
-"""Capture the SQL the web scenarios issue, write it out, read it back, and replay it.
+"""Capture the SQL the web scenarios issue, write it out, and replay it.
 
 The statements are captured from the server, not from the application: the general log
 is switched on with ``log_output = TABLE`` and emptied before each request, so every
@@ -195,33 +195,6 @@ def write_capture(path: Path, blocks: Sequence[Block]) -> None:
             lines.append(statement.text.rstrip().rstrip(';') + ';')
         lines.append('')
     path.write_text('\n'.join(lines), encoding='utf-8')
-
-
-def read_capture(path: Path) -> list[Block]:
-    """Read a capture file back.
-
-    Parameters:
-        path: The file `write_capture` wrote.
-
-    Returns:
-        The blocks, in file order.
-    """
-    blocks: list[Block] = []
-    current: Statement | None = None
-    for line in path.read_text(encoding='utf-8').splitlines():
-        if line.startswith(_BLOCK):
-            tag, _, url = line[len(_BLOCK) :].partition(' ')
-            blocks.append(Block(tag=tag, url=url))
-            current = None
-        elif line.startswith(_STATEMENT):
-            current = Statement(connection=int(line[len(_STATEMENT) :]), text='')
-            blocks[-1].statements.append(current)
-        elif current is not None:
-            current.text = f'{current.text}\n{line}' if current.text != '' else line
-    for block in blocks:
-        for statement in block.statements:
-            statement.text = statement.text.rstrip().removesuffix(';').rstrip()
-    return blocks
 
 
 def _keyword_outside_quotes(text: str) -> re.Match[str] | None:

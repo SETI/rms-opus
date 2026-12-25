@@ -67,7 +67,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from benchmarks.pg_dialect import TextProfile
+    from benchmarks.brand_copy._text_profile import TextProfile
     from benchmarks.pg_server import PostgresServer
     from opus_import.importdb.pg_layout.column_types import Collation
     from opus_import.importdb.pg_layout.layout import IndexLayout
@@ -241,7 +241,7 @@ class WalMeter:
 
 
 def _ensure_database(server: PostgresServer, database: str) -> None:
-    """Create the probe's database unless it exists."""
+    """Create the copy's database unless it exists."""
     with server.connect() as connection:
         found = connection.execute('SELECT 1 FROM pg_database WHERE datname = %s', [database])
         if found.fetchone() is None:
@@ -419,7 +419,7 @@ def load_postgresql(
 ) -> PostgresLoad:
     """Load a dump into PostgreSQL, timing every step on one connection.
 
-    The schema takes the MySQL schema's name, in the probe's database (created when
+    The schema takes the MySQL schema's name, in the copy's database (created when
     missing), and every text column the options' collation, or in the application
     layout the collation of its class, `APPLICATION_TEXT_COLLATION` being the one the
     load creates. The session's time zone is UTC throughout, and its
