@@ -105,8 +105,9 @@ Environment variables
        ``scripts/automated_tests/opus_run_unittests_coverage.sh``.
    * - ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``, ``OPUS_TEST_DB_PASSWORD``,
        ``OPUS_TEST_DB_BRAND``, ``OPUS_TEST_DB_DATABASE``
-     - ``pytest import_tests`` and the golden generator beside it
-       (``python -m import_tests.tools.make_mini_goldens``), to name a database server for
+     - ``pytest import_tests`` and the golden generators beside it
+       (``python -m import_tests.tools.make_mini_goldens`` and
+       ``python -m import_tests.tools.make_web_goldens``), to name a database server for
        the import suite alone; the brand and database are what
        ``import_tests/test_session_layer.py`` runs on (:ref:`dev_guide_testing`). No OPUS
        program reads them.

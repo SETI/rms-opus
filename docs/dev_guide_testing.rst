@@ -154,6 +154,47 @@ index rows so that the fixture's small indexes split across several workers, and
 its keys over as many connections; a session that sets no ``workers`` of its own, as the
 negative cases do not, computes in one process (:ref:`dev_guide_import_fixture`).
 
+.. _dev_guide_testing_web_answers:
+
+**The web application's statements run on the server here too.** The unit suite checks
+the text of each statement the dialect layer (``opus_app/apps/tools/sql_dialect/``)
+renders, with no server behind it; ``import_tests/test_web_answers.py`` sends them. It
+copies the main run's schema and makes the requests that
+``import_tests/tools/web_requests.py`` lists of the web application serving the copy, in
+one ``opus_manage shell`` process under the copy's configuration, through Django's test
+client and with the cache that configuration gives it. The requests are the public API's
+and the ``prune`` command's: string searches of each query type on ASCII and non-ASCII
+columns, in mixed case, with accents, fullwidth letters and trailing spaces; regular
+expressions with look-ahead, look-behind and a back reference; numeric, time and
+longitude ranges of each query type; multiple-choice and surface-geometry constraints;
+sorting, paging and counts; multiple-choice counts, range endpoints and string-search
+choices, including choices whose statements reach their time limit; metadata,
+categories, files and images; the cart from adding to downloading; and the search cache
+built, reused, waited on and pruned. They are chosen to reach every dialect method the
+application calls on either brand, but for the one that recognizes a deadlock, which no
+request can make happen on demand.
+
+Each answer -- the status, the body, and every message the application logged at
+``ERROR`` or above while making it -- is compared with the one recorded for it in
+``import_tests/goldens/web_answers.json``, and a mismatch prints the difference and the
+statements the request sent. **Both brands must give the recorded answer.** A request
+that legitimately answers differently on one brand says why in its ``brands_differ``, and
+then has each brand's own answer recorded; the module checks that every such reason is
+given and that the two recorded answers do differ, so an excuse cannot outlive the
+difference it was written for. A request whose answer depends on what the steps before it
+stored comes after them, and a request with a brand-specific answer whose effects would
+change a later one comes last.
+
+The answers are recorded from a clean run of the fixture, on MySQL first and then on
+PostgreSQL, against the server the suite would use::
+
+    python -m import_tests.tools.make_web_goldens
+
+On MySQL it writes the answers both brands must give, and MySQL's own where the brands
+differ. On PostgreSQL it writes PostgreSQL's own, and refuses to write anything if any
+other answer differs from the one recorded. Record them again after a change to the
+fixture, or to what a listed request answers, and review the difference.
+
 .. _dev_guide_testing_faults:
 
 ``OPUS_IMPORT_FAULT`` is set by the suite itself, in the environment of an
