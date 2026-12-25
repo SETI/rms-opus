@@ -433,7 +433,7 @@ def do_import_steps(ctx: ImportContext) -> bool:
 
     if ctx.args.join:
         among = set(named_bundles) if ctx.args.bundles else None
-        return import_from_queue(ctx, among, _excluded_bundles(ctx))
+        return import_from_queue(ctx, among, import_util.excluded_bundle_ids(ctx))
 
     bundle_id_list = _bundles_to_import(ctx, named_bundles)
     registration = _register(ctx, bundle_id_list, make_pending=True)
@@ -513,12 +513,6 @@ def _none_importing(ctx: ImportContext, bundle_ids: list[str], option: str) -> b
         ctx.logger.log('fatal', f'{option} refused: {do_register.importing_refusal(bundle_id)}')
     ctx.import_has_bad_data = True
     return False
-
-
-def _excluded_bundles(ctx: ImportContext) -> set[str]:
-    """Return the bundles ``--exclude-bundles`` names."""
-    text = ctx.args.exclude_bundles
-    return set(text.split(',')) if text else set()
 
 
 def _register(

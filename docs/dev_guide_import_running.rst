@@ -254,10 +254,15 @@ recognizes -- ``ALL``, ``CASSINI``, ``COISS``, ``COCIRS``, ``COUVIS``, ``COVIMS`
 ``CORSS``, ``VOYAGER``, ``VGISS``, ``VGPPS``, ``VGUVS``, ``VGRSS``, ``GALILEO``,
 ``GOSSI``, ``HST``, ``HUBBLE``, ``NH``, ``NEWHORIZONS``, ``NHLORRI``, ``NHMVIC`` and
 ``EBROCC``, matched without regard to case -- each of which stands for a fixed list of
-bundlesets.
+bundlesets. A bundle id or bundleset name is matched without regard to case too, and so
+is a holdings path to either (``volumes/COISS_2xxx/COISS_2002``). Every bundle is carried
+on as the holdings spell its id, which is how the bundle registry and the observation
+tables hold it: ``coiss_2002`` and ``volumes/COISS_2xxx/COISS_2002`` both name
+``COISS_2002``, for ``--delete-bundles``, ``--requeue`` and every other option that
+takes bundles, on either database brand.
 
 ``--exclude-bundles`` takes a comma-separated list of bundle ids to drop from whatever
-the descriptors expanded to.
+the descriptors expanded to, each matched the same way.
 
 Every descriptor is validated as a PDS3 path and then as a PDS4 one, and **every** bad
 descriptor is logged before the run exits, so one invocation reports all of them rather

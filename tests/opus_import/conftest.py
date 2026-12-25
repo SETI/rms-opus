@@ -463,7 +463,14 @@ def run_import_loop(
     Returns:
         What `do_import_steps` returned, and the context.
     """
+    # The names are taken as written: resolving them is pdsfile's, and no holdings are
+    # preloaded here.
     monkeypatch.setattr(import_util, 'yield_import_bundle_ids', lambda ctx: iter(named))
+    monkeypatch.setattr(
+        import_util,
+        'excluded_bundle_ids',
+        lambda ctx: set(ctx.args.exclude_bundles.split(',')) if ctx.args.exclude_bundles else set(),
+    )
     monkeypatch.setattr(do_register, 'size_estimate', lambda bundle: BUNDLE_SIZE)
     monkeypatch.setattr(do_import_mult, 'register_pinned_fields', lambda ctx: None)
     monkeypatch.setattr(
