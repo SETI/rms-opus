@@ -51,7 +51,7 @@ class _MySQLLockWaitLimit(LockWaitLimit):
 
 
 class MySQLDialect(SQLDialect):
-    """The SQL of MySQL, the brand the import writes and the application was written for."""
+    """The SQL of MySQL, through Django's ``mysql`` backend and mysqlclient."""
 
     vendor = 'mysql'
 
