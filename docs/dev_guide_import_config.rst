@@ -468,9 +468,11 @@ Properties worth relying on:
   :ref:`user_guide_installation` tabulates every key and which it is.
 * **The brand is validated against** :data:`~opus_config.config.DATABASE_BRANDS`, so a
   consumer receives a value already known to be one of the two.
-  :mod:`opus_app.settings` dispatches on it blind, through a two-entry map;
-  :func:`opus_import.importdb.get_db` re-checks anyway and raises for anything it does
-  not implement.
+  :mod:`opus_app.settings` dispatches on it blind, through two-entry maps of engine and
+  connection; :func:`opus_import.importdb.get_db` re-checks anyway and raises for
+  anything it does not implement, which is PostgreSQL. With the PostgreSQL brand the
+  loader also refuses an empty ``database`` or ``schema``, although ``database`` has a
+  default: PostgreSQL connects to the database and names the schema on the connection.
 
 :ref:`dev_guide_config` describes the package that reads it, and
 :ref:`user_guide_installation` describes writing a file.

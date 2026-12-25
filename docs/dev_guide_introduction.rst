@@ -251,9 +251,12 @@ Trigger
 Runtime and dependencies
 ------------------------
 
-OPUS needs **Python 3.12 or later** and **MySQL 8.0.19 or later**. The database
-backend is written against an abstraction (:mod:`opus_import.importdb`) that keeps
-room for another brand, but MySQL is the only brand implemented.
+OPUS needs **Python 3.12 or later** and **MySQL 8.0.19 or later**. The import
+pipeline's database backend is written against an abstraction
+(:mod:`opus_import.importdb`) that keeps room for another brand, but MySQL is the only
+brand it writes. The web application runs on MySQL or on PostgreSQL, the second
+against a copy of an import in :ref:`the application layout
+<dev_guide_benchmarks_application_layout>`.
 
 The dependencies worth knowing about before reading any code:
 
@@ -266,6 +269,9 @@ The dependencies worth knowing about before reading any code:
 * **rms-julian** -- time conversions, which :mod:`opus_support.time_parsing` builds on.
 * **mysqlclient** -- the MySQL driver. It has no Linux wheel, so installing OPUS
   compiles it and needs the MySQL client development headers.
+* **psycopg** -- the PostgreSQL driver, which the ``postgresql`` extra installs for an
+  installation that serves from PostgreSQL, and the ``dev`` extra for development. Its
+  binary build carries its own client library, so it needs no PostgreSQL headers.
 * **pdfkit** and **qrcode** -- used by the help pages to offer a PDF and a citation QR
   code. ``pdfkit`` shells out to ``wkhtmltopdf``, which is why PDF generation is
   skipped on platforms that do not have it.

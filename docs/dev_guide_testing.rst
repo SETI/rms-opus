@@ -201,6 +201,16 @@ It runs **serially**, deliberately: every test shares one database, and some of 
 empty ``user_searches`` and ``search_results`` between tests, so ``-n`` would have workers
 pulling the ground out from under each other.
 
+**It runs on either brand**, whichever the configuration names; on PostgreSQL the
+database is a copy of an import in
+:ref:`the application layout <dev_guide_benchmarks_application_layout>`. The
+application asks its dialect for what differs, and the suite's own brand-specific
+plumbing -- the raw SQL a test arranges or reads state with, and the stand-in for a
+statement that runs out of time -- is in ``integration_tests/brand.py``. A test that
+checks the SQL text a builder returns compares MySQL's text only on MySQL
+(``ON_MYSQL``); on PostgreSQL it requires a statement where MySQL's is one and None where
+MySQL's is None, since the unit tests under ``tests/`` pin PostgreSQL's text.
+
 Three markers describe what a test reaches for, and ``--strict-markers`` is on, so every
 one of them is declared in ``pyproject.toml``:
 

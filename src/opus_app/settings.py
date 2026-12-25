@@ -9,6 +9,8 @@ point load this module, so a missing or invalid configuration file fails at star
 rather than at first request.
 """
 
+import hashlib
+import json
 from pathlib import Path
 
 from opus_config import UNIX_SOCKET_PREFIX, get_config
@@ -306,7 +308,21 @@ else:
         }
     }
 
-CACHE_KEY_PREFIX = 'opus:' + DB_SCHEMA_NAME
+# What the cached values are of. On MySQL the schema is the database, which names the
+# data. On PostgreSQL two databases of one server may each hold a schema of the same
+# name, so the database is named too, and the pair is the SHA-256 digest of its JSON
+# list, in hexadecimal: a quoted identifier may hold white space or a control character,
+# which memcached refuses in a key, and characters that percent-encoding would lengthen
+# past memcached's limit on a key's length. The digest is 64 characters whatever the
+# names, as long as the longest MySQL schema name, and the JSON list keeps two pairs
+# apart whatever characters their names hold.
+_cache_key_data = {
+    'MySQL': DB_SCHEMA_NAME,
+    'PostgreSQL': hashlib.sha256(
+        json.dumps([_config.database.database, DB_SCHEMA_NAME]).encode()
+    ).hexdigest(),
+}
+CACHE_KEY_PREFIX = 'opus:' + _cache_key_data[_config.database.brand]
 
 # A Django setting in its own right, and easy to mistake for debugging-tool
 # configuration: it is what lets django.template.context_processors.debug expose
@@ -398,18 +414,51 @@ LOGGING = {
 }
 
 
-# Only MySQL is implemented; the PostgreSQL entry is the same placeholder as
-# opus_import.importdb.postgresql, kept so that adding the backend is a
-# configuration change rather than a settings change. The loader accepts no other
-# brand, so this lookup cannot fail for a valid configuration.
+# The web application runs on either brand the loader accepts, so these lookups cannot
+# fail for a valid configuration; the import pipeline writes MySQL alone
+# (opus_import.importdb). MySQL's database is the configuration's schema. PostgreSQL
+# connects to the configuration's database and finds the OPUS tables in its schema, which
+# the connection's search_path names, so every unqualified table name resolves there.
 _db_engines = {
     'MySQL': 'django.db.backends.mysql',
     'PostgreSQL': 'django.db.backends.postgresql',
 }
 
+#: The characters the server reads as separating ``options`` arguments, and its escape.
+_OPTIONS_ESCAPED = frozenset(' \t\n\v\f\r\\')
+
+
+def _search_path_option(schema: str) -> str:
+    """Return libpq's ``options`` value that puts one schema alone on the search path.
+
+    The schema is a quoted identifier, an embedded double quote doubled, since the copy
+    creates it quoted and its name is case-sensitive. The server splits ``options`` into
+    arguments at unescaped ASCII white space, reading a backslash as an escape, so each
+    backslash and ASCII white-space character of the setting is escaped with a backslash.
+
+    Parameters:
+        schema: The schema's name, which the configuration loader has checked is not empty.
+
+    Returns:
+        ``-c search_path=<quoted schema>``, escaped for ``options``.
+    """
+    setting = 'search_path="' + schema.replace('"', '""') + '"'
+    escaped = ''.join('\\' + char if char in _OPTIONS_ESCAPED else char for char in setting)
+    return '-c ' + escaped
+
+
+_db_connections: dict[str, dict[str, object]] = {
+    'MySQL': {'NAME': DB_SCHEMA_NAME},
+    'PostgreSQL': {
+        'NAME': _config.database.database,
+        'OPTIONS': {'options': _search_path_option(DB_SCHEMA_NAME)},
+    },
+}
+_db_connection = _db_connections[_config.database.brand]
+
 DATABASES = {
     'default': {
-        'NAME': DB_SCHEMA_NAME,  # local database name
+        **_db_connection,
         'HOST': DB_HOST_NAME,
         'ENGINE': _db_engines[_config.database.brand],
         'USER': DB_USER,
@@ -419,9 +468,10 @@ DATABASES = {
         # dropped in the meantime is replaced rather than failing the request.
         'CONN_MAX_AGE': _config.django.conn_max_age,
         'CONN_HEALTH_CHECKS': _config.django.conn_health_checks,
-        # 'OPTIONS':{ 'unix_socket': '/private/tmp/mysql.sock'}
+        # The test database is the served one itself: nothing may create or destroy
+        # it, which integration_tests/conftest.py enforces.
         'TEST': {
-            'NAME': DB_SCHEMA_NAME,  # use same database for test as prod YES
+            'NAME': _db_connection['NAME'],
         },
     },
 }

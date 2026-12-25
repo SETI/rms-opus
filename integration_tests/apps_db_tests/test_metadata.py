@@ -20,6 +20,7 @@ from opus_app.apps.metadata.views import (
     api_get_result_count_internal,
 )
 
+from ..brand import ON_MYSQL
 from ._broken_requests import request_without_get, request_without_meta
 
 
@@ -106,7 +107,11 @@ class MetadataTests(TestCase):
             api_get_mult_counts(request, 'target', 'json')
 
     def test__api_get_mult_counts_selector_reads_a_key_not_the_table(self) -> None:
-        "[test_metadata.py] api_get_mult_counts: the selector's count scans a key, not the table"
+        """The selector's count is one grouped statement, and on MySQL it scans a key.
+
+        MySQL's statement carries an ``IGNORE INDEX`` hint and its plan names the index;
+        PostgreSQL has neither, so only the one statement is checked there.
+        """
         with CaptureQueriesContext(connection) as queries:
             response = Client().get('/api/meta/mults/surfacegeometrytargetname.json')
         self.assertEqual(response.status_code, 200)
@@ -116,6 +121,8 @@ class MetadataTests(TestCase):
             if 'GROUP BY' in query['sql'] and 'obs_surface_geometry_target' in query['sql']
         ]
         self.assertEqual(len(counts), 1, queries.captured_queries)
+        if not ON_MYSQL:
+            return
         self.assertIn('IGNORE INDEX FOR GROUP BY (`PRIMARY`)', counts[0])
         with connection.cursor() as cursor:
             cursor.execute('EXPLAIN FORMAT=TREE ' + counts[0])

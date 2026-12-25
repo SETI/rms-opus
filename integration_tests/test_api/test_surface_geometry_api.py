@@ -25,7 +25,7 @@ import requests
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
-from django.db.models import Count, Max, Min
+from django.db.models import Count, F, Max, Min
 from rest_framework.test import RequestsClient
 
 from opus_app.apps.search.models import ObsGeneral, ObsSurfaceGeometryTarget, TableNames
@@ -229,7 +229,7 @@ class ApiSurfaceGeometryTests(ApiTestHelper, TestCase):
         assert saturn is not None
         values = (
             ObsSurfaceGeometryTarget.objects.filter(target_name=saturn)
-            .order_by('phase1')
+            .order_by(F('phase1').asc(nulls_first=True))
             .values_list('phase1', flat=True)
             .distinct()[:10]
         )

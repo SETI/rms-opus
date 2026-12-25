@@ -131,7 +131,12 @@ If the endpoint needs SQL of its own, build it with
 :mod:`opus_app.apps.tools.sql_builder` and never by concatenation.
 :ref:`dev_guide_webapp_tools_sql_builder` says what that module guarantees and why; the
 short version is that identifiers are validated before they are quoted, and every value
-is a bound parameter.
+is a bound parameter. The SQL has to run on MySQL and on PostgreSQL alike, so compare an
+ASCII or string-search column with a caller's text through the text conditions of
+:mod:`~opus_app.apps.tools.sql_text` and sort it by
+:func:`~opus_app.apps.tools.sql_text.text_sort_keys` (or, through the
+ORM, by the forms in :mod:`~opus_app.apps.tools.db_utils`), and ask the dialect for
+anything else the brands do differently (:ref:`dev_guide_webapp_tools_sql_dialect`).
 
 .. _dev_guide_webapp_extending_field:
 

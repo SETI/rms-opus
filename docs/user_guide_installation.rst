@@ -629,24 +629,95 @@ entirely.
      - Meaning
    * - ``brand``
      - optional
-     - ``"MySQL"`` or ``"PostgreSQL"``; only MySQL is implemented. Default ``"MySQL"``.
-       It selects both the import pipeline's backend and the Django database engine, so
-       the two cannot disagree.
+     - ``"MySQL"`` or ``"PostgreSQL"``. Default ``"MySQL"``, which is what the deploy
+       writes. It selects both the import pipeline's backend and the Django database
+       engine. **The web application runs on either brand; the import pipeline writes
+       MySQL alone**: given ``"PostgreSQL"``, ``opus_import`` logs
+       ``Unknown database brand "PostgreSQL"`` and exits with a failure status, before it
+       connects to a database. A PostgreSQL database for OPUS to serve is a copy of a
+       MySQL import, in
+       :ref:`the application layout <dev_guide_benchmarks_application_layout>`, and an
+       installation that serves from one installs the distribution with its
+       ``postgresql`` extra, ``rms-opus[postgresql]``, which brings the PostgreSQL
+       driver.
    * - ``host``
      - yes
      - The host the OPUS schema lives on. From ``OPUS_DB_HOST``.
    * - ``database``
-     - optional
-     - MySQL ignores this and connects to ``schema`` instead. Default ``""``.
+     - with PostgreSQL
+     - The database a PostgreSQL connection opens, which with the ``"PostgreSQL"`` brand
+       must be given, must not be empty and must be at most 63 bytes of UTF-8, the
+       longest name PostgreSQL keeps whole; the loader refuses the file otherwise. MySQL
+       ignores this and connects to ``schema`` instead. Default ``""``.
    * - ``schema``
      - yes
-     - The namespace the OPUS tables live in -- the database name under MySQL. It is
-       also part of every cache key. **This is the key that says which database an
-       installation serves**, and it is what a code-only deploy reads out of the
-       installation it is replacing.
+     - The namespace the OPUS tables live in -- the database name under MySQL, and under
+       PostgreSQL the schema in ``database`` that the web application's connection puts
+       on its search path, which with the ``"PostgreSQL"`` brand must not be empty, must
+       be at most 63 bytes of UTF-8 and must not be ``$user``, which PostgreSQL's search
+       path reads as the account's name. It is also part of every cache key, which on
+       PostgreSQL carries ``database`` as well, the two as one fixed-length digest.
+       **This is the key that says which database an installation serves**, and it is
+       what a code-only deploy reads out of the installation it is replacing.
    * - ``user``, ``password``
      - yes
      - The database account, from ``OPUS_DB_USER`` and ``OPUS_DB_PASSWORD``.
+
+**Serving from PostgreSQL.** The web application runs on PostgreSQL 16 or later built
+with ICU, which is how the distributions package it. The deploy does not set up an
+installation that serves from PostgreSQL. Every ``opus.toml`` it writes names the
+``"MySQL"`` brand with an empty ``database``; a code-only deploy carries ``schema`` alone
+over from the installation it replaces; and it installs ``rms-opus`` without the
+``postgresql`` extra. Such an installation therefore arranges these itself:
+
+- **Its configuration file**, written by hand from the template ``opus_config_template``
+  writes out: ``brand = "PostgreSQL"``, the ``database`` to connect to and the
+  ``schema`` in it, with ``OPUS_CONFIG`` naming the file. The deploy scripts are not for
+  such an installation, since the configuration they write names MySQL.
+- **The PostgreSQL driver**: install the distribution with its extra, as
+  ``pip install "rms-opus[postgresql]"``.
+- **Retiring the old data's cached answers when its data is replaced.** An import does
+  this for a MySQL database, and a deploy restarts memcached and the workers; nothing
+  does it for a PostgreSQL copy. Its cache keys name the database and the schema, not the
+  rows loaded into them, so a copy replaced under the same names would answer from what
+  the old copy's searches cached. Do the two things
+  :ref:`user_guide_deployment_after_import` describes, in this order. Stop every worker
+  process before the copy is replaced, and keep them stopped until the cache is empty: a
+  request still running could otherwise store an answer from the old copy after the
+  cache was emptied. Empty the shared cache by restarting the memcached that
+  ``cache_location`` names, on the machine it runs on. A deploy restarts the unit
+  ``OPUS_CACHE_SERVICE`` names on its own machine and no other, so a memcached on
+  another machine is restarted there.
+  ``python -m opus_app.clear_django_cache`` does not stand in for the restart here: it
+  ends the same way whether or not it emptied memcached, so it cannot show that the old
+  copy's answers are gone. Then start the workers, and warm the
+  common searches (:ref:`user_guide_deployment_warm_search`) if the installation does
+  that after a deploy.
+- **Keeping its users' carts and sessions when its data is replaced.** A deploy carries
+  the sessions and carts of a MySQL database over to the one that replaces it
+  (:ref:`user_guide_deployment_carry_over`). Nothing does that for a PostgreSQL copy:
+  replacing it removes the carts and sessions the site stored in it, and they cannot be
+  had back from the new copy, which holds what its MySQL source held. An installation
+  whose users' carts have to outlast a replacement of its data keeps serving from MySQL.
+
+Two things about the server are the installation's to arrange as well:
+
+- **The account should own the schema's tables.** After it stores the results of a large
+  search, the application has PostgreSQL refresh the planner's statistics of
+  ``search_results``. PostgreSQL 16 lets only the table's owner, the database's owner or
+  a superuser do that; for any other account the server answers with a warning and skips
+  the refresh, and the requests that follow a large new search are planned badly and
+  answered slowly. A copy that replaces another belongs to the account that loaded it,
+  and whatever ownership or grants the old copy had went with it: its tables', and the
+  schema's own. Before the workers start, give them again on the replacement. An
+  application account other than the schema's owner needs ``USAGE`` on the schema
+  (``GRANT USAGE ON SCHEMA <schema> TO <user>``) to reach any table in it, whatever it
+  is given on the tables.
+- **Give the account a statement timeout**, with ``ALTER ROLE <user> SET
+  statement_timeout = '<duration>'``. PostgreSQL matches a regular expression for as long
+  as the pattern takes, so without a limit a search on a pathological pattern occupies a
+  database connection for as long as that is. The duration is the service's to choose. It has to exceed the longest request the service means to answer, and storing
+  a large search's results is the longest statement the application sends.
 
 ``[paths]``
 ~~~~~~~~~~~

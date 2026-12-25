@@ -1,0 +1,207 @@
+# PostgreSQL port, stage 2: the import
+
+Stage 1 put the web application on PostgreSQL as a second brand, loaded by copying a
+MySQL import (`plans/archive/2026-12-17_postgresql_read_path_plan.md`; its gate report is
+`critiques/archive/2026-12-18_postgresql_read_path_gate_report.md`). On 2026-12-18 rfrench read
+that report and ruled:
+
+- go on to the import;
+- the oldest PostgreSQL supported is the one Ubuntu 24.04 installs, which is 16;
+- serving from PostgreSQL is supported if it works.
+
+This plan is the import: `opus_import` writing a PostgreSQL database directly, so that
+a PostgreSQL OPUS no longer depends on a MySQL import and a copy.
+
+## What done means
+
+1. `opus_import` with `brand = "PostgreSQL"` imports the same holdings MySQL's import
+   does and produces the application layout: the tables, columns, types, collations,
+   keys, index definitions and view that `benchmarks.brand_copy load-postgresql
+   --application-layout` produces from a MySQL import of those holdings, holding the
+   same rows.
+2. That equality is checked by a tool, at test scale and at complete scale, and the
+   golden suite passes on the directly imported database.
+3. `pytest import_tests` passes on MySQL 8.0 and on PostgreSQL 16 against the same
+   goldens, and CI runs both.
+4. On MySQL the import sends the statements it sends today. Internal code may move; the
+   statement text may not. The proof is a capture of the statements a MySQL run of the
+   import suite sends, taken before and after each step.
+5. An import benchmark by brand, at test scale and at complete scale, is in a report
+   for rfrench before anything is published.
+
+## Rules carried over
+
+- New code never changes how a search is computed, and never changes MySQL's SQL.
+- Nothing needs PostgreSQL 17 or later: no `JSON_TABLE`, no `MAINTAIN` privilege, no
+  pattern matching on a nondeterministic collation.
+- No compatibility shims; modules under 1000 lines; comments and docstrings describe
+  the code as it is; countable claims are measured or not made.
+- Agents do not commit. The orchestrator reads each diff and commits. Nothing is pushed
+  and no pull request is opened without rfrench's word.
+- Timed and complete-scale runs need an idle machine and rfrench's word; the harness
+  owns its servers and never touches the system MySQL.
+
+## Facts the plan rests on
+
+These came from a read-only survey of the tree at `b1909b0d` and were spot-checked
+against the code. Each is a thing a step must handle, not a description of the
+finished software.
+
+- **The import's database layer** is `opus_import.importdb`: an abstract base
+  (`super.py`), one implementation (`mysql.py`), and a stub (`postgresql.py`). The
+  base's stubs raise `NotImplementedError`; a good part of `mysql.py` is orchestration
+  and error handling that is not MySQL's.
+- **The copy tool reads a live MySQL catalog**, not the import's schema files. Its
+  rules (types, text classes, index expressions, defaults, the view) are pure
+  functions over that catalog's description. The import decides a table's types before
+  any row exists, from the schema files.
+- **One copy rule depends on the data.** An unsigned integer column keeps its width
+  only when the largest stored value fits the signed type (`_pg_types.integer_type`).
+  At complete scale `obs_files.size` is the one column that does not fit.
+- **The copy names indexes and foreign keys after MySQL's generated names**
+  (first column, then `_2`, `_3`, ...; `<table>_ibfk_<n>`).
+- **PostgreSQL renames neither indexes nor constraints with a table**, and index names
+  are unique in a schema, so the swap of an auxiliary table through `__new` has to
+  rename them too.
+- **A changed-row count.** `conditional_update` returns MySQL's count of rows changed;
+  a PostgreSQL driver's count is rows matched.
+- **An identity column is not advanced by rows that carry their own id**, where
+  MySQL's `AUTO_INCREMENT` is.
+- **Values read back differ by driver**: `timestamptz` as an aware datetime, `jsonb`
+  parsed, `real` in PostgreSQL's text. The application already reads `real` as MySQL
+  shows it (`mysql_float`), in a module the import cannot depend on.
+- **SQL outside the database layer** that needs a brand's form: a boolean summed as an
+  integer, `IFNULL` over mixed types, `<=>`, `LIKE` on a column whose collation is
+  nondeterministic, `GROUP BY opus_id` under a case-sensitive collation, the ceilings
+  on mult ids and observation ids, the idle timeout of a year, and the cross-schema
+  comparison in the session carry-over.
+- **Foreign-key checks are switched off for a bundle import** on MySQL
+  (`foreign_keys_unchecked`); PostgreSQL has no session switch.
+- **The import suite** reaches its server through one module
+  (`import_tests/tools/golden_io.py`) and creates a MySQL database per run; some tests
+  read MySQL's catalog directly.
+- **Configuration already means one PostgreSQL database with a schema per OPUS
+  database**: the application connects to `[database] database` with its
+  `search_path` set to the schema.
+
+## Decisions
+
+The orchestrator's, taken here. A step that finds one of them wrong stops and says so.
+
+- **ID1 Integer types are static.** Same width, signed: `uint1`, `uint2`, `mult_idx`
+  and the flags are `smallint`, `uint4` is `integer`, `uint8` is `bigint`. One named
+  exception, `obs_files.size`, is `bigint`. The copy takes the same static rule in
+  place of its data-dependent one, and both refuse a value that does not fit. On
+  PostgreSQL the ceilings follow the types: mult ids to 32,767 and observation ids to
+  2,147,483,647.
+- **ID2 Names come from the columns.** An index is named from its table and its key's
+  columns by one shared function, a foreign key likewise, and neither repeats MySQL's
+  generated numbering. The copy adopts the same function, so the two layouts agree in
+  names as well. The swap renames a table's indexes, constraints and identity sequence
+  in the transaction that renames the table.
+- **ID3 The ICU collation lives in each schema**, as the copy makes it. A statement
+  that compares text across two schemas names its collation.
+- **ID4 Django's tables are Django's.** On PostgreSQL `manage.py migrate` creates
+  them; the equality check leaves them out, and the golden suite on the imported
+  database is their test.
+- **ID5 The text guard is in the write path.** Text bound for a `c_upper` or
+  `icu_level1` column is checked in Python as it is written (ASCII; no trailing space
+  for `c_upper`), and the import's validation runs the copy's count as well. No
+  `CHECK` constraint, which would change the layout.
+- **ID6 Foreign keys during a bundle import** stay checked on PostgreSQL, once step I0
+  has confirmed the order of writes and that no cascading delete runs inside the
+  block. If one does, the step stops for a ruling.
+- **ID7 The connection** is psycopg, not autocommit, with `search_path`, the UTC time
+  zone and the timeouts given at connect; loaders registered on that connection alone
+  give `real`, `jsonb` and `timestamptz` values the forms MySQL's driver gives.
+  `mysql_float` moves to `opus_support` for both to use.
+- **ID8 Lock waits.** The import sets `lock_timeout` to InnoDB's default wait so the
+  retry path means the same, and lifts it around an advisory-lock wait. Named locks
+  are session advisory locks keyed by 64 bits of the hash that names them today.
+- **ID9 Write-ahead log during loads**: measured in step I10 before anything is
+  chosen.
+- **ID10 `[import] server_tmpdir` and `scratch_dir`** are unused on PostgreSQL and
+  said to be.
+- **ID11 Without the driver** the PostgreSQL brand raises; it does not simulate.
+- **ID12 The two raw `constraint` entries** in the schema files are parsed strictly on
+  PostgreSQL into unique indexes; the schema files do not change.
+- **ID13 Identity restart values** are compared as at least one past the largest id.
+- **ID14 `conditional_update`** counts changed rows on PostgreSQL by excluding rows
+  whose values already equal the new ones.
+- **ID15 The swap, the switch of a generation and recovery keep their sequence of
+  steps.** PostgreSQL's transactional DDL could merge some; this port does not.
+- **ID16 The cleanup the database layer was already owed** (issue 1581) is done first
+  where a second implementation would otherwise repeat it: abstract methods declared
+  as such, the dead code inside `importdb` removed, one statement-and-error helper,
+  one connection-settings object. The rest of that issue is left to it.
+
+## Steps
+
+Each step leaves every existing test passing on MySQL and its statement capture
+unchanged. "Opus" and "Sonnet" name the class of agent the step suits.
+
+- **I0 PostgreSQL 16 and the open facts.** The application's half is done: on
+  Ubuntu 24.04's 16.16 the layout loads and verifies at test scale and the golden
+  suite passes with the count 19.0 gives (the gate report's "After the gate"). What
+  remains is to record, on 16: which deletes run inside `foreign_keys_unchecked`, the
+  range of `idle_session_timeout`, the text a `real` renders as, `jsonb` key order
+  against MySQL's JSON for the preview images, and whether any name passes 63 bytes
+  with `__new` or `__upper` added. Acceptance: each fact written down with the
+  statement that shows it.
+- **I1 Cleanup inside `importdb` and the capture tool** (Sonnet, reviewed). Abstract
+  methods, dead code, a packet-size constant, a frozen connection-settings object. A
+  tool that captures and normalizes the statements a MySQL run of the import suite
+  sends. Acceptance: captures before and after are equal; no stub raises
+  `NotImplementedError`.
+- **I2 One statement-and-error helper** (Opus). Execution, error translation through
+  the brand, commit outside a transaction; a null logger. Acceptance: capture equal;
+  the existing MySQL statement tests unedited.
+- **I3 Orchestration moves to the base** (Opus). The schema walk hands a brand a
+  neutral description of columns and keys; bulk-load chunking and guarding, packets,
+  caches and the read-only simulation move up; the grouping of key statements becomes
+  the brand's. `super.py` is split so that no module passes 1000 lines. Acceptance:
+  capture equal, a read-only import included.
+- **I4 One PostgreSQL layout, in `src`** (Opus, design-heavy). The type map, text
+  classes, names, index expressions, defaults, enum type names and the view move from
+  `benchmarks/brand_copy` into the import's package behind a neutral model, with an
+  adapter from a MySQL catalog (the copy's) and one from the schema files (the
+  import's). ID1 and ID2 take effect here. Acceptance: a test that the two adapters
+  give one layout for the test-scale and complete-scale definitions; a fresh
+  test-scale copy verifies clean and passes the golden suite.
+- **I5 The brand: session, catalog, locks** (Opus). Connection and loaders (ID7),
+  SQLSTATE mapping, advisory locks, catalog reads, `get_db`. Acceptance: unit tests
+  that pin the PostgreSQL statements; the import suite's layer tests on PostgreSQL 16.
+- **I6 The brand: DDL, keys, swaps, view** (Opus). Acceptance: unit tests; the swap
+  and generation tests of the import suite on PostgreSQL 16.
+- **I7 The brand: rows** (Opus). `COPY ... FROM STDIN` with the text guard, inserts
+  and upserts, `conditional_update`, multi-table writes, the carry-over, junction
+  checks without `JSON_TABLE`, streaming reads. Acceptance: unit tests; the bulk-load,
+  carry-over and mult tests on PostgreSQL 16.
+- **I8 The SQL outside `importdb`** (Sonnet, reviewed). Each site listed above goes
+  through a method of the database object. Acceptance: capture equal.
+- **I9 The import suite on both brands** (Sonnet runs, Opus for failures). A brand
+  switch in the suite's database module, schema creation and removal, per-brand forms
+  of the tests that read a catalog. Acceptance: the suite passes on MySQL 8.0 and on
+  PostgreSQL 16 with the same goldens, coverage held.
+- **I10 Equality and the benchmark** (Opus for the comparer, Sonnet for the runs). A
+  comparer of two PostgreSQL schemas (columns, defaults, identity, indexes,
+  constraints, view, enum labels, data digests). `bench_import --brand postgresql`
+  and `compare --brands` over the import's metrics. Acceptance, at test scale and
+  then complete scale: a MySQL import copied equals a PostgreSQL import; the golden
+  suite passes on the direct import; a table of import times by brand.
+- **Gate.** A report to rfrench with the equality result and the import times by
+  brand. Complete-scale runs before it need their word and an idle machine.
+- **I11 Operations, CI, guides** (Sonnet). The deploy chain's dump and load, the
+  scripts, a PostgreSQL 16 job in CI for the import suite, the guides. Acceptance:
+  the job green; Sphinx with warnings as errors.
+- **I12 Review and publication.** Two independent reviews, then local CodeRabbit and
+  astra reviews in batches of at most 100 files, then pull requests on rfrench's word.
+
+## What could stop it
+
+- PostgreSQL 16 lacks something the import's statements need. The application's did
+  not.
+- The layout the schema files give cannot equal the one the catalog gives without
+  changing MySQL's DDL. Then the difference goes to rfrench as a list.
+- A complete-scale import on PostgreSQL is slower than MySQL's by enough to matter.
+  That is a result for the gate, not a reason to stop early.

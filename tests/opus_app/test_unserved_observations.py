@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from django.db import OperationalError, ProgrammingError
 
-from opus_app.apps.tools import db_utils
+from opus_app.apps.tools import db_utils, sql_dialect
 
 
 class _Cursor:
@@ -80,10 +80,31 @@ def test_a_schema_without_a_version_table_has_one_generation(
 ) -> None:
     """MySQL's error 1146, a table that does not exist, joins nothing."""
     error = ProgrammingError(
-        db_utils.MYSQL_TABLE_NOT_EXISTS, "Table 'schema_version' doesn't exist"
+        sql_dialect.MYSQL_TABLE_NOT_EXISTS, "Table 'schema_version' doesn't exist"
     )
     monkeypatch.setattr(db_utils, 'connection', _Connection(error=error))
     assert db_utils.unserved_observations_exist() is False
+
+
+class _UndefinedTableError(Exception):
+    """psycopg's error for a table that does not exist, carrying its SQLSTATE."""
+
+    sqlstate = sql_dialect.POSTGRESQL_UNDEFINED_TABLE
+
+
+def test_a_postgresql_schema_without_a_version_table_has_one_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PostgreSQL's SQLSTATE 42P01, on the driver's error under Django's, joins nothing."""
+    monkeypatch.setattr(sql_dialect, 'current', lambda: sql_dialect.for_vendor('postgresql'))
+    error = ProgrammingError('relation "schema_version" does not exist')
+    error.__cause__ = _UndefinedTableError()
+    connection = _Connection(error=error)
+    monkeypatch.setattr(db_utils, 'connection', connection)
+    assert db_utils.unserved_observations_exist() is False
+    assert connection.statements == [
+        ('SELECT "pending_generation","revertible" FROM "schema_version"', [])
+    ]
 
 
 def test_any_other_database_error_is_raised(monkeypatch: pytest.MonkeyPatch) -> None:

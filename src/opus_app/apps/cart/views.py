@@ -58,7 +58,7 @@ from opus_app.apps.search.views import (
     parse_order_slug,
     url_to_search_params,
 )
-from opus_app.apps.tools import sql_builder
+from opus_app.apps.tools import sql_builder, sql_text
 from opus_app.apps.tools.app_utils import (
     Http400Error,
     api_view,
@@ -81,6 +81,7 @@ from opus_app.apps.tools.app_utils import (
     http500_search_cache_failed,
     json_response,
 )
+from opus_app.apps.tools.db_utils import text_equal_filter, text_in_filter
 from opus_app.apps.tools.dictionary import get_definition
 from opus_app.apps.tools.file_size import nice_file_size
 from opus_app.apps.tools.file_utils import get_pds_products
@@ -92,6 +93,9 @@ log = logging.getLogger(__name__)
 
 #: The cart table's columns, in the order every write to it supplies them.
 _CART_COLUMNS = ('session_id', 'obs_general_id', 'opus_id', 'recycled')
+
+#: The cart table's unique key, ``all_fields``: a session holds an observation once.
+_CART_KEY = ('session_id', 'obs_general_id')
 
 #: The alias of the derived table that lists a session's cart in a sort order, giving each
 #: observation its position, 1, 2, 3, ..., in ``sort_order``.
@@ -516,11 +520,7 @@ def api_reset_session(request: HttpRequest) -> HttpResponse:
         log.error('api_reset_session: Badly formatted download %r', download_str)
         raise Http400Error(http400_bad_download(download_str, request))
 
-    conditions = [
-        sql_builder.binary_op(
-            sql_builder.column('session_id', 'cart'), '=', sql_builder.value(session_id)
-        )
-    ]
+    conditions = [sql_text.text_equals(sql_builder.column('session_id', 'cart'), session_id)]
     if recycle_bin:
         # Only empty the recycle bin, leaving the rest of the cart alone.
         conditions.append(
@@ -588,7 +588,9 @@ def api_create_download(
         return_directly = True
     else:
         num_selections = (
-            Cart.objects.filter(session_id__exact=session_id).filter(recycled=0).count()
+            Cart.objects.filter(text_equal_filter('session_id', session_id))
+            .filter(recycled=0)
+            .count()
         )
         if url_file_only:
             max_selections = settings.MAX_SELECTIONS_FOR_URL_DOWNLOAD
@@ -615,7 +617,7 @@ def api_create_download(
                     }
                 )
         res = (
-            Cart.objects.filter(session_id__exact=session_id)
+            Cart.objects.filter(text_equal_filter('session_id', session_id))
             .filter(recycled=0)
             .values_list('opus_id')
         )
@@ -905,9 +907,7 @@ def _get_download_info(product_types: list[str], session_id: str | None) -> dict
 
     def in_this_cart() -> sql_builder.Expr:
         """Return the condition restricting the cart to this session."""
-        return sql_builder.binary_op(
-            sql_builder.column('session_id', 'cart'), '=', sql_builder.value(session_id)
-        )
+        return sql_text.text_equals(sql_builder.column('session_id', 'cart'), session_id)
 
     def not_recycled() -> sql_builder.Expr:
         """Return the condition excluding the recycle bin."""
@@ -1088,6 +1088,7 @@ def _get_download_info(product_types: list[str], session_id: str | None) -> dict
 
     for alias in ('cat', 'sort', 'short', 'ver', 'full', 'checked'):
         select.add_group_by(sql_builder.column(alias))
+    select.add_selected_group_by(sql_builder.column('download_size', 't2'))
     select.add_order_by(sql_builder.column('sort'))
 
     sql, values = select.build()
@@ -1179,19 +1180,23 @@ def _add_to_cart_table(
     if not isinstance(opus_id_list, (list, tuple)):  # pragma: no cover -
         # We currently never pass in a list
         opus_id_list = [opus_id_list]
-    general_res = ObsGeneral.objects.filter(opus_id__in=opus_id_list).values_list('opus_id', 'id')
+    general_res = ObsGeneral.objects.filter(text_in_filter('opus_id', opus_id_list)).values_list(
+        'opus_id', 'id'
+    )
     if len(general_res) != len(opus_id_list):
         # There are a few things this misses - empty opus_ids and duplicate
         # opus_ids will return this same error. But it doesn't seem worth
         # trying to catch those for an internal API.
         return 'Internal Error: One or more OPUS_IDs not found; ' + 'nothing added to cart'
 
-    num_cart_and_recycle = Cart.objects.filter(session_id__exact=session_id).count()
+    num_cart_and_recycle = Cart.objects.filter(text_equal_filter('session_id', session_id)).count()
 
     # Subtract out the number of observations already in the cart, whether in
     # the recycle bin or not, since these won't count towards the total.
     incart_count = (
-        Cart.objects.filter(session_id__exact=session_id).filter(opus_id__in=opus_id_list).count()
+        Cart.objects.filter(text_equal_filter('session_id', session_id))
+        .filter(text_in_filter('opus_id', opus_id_list))
+        .count()
     )
 
     if num_cart_and_recycle + len(general_res) - incart_count > settings.MAX_SELECTIONS_ALLOWED:
@@ -1218,7 +1223,7 @@ def _add_to_cart_table(
     # If the observation is already in the cart but in the recycle bin, this
     # will override that entry and set the recycled field to 0.
     values = [(session_id, obs_id, opus_id, 0) for opus_id, obs_id in general_res]
-    sql = sql_builder.replace_into_values('cart', _CART_COLUMNS)
+    sql = sql_builder.replace_into_values('cart', _CART_COLUMNS, unique_key=_CART_KEY)
     log.debug('_add_to_cart_table SQL: %r %r', sql, values)
     cursor.executemany(sql, values)
 
@@ -1253,14 +1258,14 @@ def _remove_from_cart_table(
         # If the recycle_bin flag is set, then this updates the existing entries
         # in the cart table to set recycled=1.
         res = (
-            Cart.objects.filter(session_id__exact=session_id)
-            .filter(opus_id__in=opus_id_list)
+            Cart.objects.filter(text_equal_filter('session_id', session_id))
+            .filter(text_in_filter('opus_id', opus_id_list))
             .values_list('opus_id', 'obs_general_id')
         )
         if len(res) != len(opus_id_list):
             return 'Internal Error: One or more OPUS_IDs not found; ' + 'nothing removed from cart'
         values = [(session_id, obs_general_id, opus_id, 1) for opus_id, obs_general_id in res]
-        sql = sql_builder.replace_into_values('cart', _CART_COLUMNS)
+        sql = sql_builder.replace_into_values('cart', _CART_COLUMNS, unique_key=_CART_KEY)
         log.debug('_remove_from_cart_table SQL: %r %r', sql, values)
         cursor.executemany(sql, values)
     else:
@@ -1269,12 +1274,8 @@ def _remove_from_cart_table(
             'cart',
             sql_builder.join_exprs(
                 [
-                    sql_builder.binary_op(
-                        sql_builder.column('session_id', 'cart'), '=', sql_builder.value(session_id)
-                    ),
-                    sql_builder.in_sequence(
-                        sql_builder.column('opus_id', 'cart'), list(opus_id_list)
-                    ),
+                    sql_text.text_equals(sql_builder.column('session_id', 'cart'), session_id),
+                    sql_text.text_in(sql_builder.column('opus_id', 'cart'), list(opus_id_list)),
                 ],
                 'AND',
             ),
@@ -1381,11 +1382,7 @@ def _edit_cart_range(
                         sql_builder.column('id', 'obs_general'),
                         sql_builder.column('obs_general_id', 'cart'),
                     ),
-                    sql_builder.binary_op(
-                        sql_builder.column('session_id', 'cart'),
-                        '=',
-                        sql_builder.value(session_id),
-                    ),
+                    sql_text.text_equals(sql_builder.column('session_id', 'cart'), session_id),
                 ],
                 'AND',
             ),
@@ -1436,10 +1433,8 @@ def _edit_cart_range(
             'INNER', query_source, ordered_join_condition()
         )
         sort_order_select.add_where(
-            sql_builder.binary_op(
-                sql_builder.column('opus_id', 'obs_general'),
-                '=',
-                sql_builder.value(sql_builder.ascii_comparable(opus_id)),
+            sql_text.text_equals(
+                sql_builder.column('opus_id', 'obs_general'), sql_builder.ascii_comparable(opus_id)
             )
         )
         sql, values = sort_order_select.build()
@@ -1478,11 +1473,7 @@ def _edit_cart_range(
                 'cart',
                 sql_builder.join_exprs(
                     [
-                        sql_builder.binary_op(
-                            sql_builder.column('session_id', 'cart'),
-                            '=',
-                            sql_builder.value(session_id),
-                        ),
+                        sql_text.text_equals(sql_builder.column('session_id', 'cart'), session_id),
                         sql_builder.columns_equal(
                             sql_builder.column('obs_general_id', 'cart'),
                             sql_builder.column('id', 'obs_general'),
@@ -1494,7 +1485,9 @@ def _edit_cart_range(
         return from_source
 
     if action == 'addrange' or (action == 'removerange' and recycle_bin):
-        num_cart_and_recycle = Cart.objects.filter(session_id__exact=session_id).count()
+        num_cart_and_recycle = Cart.objects.filter(
+            text_equal_filter('session_id', session_id)
+        ).count()
 
         # removerange with recyclebin=1 only flips the recycled flag on rows that
         # are already in the cart, so its statements are restricted to those.
@@ -1571,7 +1564,13 @@ def _edit_cart_range(
         edit_select.add_column(sql_builder.value(recycled))
         edit_select.add_from_source(range_from_source(restrict_to_cart))
         edit_select.add_where(range_condition)
-        sql, sql_params = sql_builder.replace_into_select('cart', _CART_COLUMNS, edit_select)
+        # No observation is selected twice, as the replace requires: every join gives an
+        # obs_general row at most one row, by the ordered list's unique key (search_id,
+        # obs_general_id), or the cart's (session_id, obs_general_id) under the derived
+        # table, and the primary keys of the obs_ tables and mult the order joins.
+        sql, sql_params = sql_builder.replace_into_select(
+            'cart', _CART_COLUMNS, edit_select, unique_key=_CART_KEY
+        )
 
     elif action == 'removerange':  # recycle_bin == 0
         delete_from_source = sql_builder.FromSource('cart')
@@ -1593,9 +1592,7 @@ def _edit_cart_range(
         # those same observations still joins.
         delete_condition = sql_builder.join_exprs(
             [
-                sql_builder.binary_op(
-                    sql_builder.column('session_id', 'cart'), '=', sql_builder.value(session_id)
-                ),
+                sql_text.text_equals(sql_builder.column('session_id', 'cart'), session_id),
                 range_condition,
             ],
             'AND',
@@ -1650,7 +1647,9 @@ def _edit_cart_addall(
         assert search_id is not None
         results_alias = sql_builder.SEARCH_RESULTS_ALIAS
 
-        num_cart_and_recycle = Cart.objects.filter(session_id__exact=session_id).count()
+        num_cart_and_recycle = Cart.objects.filter(
+            text_equal_filter('session_id', session_id)
+        ).count()
 
         # Subtract off the number of observations already in the cart or
         # recycle bin because adding them back won't change the count.
@@ -1667,9 +1666,7 @@ def _edit_cart_addall(
             ),
         )
         dup_select.add_where(
-            sql_builder.binary_op(
-                sql_builder.column('session_id', 'cart'), '=', sql_builder.value(session_id)
-            )
+            sql_text.text_equals(sql_builder.column('session_id', 'cart'), session_id)
         )
         sql, values = dup_select.build()
         try:
@@ -1707,7 +1704,11 @@ def _edit_cart_addall(
                 sql_builder.column('id', results_alias), sql_builder.column('id', 'obs_general')
             ),
         )
-        sql, values = sql_builder.replace_into_select('cart', _CART_COLUMNS, addall_select)
+        # No observation is selected twice, as the replace requires: the search's rows
+        # are unique by (search_id, obs_general_id).
+        sql, values = sql_builder.replace_into_select(
+            'cart', _CART_COLUMNS, addall_select, unique_key=_CART_KEY
+        )
 
         log.debug('_edit_cart_addall SQL: %r %r', sql, values)
         cursor.execute(sql, values)
@@ -1720,9 +1721,7 @@ def _edit_cart_addall(
             sql, values = sql_builder.update(
                 'cart',
                 [('recycled', 0)],
-                sql_builder.binary_op(
-                    sql_builder.column('session_id', 'cart'), '=', sql_builder.value(session_id)
-                ),
+                sql_text.text_equals(sql_builder.column('session_id', 'cart'), session_id),
             )
             log.debug('_edit_cart_addall SQL: %r %r', sql, values)
             cursor.execute(sql, values)

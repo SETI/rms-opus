@@ -24,8 +24,8 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.db import connection
 
 from opus_app.apps.search.models import ObsPreview
-from opus_app.apps.tools import sql_builder
-from opus_app.apps.tools.db_utils import unserved_observations_exist
+from opus_app.apps.tools import sql_builder, sql_text
+from opus_app.apps.tools.db_utils import text_equal_filter, unserved_observations_exist
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -160,11 +160,12 @@ def get_pds_products(
             sql_builder.parenthesize(sql_builder.join_exprs(product_type_conditions, 'OR'))
         )
     select.add_where(
-        sql_builder.in_sequence(
+        sql_text.text_in(
             obs_files_column('opus_id'), [sql_builder.ascii_comparable(x) for x in opus_id_list]
         )
     )
-    select.add_order_by(obs_files_column('opus_id'))
+    for key in sql_text.text_sort_keys(obs_files_column('opus_id')):
+        select.add_order_by(key)
     select.add_order_by(obs_files_column('version_number'), descending=True)
     select.add_order_by(obs_files_column('sort_order'))
     select.add_order_by(obs_files_column('product_order'))
@@ -322,7 +323,9 @@ def get_pds_preview_images(
             preview_json = preview_jsons[idx]
         else:
             try:
-                preview_json = ObsPreview.objects.get(obs_general__opus_id=opus_id).preview_images
+                preview_json = ObsPreview.objects.get(
+                    text_equal_filter('obs_general__opus_id', opus_id)
+                ).preview_images
             except ObjectDoesNotExist:  # pragma: no cover - import error
                 log.error(
                     'get_pds_preview_images: Failed to find opus_id "%r" ' + 'in obs_preview',

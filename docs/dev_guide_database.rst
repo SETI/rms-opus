@@ -8,14 +8,16 @@ reads it, and neither one knows anything about the other: they share this schema
 their only other common ground is :mod:`opus_config` and :mod:`opus_support`. That makes
 it the thing to understand first, which is why it comes before both of them here.
 
-It is one MySQL schema. Observation metadata lives in the ``obs_*`` tables, one row per
-observation and one table per group of fields the user interface offers as a "Constraints"
-menu; the enumerated values those rows point at live in the ``mult`` table, beside
-``mult_field`` and ``mult_group``; and a handful of auxiliary tables describe the fields
-themselves, hold the data dictionary, and carry what a user's session produces. No OPUS
-table is created by a Django migration: the import pipeline creates every one of them
-from a checked-in JSON description, and the only tables in the schema that a migration
-does create are Django's own contrib tables.
+It is one MySQL schema, which the import writes; the web application also runs on a
+PostgreSQL copy of it, in :ref:`the application layout
+<dev_guide_benchmarks_application_layout>`. Observation metadata lives in the ``obs_*``
+tables, one row per observation and one table per group of fields the user interface
+offers as a "Constraints" menu; the enumerated values those rows point at live in the
+``mult`` table, beside ``mult_field`` and ``mult_group``; and a handful of auxiliary
+tables describe the fields themselves, hold the data dictionary, and carry what a user's
+session produces. No OPUS table is created by a Django migration: the import pipeline
+creates every one of them from a checked-in JSON description, and the only tables in the
+schema that a migration does create are Django's own contrib tables.
 
 .. toctree::
    :maxdepth: 1

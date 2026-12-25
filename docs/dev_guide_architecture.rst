@@ -7,6 +7,8 @@ OPUS is two programs joined by one database. The import pipeline writes the data
 the PDS holdings; the Django application reads it and answers requests. Nothing flows the
 other way -- the web application never writes an ``obs_`` table -- and the two share only
 :mod:`opus_config`, :mod:`opus_support`, and their understanding of what the tables mean.
+The import writes MySQL. The application runs on MySQL or on PostgreSQL, whichever
+``[database] brand`` names.
 
 This is the one-page map. Read it before either subsystem's chapters:
 :ref:`dev_guide_import` for the pipeline, :ref:`dev_guide_webapp` for the application.
@@ -123,7 +125,7 @@ view, and -- for anything that searches -- reaches the database through the rows
         V --> P[url_to_search_params:<br/>the query string becomes<br/>selections and extras]
         P --> Q[get_search_id:<br/>register the search, and write<br/>its results once]
         Q --> S[sql_builder.Select:<br/>join the obs_ tables and mult]
-        S --> D[(MySQL)]
+        S --> D[(MySQL or PostgreSQL)]
         D --> F[Format as JSON, CSV or HTML]
         F --> RESP([HTTP response])
         V -.->|no search| F

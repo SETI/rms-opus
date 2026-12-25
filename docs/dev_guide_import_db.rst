@@ -16,7 +16,7 @@ One module per database brand, behind one abstract interface.
 :func:`opus_import.importdb.get_db` is the only way the pipeline opens a database: it
 dispatches on the brand named in the configuration and returns an
 :class:`~opus_import.importdb.super.ImportDBSuper`, **so no step module names a brand**.
-MySQL is the only brand implemented.
+MySQL is the only brand the pipeline implements.
 
 The package's whole public surface is :func:`~opus_import.importdb.get_db`,
 :func:`~opus_import.importdb.lock_name`, which names a server-wide lock belonging to one
@@ -647,8 +647,10 @@ Nothing here is implemented. The class inherits every
 :exc:`NotImplementedError` stub unchanged and defines only a constructor, and
 :func:`~opus_import.importdb.get_db` has no branch that returns it. The module exists so
 that the brand abstraction has a second brand to point at, and so that adding one is a
-matter of filling this in and adding a branch. :mod:`opus_app.settings` carries the
-matching placeholder on the Django side.
+matter of filling this in and adding a branch. The web application is not bound by it:
+it runs on PostgreSQL, and :mod:`opus_app.settings` maps the brand to Django's
+PostgreSQL engine, against a copy of a MySQL import in
+:ref:`the application layout <dev_guide_benchmarks_application_layout>`.
 
 .. _dev_guide_import_db_import_util:
 

@@ -43,7 +43,7 @@ from django.utils import timezone
 
 from opus_app.apps.paraminfo.models import ParamInfo
 from opus_app.apps.search.models import UserSearches
-from opus_app.apps.tools import import_constants, sql_builder
+from opus_app.apps.tools import import_constants, sql_builder, sql_dialect, sql_text
 from opus_app.apps.tools.app_utils import (
     Http400Error,
     api_view,
@@ -61,12 +61,14 @@ from opus_app.apps.tools.app_utils import (
     strip_numeric_suffix,
 )
 from opus_app.apps.tools.db_utils import (
-    MYSQL_EXECUTION_TIME_EXCEEDED,
     is_ascii_column,
     is_deadlock_error,
     is_lock_timeout_error,
+    is_text_column,
+    is_text_search_column,
     resolve_category,
 )
+from opus_app.apps.tools.icu_regex import UnsupportedPatternError, may_tell_case_apart
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -87,6 +89,12 @@ log = logging.getLogger(__name__)
 
 # How many regular expressions the server accepted each process remembers.
 _REGEX_CACHE_SIZE = 1024
+
+# How many rows a search's build writes before the planner's statistics of
+# search_results.search_id are refreshed after it
+# (sql_dialect.SQLDialect.refresh_planner_statistics). Under it the planner's
+# expectation of almost no rows costs little; the refresh costs a sample of the table.
+_STATISTICS_REFRESH_ROWS = 50_000
 
 
 ################################################################################
@@ -235,6 +243,12 @@ def api_string_search_choices(request: HttpRequest, slug: str, *, api_code: int)
         return json_response(result)
 
     partial_query = selections[param_qualified_name][0]
+    # A regular expression may tell apart spellings of a value that the brand's text
+    # comparison finds equal, which a brand testing the match on one spelling must know.
+    match_ignores_case = not any(
+        qtype == 'regex' and may_tell_case_apart(value)
+        for qtype, value in zip(query_qtype_list, selections[param_qualified_name], strict=False)
+    )
     del selections[param_qualified_name]
 
     search = get_search_results(selections, extras, api_code=api_code)
@@ -267,11 +281,11 @@ def api_string_search_choices(request: HttpRequest, slug: str, *, api_code: int)
         cached_val['reqno'] = reqno
         return json_response(cached_val)
 
-    param_column = sql_builder.column(param_name, param_category)
     # A surface geometry body's category is the body's rows of a table every body shares,
     # read under the category's name; each statement keeps to those rows.
     category = resolve_category(param_category)
     cursor = connection.cursor()
+    dialect = sql_dialect.current()
 
     final_results: list[Any] | None = None
     truncated_results = False
@@ -280,35 +294,62 @@ def api_string_search_choices(request: HttpRequest, slug: str, *, api_code: int)
     # autocompletion, so the choices then come from every observation instead.
     do_simple_search = search.result_count >= settings.STRINGCHOICE_FULL_SEARCH_COUNT_THRESHOLD
 
+    # The choices meet the partial query, and keep to the category's rows.
+    match = None
+    if partial_query:
+        # get_string_query returns both halves together or neither, and the
+        # None case returned above.
+        assert like_params is not None
+        match = sql_builder.Expr(like_query, like_params)
+    target = category.target_condition()
+    conditions = [] if target is None else [target]
+    # A prefix is a range of the column's index, which a brand may seek to.
+    prefix = bool(query_qtype_list) and all(qtype == 'begins' for qtype in query_qtype_list)
+    # The column need not be a string field's: any field's choices may be asked for.
+    text = is_text_search_column(
+        category.table, param_name, parse_form_type(param_info.form_type)[0]
+    )
+    # A choice read from a column the model declares as text is a string.
+    declared_text = is_text_column(category.table, param_name)
+    nullable = category.model._meta.get_field(param_name).null
+    # A brand may step through an index from one value to the next only where one leads
+    # with the column in the order its statement reads.
+    upper_indexed = dialect.column_leads_upper_index(
+        connection, category.table, param_name, nulls_first=nullable
+    )
+
     if not do_simple_search:
         max_time = settings.STRINGCHOICE_FULL_SEARCH_TIME_THRESHOLD
-        select = sql_builder.Select(distinct=True, max_execution_time=max_time)
-        select.add_column(param_column)
         # The search's results are an INNER JOIN because we only want opus_ids
         # that appear in them to cause result rows. The join is on
         # obs_general_id in practice: there are currently no string fields in
         # obs_general, so param_category is never obs_general here.
-        select.add_from(category.source).add_join(
+        from_source = sql_builder.FromSource(category.source).add_join(
             'INNER',
             sql_builder.search_results_source(search.search_id),
             search_results_join_condition(param_category),
         )
-        category.restrict(select)
-
-        if partial_query:
-            # get_string_query returns both halves together or neither, and the
-            # None case returned above.
-            assert like_params is not None
-            select.add_where(sql_builder.Expr(like_query, like_params))
-
-        select.add_order_by(param_column)
-        select.limit(limit + 1)
-        sql, sql_params = select.build()
+        sql, sql_params = sql_text.distinct_values(
+            param_name,
+            from_source,
+            param_category,
+            conditions,
+            match,
+            prefix=prefix,
+            limit=limit + 1,
+            max_execution_time=max_time,
+            text=text,
+            declared_text=declared_text,
+            nullable=nullable,
+            upper_indexed=upper_indexed,
+            match_ignores_case=match_ignores_case,
+        )
 
         try:
-            cursor.execute(sql, tuple(sql_params))
+            with dialect.time_limit(cursor, max_time):
+                cursor.execute(sql, tuple(sql_params))
         except DatabaseError as e:
-            if e.args[0] != MYSQL_EXECUTION_TIME_EXCEEDED:  # pragma: no cover -
+            if not dialect.is_time_limit_error(e):  # pragma: no cover -
                 # database error
                 log.exception('api_string_search_choices: "%r" failed', sql)
                 return HttpResponseServerError(http500_database_error(request))
@@ -319,29 +360,31 @@ def api_string_search_choices(request: HttpRequest, slug: str, *, api_code: int)
         # This will give more results than we really want, but will be much
         # faster
         max_time = settings.STRINGCHOICE_FULL_SEARCH_TIME_THRESHOLD2
-        select = sql_builder.Select(distinct=True, max_execution_time=max_time)
-        select.add_column(param_column)
         # Every stored value, as the mult choices list theirs: a value only a pending
         # generation holds is suggested before its switch, and one only a retired
         # generation holds until the purge. A join to the obs_general view would cost the
         # column's skip scan.
-        select.add_from(category.source)
-        category.restrict(select)
-
-        if partial_query:
-            # get_string_query returns both halves together or neither, and the
-            # None case returned above.
-            assert like_params is not None
-            select.add_where(sql_builder.Expr(like_query, like_params))
-
-        select.add_order_by(param_column)
-        select.limit(limit + 1)
-        sql, sql_params = select.build()
+        sql, sql_params = sql_text.distinct_values(
+            param_name,
+            sql_builder.FromSource(category.source),
+            param_category,
+            conditions,
+            match,
+            prefix=prefix,
+            limit=limit + 1,
+            max_execution_time=max_time,
+            text=text,
+            declared_text=declared_text,
+            nullable=nullable,
+            upper_indexed=upper_indexed,
+            match_ignores_case=match_ignores_case,
+        )
 
         try:
-            cursor.execute(sql, tuple(sql_params))
+            with dialect.time_limit(cursor, max_time):
+                cursor.execute(sql, tuple(sql_params))
         except DatabaseError as e:  # pragma: no cover - database error
-            if e.args[0] != MYSQL_EXECUTION_TIME_EXCEEDED:  # pragma: no cover -
+            if not dialect.is_time_limit_error(e):  # pragma: no cover -
                 # database error
                 log.exception('api_string_search_choices: "%r" failed', sql)
                 return HttpResponseServerError(http500_database_error(request))
@@ -929,7 +972,8 @@ def url_to_search_params(
             new_value
             and qtype_val == 'regex'
             and not allow_regex_errors
-            and not _valid_regex(new_value)
+            and _valid_regex(new_value, ascii_column=_is_ascii_field(param_qualified_name_no_num))
+            is None
         ):
             if not allow_errors:
                 log.error(
@@ -1113,13 +1157,19 @@ def _build_search_results(
     The row lock is the point concurrent builders serialize on: a second builder of
     the same search waits on ``FOR UPDATE`` until the first commits, then reads the
     committed count and returns it. The wait is bounded by ``[django]
-    search_build_timeout``, set as the session's ``innodb_lock_wait_timeout`` for the
-    build only and restored afterward. The rows are numbered by ``ROW_NUMBER()`` in the
-    search's order, and the count, ``results_built_at`` and ``last_used_at`` are
-    written in the transaction that writes them, so a build that fails or a worker
-    that dies leaves the search unbuilt. Django's MySQL connection runs at ``READ
-    COMMITTED``, so the ``INSERT ... SELECT`` takes no shared locks on the rows it
-    reads.
+    search_build_timeout``, for the build's transaction only
+    (`opus_app.apps.tools.sql_dialect.SQLDialect.lock_wait_limit`). The rows are numbered
+    by ``ROW_NUMBER()`` in the search's order, and the count, ``results_built_at`` and
+    ``last_used_at`` are written in the transaction that writes them, so a build that
+    fails or a worker that dies leaves the search unbuilt. Django's MySQL connection runs
+    at ``READ COMMITTED``, so the ``INSERT ... SELECT`` takes no shared locks on the rows
+    it reads; on PostgreSQL an ordinary read, as that ``SELECT`` is, takes none at any
+    level. Once the transaction has committed, a build of at least
+    `_STATISTICS_REFRESH_ROWS` rows has the planner's statistics of
+    ``search_results.search_id`` refreshed
+    (`opus_app.apps.tools.sql_dialect.SQLDialect.refresh_planner_statistics`), which
+    sends nothing on MySQL and never fails the build: a database error getting the
+    refresh's cursor is logged and the count returned.
 
     Parameters:
         search_id: The search's row.
@@ -1152,13 +1202,13 @@ def _build_search_results(
         'search_results', ('search_id', 'sort_order', 'obs_general_id'), select
     )
 
+    dialect = sql_dialect.current()
+    now = dialect.utc_timestamp()
     with connection.cursor() as cursor:
-        # How long this session waits for a row lock, raised for this transaction only.
-        cursor.execute('SELECT @@SESSION.innodb_lock_wait_timeout')
-        (previous_wait,) = cursor.fetchone()
-        cursor.execute('SET SESSION innodb_lock_wait_timeout = %s', [settings.SEARCH_BUILD_TIMEOUT])
+        # How long this transaction waits for a row lock, for this transaction only.
+        lock_wait = dialect.lock_wait_limit(cursor, settings.SEARCH_BUILD_TIMEOUT)
         try:
-            with transaction.atomic():
+            with lock_wait.transaction():
                 # Lock the search's row. A request already storing this search's results
                 # holds the lock, so this waits until that request commits.
                 cursor.execute(
@@ -1173,9 +1223,10 @@ def _build_search_results(
                 time1 = time.time()
                 cursor.execute(insert_sql, params)
                 count = int(cursor.rowcount)
+                # Every interpolation is the dialect's expression for the time.
                 cursor.execute(
-                    'UPDATE user_searches SET result_count = %s, '
-                    'results_built_at = UTC_TIMESTAMP(), last_used_at = UTC_TIMESTAMP() '
+                    'UPDATE user_searches SET result_count = %s, '  # nosec B608
+                    f'results_built_at = {now}, last_used_at = {now} '
                     'WHERE id = %s',
                     [count, search_id],
                 )
@@ -1195,7 +1246,7 @@ def _build_search_results(
                 )
             return None
         finally:
-            _restore_lock_wait(cursor, previous_wait)
+            _restore_lock_wait(lock_wait)
     log.debug(
         'API %r (%.3f) _build_search_results: %r *** PARAMS %r',
         str(api_code),
@@ -1203,22 +1254,31 @@ def _build_search_results(
         insert_sql,
         str(params),
     )
+    if count >= _STATISTICS_REFRESH_ROWS:
+        # The planner learns of the search's rows here rather than from a later sample of
+        # the whole table, so the statements that join them are planned for their number.
+        # The rows are committed, so a refresh that cannot even get a cursor is skipped, as
+        # the dialect skips one that fails, and the build's count stands.
+        try:
+            with connection.cursor() as cursor:
+                dialect.refresh_planner_statistics(cursor, 'search_results', 'search_id')
+        except DatabaseError:
+            log.exception('_build_search_results: could not refresh the planner statistics')
     return count
 
 
-def _restore_lock_wait(cursor: Any, previous_wait: int) -> None:
-    """Set the session's lock wait back after a build, closing a connection that fails.
+def _restore_lock_wait(lock_wait: sql_dialect.LockWaitLimit) -> None:
+    """Give the connection back its lock wait after a build, closing a connection that fails.
 
     The restore must not replace the error a build already logged and answered, so a
     connection that cannot take it is closed, and Django opens a fresh one, with the
     server's default wait, for the next statement.
 
     Parameters:
-        cursor: The build's cursor.
-        previous_wait: The wait the build replaced.
+        lock_wait: The build's lock wait limit.
     """
     try:
-        cursor.execute('SET SESSION innodb_lock_wait_timeout = %s', [previous_wait])
+        lock_wait.restore()
     except DatabaseError:  # pragma: no cover - the connection failed during the build
         log.exception('_build_search_results: could not restore the lock wait; reconnecting')
         connection.close()
@@ -1371,8 +1431,11 @@ def _stamp_last_used(search_id: int) -> bool:
         )
         if cursor.fetchone() is None:
             return False
+        # The interpolation is the dialect's expression for the time.
         cursor.execute(
-            'UPDATE user_searches SET last_used_at = UTC_TIMESTAMP() WHERE id = %s', [search_id]
+            f'UPDATE user_searches SET last_used_at = {sql_dialect.current().utc_timestamp()} '  # nosec B608
+            'WHERE id = %s',
+            [search_id],
         )
     return True
 
@@ -1783,7 +1846,8 @@ def _server_accepts_regex(r: str) -> Literal[True]:
     not taken for the pattern's answer.
 
     Parameters:
-        r: The regular expression, as the caller typed it.
+        r: The regular expression, as the server's engine reads it
+            (`sql_dialect.SQLDialect.regular_expression`).
 
     Returns:
         True, when the server accepted it.
@@ -1791,30 +1855,46 @@ def _server_accepts_regex(r: str) -> Literal[True]:
     Raises:
         django.db.DatabaseError: If the server refused it.
     """
-    cursor = connection.cursor()
-    cursor.execute('SELECT REGEXP_LIKE("x", %s)', (r,))
+    sql_dialect.current().check_regular_expression(connection.cursor(), r)
     return True
 
 
-def _valid_regex(r: str) -> bool:
-    """Whether the database will accept a regular expression the caller typed.
+def _valid_regex(r: str, *, ascii_column: bool = False) -> str | None:
+    """Return a regular expression the caller typed as the server runs it, if it is valid.
 
-    The only way to know is to ask the server, since OPUS searches run the
-    expression through MySQL rather than through Python. Each process remembers
-    the patterns the server accepted, up to `_REGEX_CACHE_SIZE` of them.
+    The caller writes ICU's syntax. The brand's dialect gives the pattern its server
+    reads (`sql_dialect.SQLDialect.regular_expression`), refusing one its engine would
+    read differently, and the server is then asked to compile it, since OPUS searches
+    run the expression there rather than in Python. Each process remembers the patterns
+    the server accepted, up to `_REGEX_CACHE_SIZE` of them.
 
     Parameters:
-        r: The regular expression, as the caller typed it.
+        r: The regular expression, as the caller typed it, or folded for an ASCII
+            column.
+        ascii_column: Whether the column it searches is an ASCII column.
 
     Returns:
-        True if the server accepted it.
+        The pattern to bind, which is not empty, or None when the dialect or the server
+        refused it.
     """
     # No need to log a refusal, because it's just bad user input, not a real
     # internal error.
     try:
-        return _server_accepts_regex(r)
-    except DatabaseError:
-        return False
+        pattern = sql_dialect.current().regular_expression(r, ascii_column=ascii_column)
+        _server_accepts_regex(pattern)
+    except (UnsupportedPatternError, DatabaseError):
+        return None
+    return pattern
+
+
+def _is_ascii_field(param_qualified_name: str) -> bool:
+    """Return whether a ``<category>.<field>`` name's column is an ASCII column.
+
+    Parameters:
+        param_qualified_name: The field's qualified name, without a clause number.
+    """
+    category, _, name = param_qualified_name.partition('.')
+    return is_ascii_column(resolve_category(category).table, name)
 
 
 def get_string_query(
@@ -1832,7 +1912,11 @@ def get_string_query(
     A value searched for in an ASCII column is folded to ASCII
     (`sql_builder.ascii_comparable`), since no value of the column holds any other
     character; a regular expression is folded without mapping compatibility characters,
-    which could become operators.
+    which could become operators. A value searched for in another column is given as the
+    brand compares it with that column (`sql_text.search_comparable`). The conditions
+    ignore case (`sql_text.text_equals`, `sql_text.text_like`,
+    `sql_text.regex_match`), and a regular expression is the brand's form of the
+    caller's (`_valid_regex`).
 
     Returns an `sql_builder.Expr`, which is a `(sql, params)` pair, or the pair
     `(None, None)` if the query cannot be built.
@@ -1853,8 +1937,13 @@ def get_string_query(
 
     cat_name = param_info.category_name
     name = param_info.name
+    table = resolve_category(cat_name).table
     param_column = sql_builder.column(name, cat_name)
-    ascii_column = is_ascii_column(resolve_category(cat_name).table, name)
+    # The choices of any field may be asked for (api_string_search_choices), and a column
+    # that is not text is compared through its text, as MySQL converts it.
+    if not is_text_search_column(table, name, parse_form_type(param_info.form_type)[0]):
+        param_column = sql_text.text_form(param_column)
+    ascii_column = is_ascii_column(table, name)
 
     if len(qtypes) == 0:
         qtypes = ['contains'] * len(values)
@@ -1877,6 +1966,8 @@ def get_string_query(
         qtype = qtypes[idx]
         if ascii_column:
             value = sql_builder.ascii_comparable(value, compatibility=qtype != 'regex')
+        elif qtype != 'regex':
+            value = sql_text.search_comparable(value, equality=qtype == 'matches')
 
         if qtype != 'regex':
             value = value.replace('\\', '\\\\')
@@ -1885,23 +1976,20 @@ def get_string_query(
                 value = value.replace('_', '\\_')
 
         if qtype == 'contains':
-            clause = sql_builder.binary_op(
-                param_column, 'LIKE', sql_builder.value('%' + value + '%')
-            )
+            clause = sql_text.text_like(param_column, '%' + value + '%')
         elif qtype == 'begins':
-            clause = sql_builder.binary_op(param_column, 'LIKE', sql_builder.value(value + '%'))
+            clause = sql_text.text_like(param_column, value + '%')
         elif qtype == 'ends':
-            clause = sql_builder.binary_op(param_column, 'LIKE', sql_builder.value('%' + value))
+            clause = sql_text.text_like(param_column, '%' + value)
         elif qtype == 'matches':
-            clause = sql_builder.binary_op(param_column, '=', sql_builder.value(value))
+            clause = sql_text.text_equals(param_column, value, pad_space=ascii_column)
         elif qtype == 'excludes':
-            clause = sql_builder.binary_op(
-                param_column, 'NOT LIKE', sql_builder.value('%' + value + '%')
-            )
+            clause = sql_text.text_like(param_column, '%' + value + '%', negated=True)
         elif qtype == 'regex':
-            if not _valid_regex(value):
+            pattern = _valid_regex(value, ascii_column=ascii_column)
+            if pattern is None:
                 return None, None
-            clause = sql_builder.binary_op(param_column, 'RLIKE', sql_builder.value(value))
+            clause = sql_text.regex_match(param_column, pattern)
         else:  # pragma: no cover - protecting against future bugs
             log.error(
                 'get_string_query: Unknown qtype %r '
@@ -2527,6 +2615,12 @@ def create_order_by_terms(
             order_column = sql_builder.column('label', alias)
             is_multigroup = form_type == 'MULTIGROUP'
             order_mult_tables.add((alias, is_multigroup, pi.category_name, pi.name))
+        elif is_text_search_column(resolve_category(pi.category_name).table, pi.name, form_type):
+            # MySQL's collation sorts these without regard to case.
+            order_terms += [
+                (key, descending_params[i]) for key in sql_text.text_sort_keys(order_column)
+            ]
+            continue
         order_terms.append((order_column, descending_params[i]))
 
     return order_terms, order_mult_tables, order_obs_tables

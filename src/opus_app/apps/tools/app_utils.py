@@ -39,6 +39,7 @@ from django.template import loader
 from django.utils.html import escape
 
 from opus_app.apps.cart.models import Cart
+from opus_app.apps.tools import sql_dialect
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -162,7 +163,10 @@ def get_session_id(request: HttpRequest) -> str | None:
     The caller can override the sessionid (only for internal testing
     purposes) by specifying the __sessionid=<S> parameter. The cart stores it in an
     ASCII column of a fixed width, so a value that is not ASCII or is longer than that
-    is refused before any query compares it.
+    is refused before any query compares it. An accepted value is returned in the
+    spelling the cart stores and compares
+    (`opus_app.apps.tools.sql_dialect.SQLDialect.session_key`): on PostgreSQL without
+    trailing spaces and with its letters in lower case, and on MySQL as given.
 
     Parameters:
         request: The request whose session is wanted.
@@ -179,8 +183,13 @@ def get_session_id(request: HttpRequest) -> str | None:
         session_id = request.GET.get('__sessionid', None)
     max_length = Cart._meta.get_field('session_id').max_length
     assert max_length is not None
-    if session_id is not None and (not session_id.isascii() or len(session_id) > max_length):
-        raise Http400Error(http400_bad_session_id(request))
+    if session_id is not None:
+        if not session_id.isascii() or len(session_id) > max_length:
+            raise Http400Error(http400_bad_session_id(request))
+        # Only the override is respelled: a key Django issues is lower-case letters and
+        # digits, already the cart's spelling, and prune compares the cart's rows byte for
+        # byte with the key Django holds.
+        session_id = sql_dialect.current().session_key(session_id)
     if session_id is None:  # pragma: no cover - only happens with real web browser
         if not request.session.get('has_session'):
             request.session['has_session'] = True
