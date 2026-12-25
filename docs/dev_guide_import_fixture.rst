@@ -352,6 +352,10 @@ the expected-products assertion satisfied. A broken run can never be blessed. It
 how ``warning_whitelist.txt`` is first written -- each message reviewed, given its
 why-benign comment, and admitted one at a time.
 
+A change to the fixture can change what the web application answers too. Those answers are
+recorded by ``python -m import_tests.tools.make_web_goldens``, run as
+:ref:`the testing guide <dev_guide_testing_web_answers>` describes.
+
 Reading the diffs
 -----------------
 

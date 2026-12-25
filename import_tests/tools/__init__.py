@@ -1,9 +1,10 @@
 """Programs behind the mini-holdings suite.
 
-Two of them are run by hand and own what they write:
+Three of them are run by hand and own what they write:
 `import_tests.tools.make_mini_holdings` records the fixture from the real PDS holdings,
-and `import_tests.tools.make_mini_goldens` records the expected database contents from a
-clean run. Neither runs in CI.
+`import_tests.tools.make_mini_goldens` records the expected database contents from a
+clean run, and `import_tests.tools.make_web_goldens` records the web application's answers
+to `import_tests.tools.web_requests` from one. None of them runs in CI.
 
 `import_tests.tools.sql_capture` records the SQL a run of the suite sends to MySQL and
 compares two recordings; it is run by hand to show that a change left the statements as
