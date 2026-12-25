@@ -640,7 +640,8 @@ import's own machinery. `docs/user_guide_installation.rst` and
   import-built schema** than on the copy and on MySQL. A `VACUUM (ANALYZE)` at the end
   of the import does not close the gap. The copy's tables lie in id order and an
   import's do not; no session has been timed on an import-built schema whose rows were
-  put in that order.
+  put in that order. rfrench ruled on 2026-12-24 that the gap, milliseconds on a cached
+  fetch, is not worth the test.
 - **The spelling of `obs_profile.quality_score`'s values**, which depends on the order
   the bundles arrive in. Filed at rfrench's word as issue 1602, low priority. No effect
   was found in the web application, which returns labels and compares values without
