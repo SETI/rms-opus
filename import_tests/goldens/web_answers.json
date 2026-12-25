@@ -1123,6 +1123,309 @@
   },
   "errors": []
  },
+ "note_matches_no_break_space": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 22,
+   "available": 22,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Note"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Note"
+   ],
+   "page": [
+    [
+     "co-uvis-occ-2005-141-alpvir-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2005-144-omicet-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2005-159-alpleo-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2005-195-sigsgr-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2006-204-alpori-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-285-gamlup-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-311-gampeg-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-325-alpara-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-337-etalup-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-350-kapcen-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2007-082-alpaur-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2007-105-rhya-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-003-alpsco-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-063-rleo-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-092-alptra-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-112-rcas-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-167-gamcru-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-226-rscnc-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-328-epsmus-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2009-095-betpeg-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2012-339-rlyr-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2013-019-whya-i",
+     "Data quality good"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "note_matches_control": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 22,
+   "available": 22,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Note"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Note"
+   ],
+   "page": [
+    [
+     "co-uvis-occ-2005-141-alpvir-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2005-144-omicet-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2005-159-alpleo-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2005-195-sigsgr-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2006-204-alpori-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-285-gamlup-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-311-gampeg-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-325-alpara-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-337-etalup-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-350-kapcen-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2007-082-alpaur-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2007-105-rhya-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-003-alpsco-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-063-rleo-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-092-alptra-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-112-rcas-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-167-gamcru-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-226-rscnc-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-328-epsmus-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2009-095-betpeg-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2012-339-rlyr-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2013-019-whya-i",
+     "Data quality good"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "note_matches_sharp_s": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 1,
+   "available": 1,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Note"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Note"
+   ],
+   "page": [
+    [
+     "nh-lorri-lor_0402790938",
+     "2011 HF103, SSR1, 4X4, 19.967 INT, 3 IMAGE"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "note_contains_sharp_s": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 0,
+   "available": 0,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Note"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Note"
+   ],
+   "page": []
+  },
+  "errors": []
+ },
+ "note_contains_combining_mark": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 0,
+   "available": 0,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Note"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Note"
+   ],
+   "page": []
+  },
+  "errors": []
+ },
+ "note_contains_acute_accent": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 0,
+   "available": 0,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Note"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Note"
+   ],
+   "page": []
+  },
+  "errors": []
+ },
  "note_excludes": {
   "status": 200,
   "body": {
@@ -1803,6 +2106,613 @@
   },
   "errors": []
  },
+ "note_regex_word_boundary": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 40,
+   "available": 40,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Note"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Note"
+   ],
+   "page": [
+    [
+     "co-uvis-occ-2004-280-xi2cet-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2005-141-alpvir-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2005-144-omicet-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2005-159-alpleo-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2005-175-126tau-i",
+     "Data quality fair"
+    ],
+    [
+     "co-uvis-occ-2005-195-sigsgr-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2005-232-alpsco-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2006-204-alpori-i",
+     "Data quality poor"
+    ],
+    [
+     "co-vims-occ-2006-204-alpori-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-252-alptau-i",
+     "Data quality poor"
+    ],
+    [
+     "co-vims-occ-2006-268-delvir-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2006-268-delvir-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2006-285-gamlup-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2006-301-cwleo-e",
+     "Data quality fair"
+    ],
+    [
+     "co-uvis-occ-2006-306-mupsa-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2006-311-gampeg-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-325-alpara-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-337-etalup-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-350-kapcen-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-364-delper-e",
+     "Data quality fair"
+    ],
+    [
+     "co-uvis-occ-2007-009-gamgru-e",
+     "Data quality fair"
+    ],
+    [
+     "co-uvis-occ-2007-027-epspsa-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2007-056-chicen-i",
+     "Data quality fair"
+    ],
+    [
+     "co-uvis-occ-2007-060-theara-e",
+     "Data quality fair"
+    ],
+    [
+     "co-vims-occ-2007-082-alpaur-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2007-105-rhya-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-003-alpsco-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-063-rleo-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-092-alptra-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-112-rcas-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-167-gamcru-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-210-betgru-i",
+     "Data quality poor"
+    ],
+    [
+     "co-vims-occ-2008-226-rscnc-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-328-epsmus-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2009-095-betpeg-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2012-180-alpcma-i",
+     "Data quality fair"
+    ],
+    [
+     "co-vims-occ-2012-315-alpcet-e",
+     "Data quality fair"
+    ],
+    [
+     "co-vims-occ-2012-339-rlyr-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2013-019-whya-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2013-090-mucep-e",
+     "Data quality fair"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "note_regex_not_word_boundary": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 40,
+   "available": 40,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Note"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Note"
+   ],
+   "page": [
+    [
+     "co-uvis-occ-2004-280-xi2cet-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2005-141-alpvir-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2005-144-omicet-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2005-159-alpleo-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2005-175-126tau-i",
+     "Data quality fair"
+    ],
+    [
+     "co-uvis-occ-2005-195-sigsgr-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2005-232-alpsco-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2006-204-alpori-i",
+     "Data quality poor"
+    ],
+    [
+     "co-vims-occ-2006-204-alpori-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-252-alptau-i",
+     "Data quality poor"
+    ],
+    [
+     "co-vims-occ-2006-268-delvir-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2006-268-delvir-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2006-285-gamlup-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2006-301-cwleo-e",
+     "Data quality fair"
+    ],
+    [
+     "co-uvis-occ-2006-306-mupsa-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2006-311-gampeg-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-325-alpara-i",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-337-etalup-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-350-kapcen-e",
+     "Data quality good"
+    ],
+    [
+     "co-uvis-occ-2006-364-delper-e",
+     "Data quality fair"
+    ],
+    [
+     "co-uvis-occ-2007-009-gamgru-e",
+     "Data quality fair"
+    ],
+    [
+     "co-uvis-occ-2007-027-epspsa-e",
+     "Data quality poor"
+    ],
+    [
+     "co-uvis-occ-2007-056-chicen-i",
+     "Data quality fair"
+    ],
+    [
+     "co-uvis-occ-2007-060-theara-e",
+     "Data quality fair"
+    ],
+    [
+     "co-vims-occ-2007-082-alpaur-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2007-105-rhya-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-003-alpsco-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-063-rleo-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-092-alptra-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-112-rcas-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-167-gamcru-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-210-betgru-i",
+     "Data quality poor"
+    ],
+    [
+     "co-vims-occ-2008-226-rscnc-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2008-328-epsmus-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2009-095-betpeg-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2012-180-alpcma-i",
+     "Data quality fair"
+    ],
+    [
+     "co-vims-occ-2012-315-alpcet-e",
+     "Data quality fair"
+    ],
+    [
+     "co-vims-occ-2012-339-rlyr-e",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2013-019-whya-i",
+     "Data quality good"
+    ],
+    [
+     "co-vims-occ-2013-090-mucep-e",
+     "Data quality fair"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "note_regex_quoted": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 54,
+   "available": 54,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Note"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Note"
+   ],
+   "page": [
+    [
+     "go-ssi-c0165141200",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165142045",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165160500",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165161200",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165162800",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165164245",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165165245",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165165900",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165167000",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165169045",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165169945",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165171500",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165172900",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165174445",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165175845",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165177345",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165178845",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165186400",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165187800",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "go-ssi-c0165189245",
+     "VICAR programs run: CATLABEL,BADLABEL,COPY."
+    ],
+    [
+     "co-iss-n1622687606",
+     "Incomplete product finalized due to truncated lines."
+    ],
+    [
+     "co-iss-w1622979926",
+     "Partial, reason unknown. Finalized using W1622979926_2.IMG."
+    ],
+    [
+     "co-iss-w1623822297",
+     "DSN gap truncation. Finalized using W1623822297_1.IMG."
+    ],
+    [
+     "co-iss-w1623929120",
+     "DSN gap truncation. Finalized using W1623929120_1.IMG."
+    ],
+    [
+     "co-uvis-hdac2010_091_07_49",
+     "to measure the HeI 584A and HI Lyman Series emissions from the interplanetary/local interstellar medium, while the S/C rotates about the Z-axis."
+    ],
+    [
+     "co-uvis-fuv2010_091_07_50",
+     "to measure the HeI 584A and HI Lyman Series emissions from the interplanetary/local interstellar medium, while the S/C rotates about the Z-axis."
+    ],
+    [
+     "co-uvis-euv2010_091_17_32",
+     "to obtain EUV and FUV spectral images of the Saturn system at full resolution and full coverage."
+    ],
+    [
+     "co-uvis-fuv2010_092_17_53",
+     "to obtain distant spectral images of Titan in the EUV and FUV to map the aurora and dayglow, to map hydrocarbon absorption, and to measure scattering and absorption by aerosols in the stratopshere."
+    ],
+    [
+     "co-uvis-fuv2010_096_09_51",
+     "to measure the response of the EUV and FUV detectors to internally-scattered IPH emission and RTG noise, in order to monitor and improve the detector's flat-field correction."
+    ],
+    [
+     "co-uvis-fuv2010_097_05_16",
+     "to acquire close range data in order to map UV albedo of the surface for studies of composition and surface properties, and to search for emission features indicative of tenuous atmospheres."
+    ],
+    [
+     "co-uvis-hdac2010_097_13_55",
+     "to acquire moderate distance data in order to determine UV albedo at a range of longitudes and phase angles. FUV and EUV use the low resolution slit. EUV spectra are binned spectrally and edited spatially. FUV data are at full resolution."
+    ],
+    [
+     "co-uvis-fuv2010_097_16_10",
+     "to observe Enceladus' plume."
+    ],
+    [
+     "co-uvis-fuv2010_106_21_08",
+     "to acquire moderate distance data in order to determine UV albedo at a range of longitudes and phase angles. FUV and EUV use the low resolution slit. EUV spectra are binned spectrally and edited spatially. FUV data are at full resolution."
+    ],
+    [
+     "co-uvis-fuv2010_113_11_05",
+     "to image the local environment around the inner satellites to characterize system vs. satellite origin of volatiles. Enceladus observations may show dynamic link to plume activity."
+    ],
+    [
+     "co-uvis-hsp2010_131_01_18",
+     "to perform stellar Calibration using Alpha Virginis."
+    ],
+    [
+     "co-uvis-fuv2010_131_01_20",
+     "to perform stellar Calibration using Alpha Virginis."
+    ],
+    [
+     "co-uvis-euv2010_131_02_38",
+     "to perform stellar Calibration using Alpha Virginis."
+    ],
+    [
+     "co-uvis-fuv2010_136_08_17",
+     "to obtain full spectral image cubes of Saturn."
+    ],
+    [
+     "co-uvis-fuv2010_137_14_47",
+     "to detect very low signal emissions from tenuous gases in satellite's vicinity."
+    ],
+    [
+     "co-uvis-euv2010_138_05_51",
+     "to measure transmission of EUV solar radiation through the Enceladus plume. Gives measurement of amount of nitrogen in the plume."
+    ],
+    [
+     "co-uvis-fuv2010_139_14_51",
+     "to enhance signal/noise and spatial resolution for spectroscopic studies of Titan."
+    ],
+    [
+     "co-uvis-fuv2010_148_20_04",
+     "to observe a stellar occultation by Saturn's main rings, making high spatial resolution measurements of ring structure with the HSP. Usually, the FUV measures the ring reflectance for spatial-spectral mapping of the rings and background measurements."
+    ],
+    [
+     "co-uvis-fuv2010_151_08_21",
+     "to measure the brightness of rings in FUV (in some cases, EUV) with high spectral and moderate spatial resolution, seeking variation in spectral features across the rings and in UV brightness of the rings at different illumination and viewing angles."
+    ],
+    [
+     "co-uvis-fuv2010_171_02_12",
+     "to measure the HeI 584A and HI Lyman Series emissions from the interplanetary/local interstellar medium, while the S/C rotates about the Z-axis."
+    ],
+    [
+     "nh-lorri-lor_0396814919",
+     "2011 HK103 LORRI OBSERVATION, 1X1 0.5 SEC, 125 IMAGES"
+    ],
+    [
+     "nh-lorri-lor_0396948308",
+     "2011 JW31 LORRI OBSERVATION, 4X4, 9.967 SEC, 2 IMAGE"
+    ],
+    [
+     "nh-lorri-lor_0397090348",
+     "2014 OE394 LORRI OBSERVATION, 4X4, 29.967 SEC, 26 IMAGE"
+    ],
+    [
+     "nh-lorri-lor_0397186648",
+     "2011 JA32 LORRI OBSERVATION, 4X4, 29.967 SEC, 7 IMAGE"
+    ],
+    [
+     "nh-lorri-lor_0397270348",
+     "2014 OJ394 LORRI OBSERVATION, 4X4, 29.967 SEC, 40 IMAGE"
+    ],
+    [
+     "nh-lorri-lor_0402790938",
+     "2011 HF103, SSR1, 4X4, 19.967 INT, 3 IMAGE"
+    ],
+    [
+     "nh-lorri-lor_0403869138",
+     "2011 HZ102 SSR1, 4X4, 19.967 INT, 4 IMAGE"
+    ],
+    [
+     "nh-lorri-lor_0408997938",
+     "2014 OS393, SSR1, 4X4, 19.967 INT, 4 IMAGE"
+    ],
+    [
+     "nh-lorri-lor_0409002448",
+     "PN70, SSR1, 4X4, 29.967 INT, 5 IMAGE"
+    ],
+    [
+     "nh-lorri-lor_0409038748",
+     "QUAOAR, SSR1, 4X4, 29.967 INT, 26 IMAGES"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "note_regex_unescaped_brace": {
+  "status": 400,
+  "body": "<html>\n<head>\n<title>OPUS 400 Error</title>\n</head>\n<body>\n<h1>OOPS! There was a problem with your request</h1>\n<p>Here is what you asked for:</p>\n<blockquote>\n<pre>\n/api/data.json\n</pre>\n</blockquote>\n<p>Here is what came back:</p>\n<blockquote>\n<div id=\"info\">\n<p>Search parameters invalid for /api/data.json</p>\n</div>\n</blockquote>\n</body>\n</html>\n",
+  "errors": [
+   "url_to_search_params: String \"'good}'\" slug \"'note'\" is not a valid regex",
+   "get_search_results_chunk: Could not find selections for request \"<QueryDict: {'note': ['good}'], 'qtype-note': ['regex'], 'cols': ['opusid,note']}>\""
+  ]
+ },
  "note_regex_invalid": {
   "status": 400,
   "body": "<html>\n<head>\n<title>OPUS 400 Error</title>\n</head>\n<body>\n<h1>OOPS! There was a problem with your request</h1>\n<p>Here is what you asked for:</p>\n<blockquote>\n<pre>\n/api/data.json\n</pre>\n</blockquote>\n<p>Here is what came back:</p>\n<blockquote>\n<div id=\"info\">\n<p>Search parameters invalid for /api/data.json</p>\n</div>\n</blockquote>\n</body>\n</html>\n",
@@ -2093,6 +3003,99 @@
     [
      "co-uvis-fuv2010_171_02_12",
      "COUVIS_0031"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "bundleid_contains_accented": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 18,
+   "available": 18,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "page": [
+    [
+     "vg-iss-1-s-c3450001",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3450059",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3450302",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3450439",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3450644",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3450831",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3450838",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3450907",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3450913",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3451429",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3452823",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3452943",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3454517",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3455700",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3456709",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3457830",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3458113",
+     "VGISS_6109"
+    ],
+    [
+     "vg-iss-1-s-c3458239",
+     "VGISS_6109"
     ]
    ]
   },
@@ -2964,6 +3967,206 @@
   "errors": []
  },
  "bundleid_regex_lookbehind": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 6,
+   "available": 6,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "page": [
+    [
+     "vg-uvs-1-s-occ-1980-317-iother-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-s-occ-1981-237-delsco-i",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-s-occ-1981-238-delsco-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-u-occ-1986-024-sigsgr-delta-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-u-occ-1986-024-sigsgr-epsilon-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-n-occ-1989-236-sigsgr-i",
+     "VG_2802"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "bundleid_regex_case_sensitive": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 0,
+   "available": 0,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "page": []
+  },
+  "errors": []
+ },
+ "bundleid_regex_case_insensitive": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 6,
+   "available": 6,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "page": [
+    [
+     "vg-uvs-1-s-occ-1980-317-iother-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-s-occ-1981-237-delsco-i",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-s-occ-1981-238-delsco-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-u-occ-1986-024-sigsgr-delta-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-u-occ-1986-024-sigsgr-epsilon-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-n-occ-1989-236-sigsgr-i",
+     "VG_2802"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "bundleid_regex_negated_set": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 6,
+   "available": 6,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "page": [
+    [
+     "vg-uvs-1-s-occ-1980-317-iother-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-s-occ-1981-237-delsco-i",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-s-occ-1981-238-delsco-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-u-occ-1986-024-sigsgr-delta-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-u-occ-1986-024-sigsgr-epsilon-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-n-occ-1989-236-sigsgr-i",
+     "VG_2802"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "bundleid_regex_hex_escape": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 6,
+   "available": 6,
+   "order": "time1,opusid",
+   "labels": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "page": [
+    [
+     "vg-uvs-1-s-occ-1980-317-iother-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-s-occ-1981-237-delsco-i",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-s-occ-1981-238-delsco-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-u-occ-1986-024-sigsgr-delta-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-u-occ-1986-024-sigsgr-epsilon-e",
+     "VG_2802"
+    ],
+    [
+     "vg-uvs-2-n-occ-1989-236-sigsgr-i",
+     "VG_2802"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "bundleid_regex_unicode_escape": {
   "status": 200,
   "body": {
    "start_obs": 1,
@@ -7074,6 +8277,296 @@
   },
   "errors": []
  },
+ "sort_ascii_mixed_case": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 300,
+   "count": 36,
+   "available": 36,
+   "order": "bundleid,opusid",
+   "labels": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "columns": [
+    "OPUS ID",
+    "Bundle/Volume ID"
+   ],
+   "page": [
+    [
+     "co-uvis-occ-2005-159-sun-i",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2005-196-sun-i",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2006-257-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2007-114-sun-i",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2008-003-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2008-051-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2008-083-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2008-111-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2008-121-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2008-298-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2012-267-sun-i",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2013-044-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2016-221-sun-i",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2016-245-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2016-269-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2016-288-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2016-325-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2017-017-sun-i",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2017-060-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "co-uvis-occ-2017-168-sun-e",
+     "cassini_uvis_solarocc_beckerjarmak2023"
+    ],
+    [
+     "pic1m06-gaas-occ-1982-112-u14-alpha-i",
+     "uranus_occ_u14_opmt_106cm"
+    ],
+    [
+     "pic1m06-gaas-occ-1982-112-u14-epsilon-i",
+     "uranus_occ_u14_opmt_106cm"
+    ],
+    [
+     "pic1m06-gaas-occ-1982-112-u14-five-i",
+     "uranus_occ_u14_opmt_106cm"
+    ],
+    [
+     "pic1m06-gaas-occ-1982-112-u14-ringpl-i",
+     "uranus_occ_u14_opmt_106cm"
+    ],
+    [
+     "vg-pps-2-n-occ-1989-236-sigsgr-i",
+     "VG_2801"
+    ],
+    [
+     "vg-pps-2-s-occ-1981-238-delsco-e",
+     "VG_2801"
+    ],
+    [
+     "vg-pps-2-u-occ-1986-024-betper-alpha-e",
+     "VG_2801"
+    ],
+    [
+     "vg-pps-2-u-occ-1986-024-betper-beta-e",
+     "VG_2801"
+    ],
+    [
+     "vg-pps-2-u-occ-1986-024-betper-eta-e",
+     "VG_2801"
+    ],
+    [
+     "vg-pps-2-u-occ-1986-024-betper-five-e",
+     "VG_2801"
+    ],
+    [
+     "vg-pps-2-u-occ-1986-024-betper-four-i",
+     "VG_2801"
+    ],
+    [
+     "vg-pps-2-u-occ-1986-024-betper-gamma-e",
+     "VG_2801"
+    ],
+    [
+     "vg-pps-2-u-occ-1986-024-betper-six-e",
+     "VG_2801"
+    ],
+    [
+     "vg-pps-2-u-occ-1986-024-sigsgr-delta-e",
+     "VG_2801"
+    ],
+    [
+     "vg-pps-2-u-occ-1986-024-sigsgr-epsilon-e",
+     "VG_2801"
+    ],
+    [
+     "vg-pps-2-u-occ-1986-024-sigsgr-lambda-e",
+     "VG_2801"
+    ]
+   ]
+  },
+  "errors": []
+ },
+ "data_optional_table_column": {
+  "status": 200,
+  "body": {
+   "start_obs": 1,
+   "limit": 100,
+   "count": 26,
+   "available": 26,
+   "order": "opusid",
+   "labels": [
+    "OPUS ID",
+    "PI Name [Hubble]"
+   ],
+   "columns": [
+    "OPUS ID",
+    "PI Name [Hubble]"
+   ],
+   "page": [
+    [
+     "hst-07308-wfpc2-u43b0101m",
+     "Clarke, John T."
+    ],
+    [
+     "hst-07308-wfpc2-u43b0102m",
+     "Clarke, John T."
+    ],
+    [
+     "hst-07308-wfpc2-u43b0103m",
+     "Clarke, John T."
+    ],
+    [
+     "hst-07308-wfpc2-u43b0204m",
+     "Clarke, John T."
+    ],
+    [
+     "hst-07308-wfpc2-u43b0304m",
+     "Clarke, John T."
+    ],
+    [
+     "hst-07308-wfpc2-u43b0401m",
+     "Clarke, John T."
+    ],
+    [
+     "hst-07308-wfpc2-u43b0703r",
+     "Clarke, John T."
+    ],
+    [
+     "hst-07308-wfpc2-u43b0802r",
+     "Clarke, John T."
+    ],
+    [
+     "hst-12478-stis-obrq01y6q",
+     "Cuzzi, Jeff N."
+    ],
+    [
+     "hst-12478-stis-obrq02i6q",
+     "Cuzzi, Jeff N."
+    ],
+    [
+     "hst-12478-stis-obrqa1010",
+     "Cuzzi, Jeff N."
+    ],
+    [
+     "hst-12478-stis-obrqa1020",
+     "Cuzzi, Jeff N."
+    ],
+    [
+     "hst-12478-stis-obrqa2010",
+     "Cuzzi, Jeff N."
+    ],
+    [
+     "hst-12478-stis-obrqa2030",
+     "Cuzzi, Jeff N."
+    ],
+    [
+     "hst-12478-stis-obrqa2040",
+     "Cuzzi, Jeff N."
+    ],
+    [
+     "hst-12478-stis-obrqa2050",
+     "Cuzzi, Jeff N."
+    ],
+    [
+     "pic1m06-gaas-occ-1982-112-u14-alpha-i",
+     "N/A"
+    ],
+    [
+     "pic1m06-gaas-occ-1982-112-u14-epsilon-i",
+     "N/A"
+    ],
+    [
+     "pic1m06-gaas-occ-1982-112-u14-five-i",
+     "N/A"
+    ],
+    [
+     "pic1m06-gaas-occ-1982-112-u14-ringpl-i",
+     "N/A"
+    ],
+    [
+     "vg-uvs-1-s-occ-1980-317-iother-e",
+     "N/A"
+    ],
+    [
+     "vg-uvs-2-n-occ-1989-236-sigsgr-i",
+     "N/A"
+    ],
+    [
+     "vg-uvs-2-s-occ-1981-237-delsco-i",
+     "N/A"
+    ],
+    [
+     "vg-uvs-2-s-occ-1981-238-delsco-e",
+     "N/A"
+    ],
+    [
+     "vg-uvs-2-u-occ-1986-024-sigsgr-delta-e",
+     "N/A"
+    ],
+    [
+     "vg-uvs-2-u-occ-1986-024-sigsgr-epsilon-e",
+     "N/A"
+    ]
+   ]
+  },
+  "errors": []
+ },
  "page_middle": {
   "status": 200,
   "body": {
@@ -7357,6 +8850,146 @@
     "<b>CO</b>UVIS_8001",
     "<b>CO</b>VIMS_0048",
     "<b>CO</b>VIMS_8001"
+   ],
+   "full_search": true,
+   "truncated_results": false,
+   "reqno": 1
+  },
+  "errors": []
+ },
+ "choices_note_every_value": {
+  "status": 200,
+  "body": {
+   "choices": [
+    null,
+    "",
+    "2 1X1 IMG 100 MS EXP, 2 4X4 IMG, 50 MS EXP",
+    "2011 HF103, SSR1, 4X4, 19.967 INT, 3 IMAGE",
+    "2011 HK103 LORRI OBSERVATION, 1X1 0.5 SEC, 125 IMAGES"
+   ],
+   "full_search": true,
+   "truncated_results": true,
+   "reqno": 1
+  },
+  "errors": []
+ },
+ "choices_note_begins_every_observation": {
+  "status": 200,
+  "body": {
+   "choices": [
+    "<b>to</b> acquire close range data in order <b>to</b> map UV albedo of the surface for studies of composition and surface properties, and <b>to</b> search for emission features indicative of tenuous atmospheres.",
+    "<b>to</b> acquire moderate distance data in order <b>to</b> determine UV albedo at a range of longitudes and phase angles. FUV and EUV use the low resolution slit. EUV spectra are binned spectrally and edited spatially. FUV data are at full resolution.",
+    "<b>to</b> detect very low signal emissions from tenuous gases in satellite's vicinity.",
+    "<b>to</b> enhance signal/noise and spatial resolution for spectroscopic studies of Titan.",
+    "<b>to</b> image the local environment around the inner satellites <b>to</b> characterize system vs. satellite origin of volatiles. Enceladus observations may show dynamic link <b>to</b> plume activity."
+   ],
+   "full_search": true,
+   "truncated_results": true,
+   "reqno": 1
+  },
+  "errors": []
+ },
+ "choices_bundleid_begins_every_observation": {
+  "status": 200,
+  "body": {
+   "choices": [
+    "<b>CO</b>CIRS_1101",
+    "<b>CO</b>CIRS_5704",
+    "<b>CO</b>ISS_2055",
+    "<b>CO</b>RSS_8001",
+    "<b>CO</b>UVIS_0031",
+    "<b>CO</b>UVIS_8001",
+    "<b>CO</b>VIMS_0048",
+    "<b>CO</b>VIMS_8001"
+   ],
+   "full_search": true,
+   "truncated_results": false,
+   "reqno": 1
+  },
+  "errors": []
+ },
+ "choices_bundleid_two_prefixes_every_observation": {
+  "status": 200,
+  "body": {
+   "choices": [
+    "COCIRS_1101",
+    "COCIRS_5704",
+    "COISS_2055",
+    "CORSS_8001",
+    "COUVIS_0031",
+    "COUVIS_8001",
+    "COVIMS_0048",
+    "COVIMS_8001",
+    "<b>VG</b>ISS_6109",
+    "<b>VG</b>_2801",
+    "<b>VG</b>_2802",
+    "<b>VG</b>_2803",
+    "<b>VG</b>_2810"
+   ],
+   "full_search": true,
+   "truncated_results": false,
+   "reqno": 1
+  },
+  "errors": []
+ },
+ "choices_bundleid_two_contains_every_observation": {
+  "status": 200,
+  "body": {
+   "choices": [
+    "COCIRS_1101",
+    "COCIRS_5704",
+    "COISS_2055",
+    "CORSS_8001",
+    "COUVIS_0031",
+    "COUVIS_8001",
+    "COVIMS_0048",
+    "COVIMS_8001",
+    "<b>VG</b>ISS_6109",
+    "<b>VG</b>_2801",
+    "<b>VG</b>_2802",
+    "<b>VG</b>_2803",
+    "<b>VG</b>_2810"
+   ],
+   "full_search": true,
+   "truncated_results": false,
+   "reqno": 1
+  },
+  "errors": []
+ },
+ "choices_bundleid_truncated_every_observation": {
+  "status": 200,
+  "body": {
+   "choices": [
+    "<b>VG</b>ISS_6109",
+    "<b>VG</b>_2801"
+   ],
+   "full_search": true,
+   "truncated_results": true,
+   "reqno": 1
+  },
+  "errors": []
+ },
+ "choices_bundleid_mixed_case_every_observation": {
+  "status": 200,
+  "body": {
+   "choices": [
+    "cassini_<b>uvis</b>_solarocc_beckerjarmak2023",
+    "CO<b>UVIS</b>_0031",
+    "CO<b>UVIS</b>_8001"
+   ],
+   "full_search": true,
+   "truncated_results": false,
+   "reqno": 1
+  },
+  "errors": []
+ },
+ "choices_bundleid_step_cap_every_observation": {
+  "status": 200,
+  "body": {
+   "choices": [
+    "cassini_u<b>vis</b>_solarocc_beckerjarmak2023",
+    "COU<b>VIS</b>_0031",
+    "COU<b>VIS</b>_8001"
    ],
    "full_search": true,
    "truncated_results": false,
@@ -9449,6 +11082,35 @@
   },
   "errors": []
  },
+ "third_cart_add": {
+  "status": 200,
+  "body": {
+   "error": false,
+   "count": 1,
+   "recycled_count": 0,
+   "reqno": 1
+  },
+  "errors": []
+ },
+ "third_cart_add_again": {
+  "status": 200,
+  "body": {
+   "error": false,
+   "count": 1,
+   "recycled_count": 0,
+   "reqno": 1
+  },
+  "errors": []
+ },
+ "third_cart_status": {
+  "status": 200,
+  "body": {
+   "count": 1,
+   "recycled_count": 0,
+   "reqno": 1
+  },
+  "errors": []
+ },
  "cache_search_built": {
   "status": 200,
   "body": {
@@ -9462,9 +11124,9 @@
  },
  "cache_rows_after_build": {
   "rows": {
-   "user_searches": 65,
-   "search_results": 2568,
-   "cart": 15
+   "user_searches": 82,
+   "search_results": 2851,
+   "cart": 16
   },
   "errors": []
  },
@@ -9481,9 +11143,9 @@
  },
  "cache_rows_after_reuse": {
   "rows": {
-   "user_searches": 65,
-   "search_results": 2568,
-   "cart": 15
+   "user_searches": 82,
+   "search_results": 2851,
+   "cart": 16
   },
   "errors": []
  },
@@ -9502,7 +11164,7 @@
   "status": 500,
   "body": "<div id=\"info\">Internal database error for /api/meta/result_count.json</div>",
   "errors": [
-   "_build_search_results: timed out after 1 s waiting for another build of search 67",
+   "_build_search_results: timed out after 1 s waiting for another build of search 84",
    "get_result_count_helper: Could not build the search results for request \"<QueryDict: {'planet': ['Neptune'], 'note': ['Tethys']}>\""
   ]
  },
@@ -9649,34 +11311,34 @@
  },
  "prune_searches": {
   "report": [
-   "search_results rows: 2788",
+   "search_results rows: 3071",
    "Rows of searches an earlier prune removed: 0",
-   "Searches: 67",
-   "Searches to prune: 66, holding 2788 rows",
+   "Searches: 84",
+   "Searches to prune: 83, holding 3071 rows",
    "Searches to keep: 1, holding 0 rows",
    "Removed the results of 0 searches an earlier prune removed",
-   "Pruned 66 searches holding 2788 rows, whose results the next prune removes; skipped 0 whose results were being stored or that were used since",
+   "Pruned 83 searches holding 3071 rows, whose results the next prune removes; skipped 0 whose results were being stored or that were used since",
    "Cleared 0 expired sessions",
-   "Removed 1 cart rows of sessions that no longer exist"
+   "Removed 2 cart rows of sessions that no longer exist"
   ],
   "errors": []
  },
  "cache_rows_after_prune": {
   "rows": {
    "user_searches": 1,
-   "search_results": 2788,
+   "search_results": 3071,
    "cart": 14
   },
   "errors": []
  },
  "prune_results": {
   "report": [
-   "search_results rows: 2788",
-   "Rows of searches an earlier prune removed: 2788",
+   "search_results rows: 3071",
+   "Rows of searches an earlier prune removed: 3071",
    "Searches: 1",
    "Searches to prune: 0, holding 0 rows",
    "Searches to keep: 1, holding 0 rows",
-   "Removed the results of 63 searches an earlier prune removed",
+   "Removed the results of 76 searches an earlier prune removed",
    "Pruned 0 searches holding 0 rows, whose results the next prune removes; skipped 0 whose results were being stored or that were used since",
    "Cleared 0 expired sessions",
    "Removed 0 cart rows of sessions that no longer exist"
