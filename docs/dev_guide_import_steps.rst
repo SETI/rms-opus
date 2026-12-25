@@ -294,7 +294,7 @@ another. Positional bundle descriptors limit the bundles claimed, and ``--exclud
 keeps it off the bundles its descriptors name, resolved as the positional ones are
 (:ref:`dev_guide_import_running_selecting_bundles`): a bundleset or shorthand
 stands for its bundles, each spelled as the registry holds it, and a descriptor naming
-no bundle or bundleset ends the importer before it claims anything. A claim that finds
+no bundle or bundleset ends the importer before it opens the database. A claim that finds
 nothing takes and releases registration's lock, so it waits for a registration in
 progress, whose new rows the locking read passes over until they commit, and claims
 once more before the importer exits. Before the first claim, an importer whose schema
@@ -478,8 +478,10 @@ returns those bundles to ``pending``, or ``--register-bundles`` before several
 are any. A bundle already ``done`` is imported again by a plain ``--import`` naming it. A failed append leaves the schema
 ``appending``, the bundle it was on ``importing`` or ``failed`` and the bundles after it
 ``pending``. The next ``--import`` on the append path resumes every bundle that is
-``pending`` or ``failed`` and is not named, in registration order, before the ones it
-names, which keep their named order, and logs the list; because each bundle is deleted
+``pending`` or ``failed`` and is neither named nor excluded by ``--exclude-bundles``, in
+registration order, before the ones it names, which keep their named order, and logs the
+list, and apart from it the unfinished bundles it leaves because they are excluded;
+because each bundle is deleted
 before it is written, the rerun is clean. A bundle left ``importing`` is resumed only
 once ``--requeue`` returns it to ``pending``, since the registry cannot tell a process
 that stopped from one still importing. A fresh import resumes nothing on its own: a

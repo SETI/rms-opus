@@ -7,10 +7,16 @@ descriptors and ``--exclude-bundles`` leaves bundles out with them; both are res
 one resolver, so a descriptor names the same bundles on either side.
 
 Each descriptor is resolved through pdsfile as a PDS3 path and then as a PDS4 one, in
-whatever case it was typed, and must name a bundle or a bundleset that exists. A
-bundleset stands for its bundles and a bundle for itself, each spelled as pdsfile names
-it, which is how the bundle registry and the observation tables hold it, so every later
-comparison with them matches on either database brand.
+whatever case it was typed, and must name a bundle or a bundleset that exists: what
+pdsfile answers has to carry the name the descriptor ends in. A bundleset stands for its
+bundles and a bundle for itself, each spelled as pdsfile names it, which is how the
+bundle registry and the observation tables hold it, so every later comparison with them
+matches on either database brand.
+
+Every invocation that prepares the holdings validates every descriptor it is given,
+``--exclude-bundles`` included, before it opens the database (`validate_descriptors`),
+so a mistyped one changes nothing. Only an invocation that acts on bundles applies the
+exclusion (`uses_bundles`).
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ from typing import TYPE_CHECKING
 import pdsfile
 
 if TYPE_CHECKING:
+    import argparse
     from collections.abc import Iterable, Iterator
 
     from opus_import.context import ImportContext
@@ -139,9 +146,13 @@ def _resolve(ctx: ImportContext, descriptor: str) -> pdsfile.PdsFile | None:
 
     Returns:
         The file pdsfile resolves the descriptor to, or None when it resolves to nothing,
-        to something other than a bundle or bundleset, or to one that does not exist;
-        each of those is logged as fatal. A descriptor pdsfile cannot resolve is logged
-        with both lookups' tracebacks, unless ``--log-suppress-traceback``.
+        to a file whose name is not the descriptor's last path component (compared
+        without regard to case, a trailing slash ignored), to something other than a
+        bundle or bundleset, or to one that does not exist; each of those is logged as
+        fatal. pdsfile answers a bundle id it does not hold, such as ``VG_2899``, with
+        the bundleset it would belong to, which the name check refuses. A descriptor
+        pdsfile cannot resolve is logged with both lookups' tracebacks, unless
+        ``--log-suppress-traceback``.
     """
     try:
         found = pdsfile.pds3file.Pds3File.from_path(descriptor)
@@ -159,6 +170,14 @@ def _resolve(ctx: ImportContext, descriptor: str) -> pdsfile.PdsFile | None:
                 msg += traceback.format_exc()
             ctx.logger.log('fatal', msg)
             return None
+    typed_name = descriptor.rstrip('/').rsplit('/', 1)[-1]
+    if found.basename.lower() != typed_name.lower():
+        ctx.logger.log(
+            'fatal',
+            f'Bundle descriptor names nothing in the holdings: {descriptor} '
+            f'(pdsfile offers {found.logical_path})',
+        )
+        return None
     valid = True
     if not found.is_bundle_dir and not found.is_bundleset_dir:
         valid = False
@@ -212,6 +231,22 @@ def _resolve_all(ctx: ImportContext, values: Iterable[str]) -> list[str] | None:
     return [bundle_id for one in resolved for bundle_id in _bundle_ids_of(one)]
 
 
+def uses_bundles(args: argparse.Namespace) -> bool:
+    """Return whether an invocation acts on bundles, and so applies ``--exclude-bundles``.
+
+    It does when it names bundles, joins the queue, or imports, which on an append
+    resumes the registry's unfinished bundles; any other invocation validates the
+    exclusion (`validate_descriptors`) and leaves it unused.
+
+    Parameters:
+        args: The parsed arguments, after `opus_import.cli.expand_aggregate_options`.
+
+    Returns:
+        True when the invocation names bundles, has ``--join`` or imports.
+    """
+    return bool(args.bundles or args.join or args.do_import)
+
+
 def _exclusion_values(ctx: ImportContext) -> list[str]:
     """Return the value of ``--exclude-bundles`` as a list of values, empty without it."""
     exclude = ctx.args.exclude_bundles
@@ -233,13 +268,72 @@ def excluded_bundle_ids(ctx: ImportContext) -> set[str]:
         The bundle ids; none without the option or with it empty.
 
     Raises:
-        SystemExit: If any descriptor is not a bundle or bundleset that exists. Every
-            bad descriptor is logged first, so one run reports all of them.
+        SystemExit: If any descriptor does not name a bundle or bundleset that exists.
+            Every bad descriptor is logged first, so one run reports all of them.
     """
     excluded = _resolve_all(ctx, _exclusion_values(ctx))
     if excluded is None:
         sys.exit(-1)
     return set(excluded)
+
+
+def _resolve_command_line(ctx: ImportContext) -> tuple[list[str], list[str]]:
+    """Return the bundle ids the command line selects and excludes, exiting on a bad one.
+
+    Parameters:
+        ctx: The import run's context, for the arguments and the logger.
+
+    Returns:
+        The selected ids, in order and repeats included, and the excluded ones, which are
+        resolved only when the invocation acts on bundles (`uses_bundles`) and are
+        otherwise empty.
+
+    Raises:
+        SystemExit: After every bad descriptor, selected first, has been logged as fatal.
+    """
+    return _resolve_or_exit(ctx, applies_exclusion=uses_bundles(ctx.args))
+
+
+def _resolve_or_exit(ctx: ImportContext, *, applies_exclusion: bool) -> tuple[list[str], list[str]]:
+    """Resolve the positional descriptors, and the exclusion when asked, exiting on a bad one.
+
+    Parameters:
+        ctx: The import run's context, for the arguments and the logger.
+        applies_exclusion: Whether to resolve ``--exclude-bundles`` too.
+
+    Returns:
+        The selected ids, in order and repeats included, and the excluded ones, empty
+        when `applies_exclusion` is False.
+
+    Raises:
+        SystemExit: After every bad descriptor, selected first, has been logged as fatal.
+    """
+    selected = _resolve_all(ctx, ctx.args.bundles or [])
+    excluded = _resolve_all(ctx, _exclusion_values(ctx)) if applies_exclusion else []
+    if selected is None or excluded is None:
+        sys.exit(-1)
+    return selected, excluded
+
+
+def validate_descriptors(ctx: ImportContext) -> None:
+    """End the run if any descriptor of the command line is bad, logging every one.
+
+    `opus_import.cli` calls this in every invocation that prepares the holdings, as soon
+    as they are prepared and before it opens the database, so that a bad descriptor
+    changes nothing. The positional descriptors and ``--exclude-bundles`` are both
+    validated whenever they are given, whether or not the invocation acts on bundles:
+    ``opus_import_all`` hands its erase the exclusion it hands its importers, so a
+    mistyped one ends the run before the erase. They are resolved as
+    `yield_import_bundle_ids` resolves them, and nothing is logged for good ones.
+
+    Parameters:
+        ctx: The import run's context, for the arguments and the logger.
+
+    Raises:
+        SystemExit: If any descriptor, selected or excluded, does not name a bundle or
+            bundleset that exists.
+    """
+    _resolve_or_exit(ctx, applies_exclusion=True)
 
 
 def yield_import_bundle_ids(ctx: ImportContext) -> Iterator[str]:
@@ -260,8 +354,9 @@ def yield_import_bundle_ids(ctx: ImportContext) -> Iterator[str]:
     A New Horizons bundleset yields its calibrated (``2xxx``) bundle before its raw
     (``1xxx``) one, reversing the order the bundleset lists them in.
 
-    The descriptors of ``--exclude-bundles`` are validated whether or not any bundle is
-    named, so that a bad one ends the run before it does anything else.
+    The descriptors of ``--exclude-bundles`` are applied only when the invocation acts
+    on bundles (`uses_bundles`), and then whether or not any bundle is named; any other
+    invocation has had them validated (`validate_descriptors`) and leaves them unused.
 
     Parameters:
         ctx: The import run's context, for the arguments and the logger.
@@ -270,14 +365,11 @@ def yield_import_bundle_ids(ctx: ImportContext) -> Iterator[str]:
         One bundle id per bundle to import.
 
     Raises:
-        SystemExit: If any descriptor, selected or excluded, is not a bundle or
-            bundleset that exists. Every bad descriptor is logged first, so one run
-            reports all of them.
+        SystemExit: If any descriptor resolved, selected or excluded, does not name a
+            bundle or bundleset that exists. Every bad descriptor is logged first, so
+            one run reports all of them.
     """
-    selected = _resolve_all(ctx, ctx.args.bundles or [])
-    excluded = _resolve_all(ctx, _exclusion_values(ctx))
-    if selected is None or excluded is None:
-        sys.exit(-1)
+    selected, excluded = _resolve_command_line(ctx)
     left_out = set(excluded)
     named: set[str] = set()
     for bundle_id in selected:

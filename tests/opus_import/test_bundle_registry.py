@@ -438,6 +438,44 @@ def test_an_append_with_nothing_to_import_leaves_the_schema_ready(
     assert db.states() == {}
 
 
+def test_an_append_does_not_resume_an_excluded_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unfinished bundle ``--exclude-bundles`` names keeps its state and its rows, and
+    the log names it apart from the bundles that are resumed."""
+    db = RegistryDB(
+        {
+            SCHEMA_VERSION_TABLE: [{'version': SCHEMA_VERSION, 'state': SCHEMA_STATE_READY}],
+            'import_bundle': registry_rows({'B_1': 'done', 'B_7': 'pending', 'B_4': 'failed'}),
+        }
+    )
+    succeeded, ctx = run_import_loop(db, ['B_9'], monkeypatch, exclude_bundles='B_7')
+    assert succeeded
+    assert [event for event in db.events if event.startswith('delete')] == [
+        'delete B_4',
+        'delete B_9',
+    ]
+    assert db.states() == {'B_1': 'done', 'B_4': 'done', 'B_7': 'pending', 'B_9': 'done'}
+    assert [msg for level, msg in ctx.logger.messages if 'unfinished bundles' in msg] == [
+        'Resuming the unfinished bundles of an earlier append: B_4',
+        'Leaving the unfinished bundles --exclude-bundles names: B_7',
+    ]
+
+
+def test_an_append_logs_as_resumed_only_the_bundles_not_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A named unfinished bundle is imported where it is named, not logged as resumed."""
+    db = RegistryDB(
+        {
+            SCHEMA_VERSION_TABLE: [{'version': SCHEMA_VERSION, 'state': SCHEMA_STATE_READY}],
+            'import_bundle': registry_rows({'B_7': 'pending', 'B_4': 'failed'}),
+        }
+    )
+    _succeeded, ctx = run_import_loop(db, ['B_7'], monkeypatch)
+    assert [msg for level, msg in ctx.logger.messages if 'unfinished bundles' in msg] == [
+        'Resuming the unfinished bundles of an earlier append: B_4'
+    ]
+
+
 def test_a_fresh_import_does_not_resume(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without a version row the named bundles are imported, and only they."""
     db = RegistryDB({'import_bundle': registry_rows({'B_4': 'failed'})})

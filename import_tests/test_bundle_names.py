@@ -13,6 +13,8 @@ Each case starts from a copy of the main run's finished schema.
 
 from __future__ import annotations
 
+import subprocess  # nosec B404
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -179,3 +181,64 @@ def test_delete_keeps_the_bundles_excluded_by_a_shorthand_and_in_another_case(
         'VG_2801',
         'VG_2802',
     ]
+
+
+def test_an_append_leaves_the_unfinished_bundles_it_excludes(
+    main_run: build_run.ImportRun,
+    db_credentials: DatabaseCredentials,
+    created_schemas: list[str],
+) -> None:
+    """An append resumes the registry's unfinished bundles except the ones
+    ``--exclude-bundles`` names, here by the ``VGPPS`` shorthand in lower case and by a
+    bundle id in mixed case: those keep their state and their rows, and the log names
+    them apart from the bundles resumed."""
+    copy = build_run.copy_run_schema(main_run, db_credentials, created_schemas, 'resume_excl')
+    _set_state(db_credentials, copy.schema, 'failed', 'VG_2801', 'VG_2803')
+    _set_state(db_credentials, copy.schema, 'pending', 'VG_2802')
+    before = _rows(db_credentials, copy.schema)
+
+    appended = copy.step(*build_run.IMPORT_ARGS, 'GO_0011', '--exclude-bundles', 'vgpps,Vg_2802')
+    assert appended.returncode == 0, appended.stderr
+    states = _registry(db_credentials, copy.schema)
+    assert [states[bundle] for bundle in _VOYAGER_BUNDLES] == ['failed', 'pending', 'done', 'done']
+    assert states['GO_0011'] == 'done'
+    rows = _rows(db_credentials, copy.schema)
+    assert [rows[bundle] for bundle in ('VG_2801', 'VG_2802')] == [
+        before['VG_2801'],
+        before['VG_2802'],
+    ]
+    assert 'Resuming the unfinished bundles of an earlier append: VG_2803' in appended.stdout
+    assert (
+        'Leaving the unfinished bundles --exclude-bundles names: VG_2801, VG_2802'
+        in appended.stdout
+    )
+
+
+#: An ``opus_import_all`` that erases, with a bundle id the holdings lack excluded.
+_ERASE_WITH_A_MISTYPED_EXCLUSION = ['--scorched-earth', '--yes', '--exclude-bundles', 'VG_2899']
+
+
+def test_a_bad_exclusion_ends_a_full_import_before_its_erase(
+    main_run: build_run.ImportRun,
+    db_credentials: DatabaseCredentials,
+    created_schemas: list[str],
+) -> None:
+    """``opus_import_all --scorched-earth`` hands the exclusion to its erase, which refuses
+    a bundle id the holdings lack before it opens the database: the run stops at the
+    erase, and the schema keeps every row and registry entry it had."""
+    copy = build_run.copy_run_schema(main_run, db_credentials, created_schemas, 'all_excl')
+    rows = _rows(db_credentials, copy.schema)
+    registry = _registry(db_credentials, copy.schema)
+
+    finished = subprocess.run(  # nosec B603 - this interpreter and a fixed program
+        [sys.executable, '-m', 'opus_import.import_all', *_ERASE_WITH_A_MISTYPED_EXCLUSION],
+        env=build_run.run_environment(copy.paths.config_file),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert finished.returncode != 0
+    assert 'Bundle descriptor names nothing in the holdings: VG_2899' in finished.stdout
+    assert '--register-bundles' not in finished.stdout
+    assert _rows(db_credentials, copy.schema) == rows
+    assert _registry(db_credentials, copy.schema) == registry

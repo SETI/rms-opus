@@ -93,12 +93,14 @@ def preload(pds3_holdings: str, pds4_holdings: str, config_path: str) -> None:
     cli._prepare_holdings(args, load_config(Path(config_path)), _Recorder())
 
 
-def resolve(bundles: Sequence[str], exclude: str | None) -> Resolved:
+def resolve(bundles: Sequence[str], exclude: str | None, *, join: bool = False) -> Resolved:
     """Resolve one command line's descriptors through the preloaded pdsfile.
 
     Parameters:
         bundles: The bundle arguments, each a comma-separated list of descriptors.
         exclude: The value of ``--exclude-bundles``, or None without the option.
+        join: Whether the command line has ``--join``, which acts on bundles though it
+            names none.
 
     Returns:
         The bundle ids, the exclusions and the messages of each; a bad descriptor's
@@ -107,6 +109,7 @@ def resolve(bundles: Sequence[str], exclude: str | None) -> Resolved:
     args = cli._create_argument_parser().parse_args([])
     args.bundles = list(bundles)
     args.exclude_bundles = exclude
+    args.join = join
     args.log_suppress_traceback = True
     excluded_recorder = _Recorder()
     excluded: frozenset[str] | None
@@ -132,8 +135,8 @@ def resolve(bundles: Sequence[str], exclude: str | None) -> Resolved:
 def serve(connection: Connection, pds3_holdings: str, pds4_holdings: str, config_path: str) -> None:
     """Preload pdsfile, then answer each command line sent on a connection until it closes.
 
-    Each request is a pair: the bundle arguments and the value of ``--exclude-bundles``,
-    as `resolve` takes them. Each answer is the `Resolved`, or, when resolving raised, the
+    Each request is the bundle arguments, the value of ``--exclude-bundles`` and whether
+    the command line joins the queue, as `resolve` takes them. Each answer is the `Resolved`, or, when resolving raised, the
     traceback's text.
 
     Parameters:
@@ -145,11 +148,11 @@ def serve(connection: Connection, pds3_holdings: str, pds4_holdings: str, config
     preload(pds3_holdings, pds4_holdings, config_path)
     while True:
         try:
-            bundles, exclude = connection.recv()
+            bundles, exclude, join = connection.recv()
         except EOFError:
             return
         try:
-            answer: Resolved | str = resolve(bundles, exclude)
+            answer: Resolved | str = resolve(bundles, exclude, join=join)
         except Exception:
             answer = traceback.format_exc()
         connection.send(answer)

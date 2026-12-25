@@ -10,7 +10,8 @@ that side's code. So the harness runs this file as a script with the side's inte
 in isolated mode (``python -I benchmarks/side_probe.py ...``), which keeps this
 directory off ``sys.path``: everything imported below comes from the side's own
 installation. For the same reason it imports nothing from `benchmarks` and only names
-that exist on every commit from the harness's first on.
+that exist on every commit from the harness's first on, apart from the one it looks for
+and falls back from (`_descriptor_resolver`).
 
 Subcommands, each printing one JSON value on standard output:
 
@@ -41,9 +42,11 @@ Subcommands, each printing one JSON value on standard output:
 """
 
 import argparse
+import importlib
 import json
 import os
 import sys
+from types import ModuleType
 
 #: What identifies a PostgreSQL server to any role that can connect to it: the system
 #: identifier ``initdb`` gave its cluster and the time its postmaster started, in seconds
@@ -52,6 +55,35 @@ SERVER_IDENTITY_QUERY = (
     'SELECT (SELECT system_identifier FROM pg_control_system())::text, '
     'extract(epoch FROM pg_postmaster_start_time())::text'
 )
+
+
+def _descriptor_resolver() -> ModuleType:
+    """Return the side's module holding ``yield_import_bundle_ids``.
+
+    It is ``opus_import.bundle_descriptors`` where the side has that module, and
+    ``opus_import.import_util`` on a side from before it, which held the resolver.
+    """
+    try:
+        return importlib.import_module('opus_import.bundle_descriptors')
+    except ModuleNotFoundError:
+        return importlib.import_module('opus_import.import_util')
+
+
+def _import_arguments(group: str) -> argparse.Namespace:
+    """Return the arguments of an ``opus_import --import`` naming one group's descriptors.
+
+    Only what a side's resolver reads is set; a side reads no more than it knows.
+
+    Parameters:
+        group: One invocation's comma-separated descriptors.
+    """
+    return argparse.Namespace(
+        bundles=[group],
+        exclude_bundles=None,
+        log_suppress_traceback=False,
+        do_import=True,
+        join=False,
+    )
 
 
 def _expand(groups_json: str) -> list[list[str]]:
@@ -68,7 +100,6 @@ def _expand(groups_json: str) -> list[list[str]]:
     from pdsfile import Pds3File, Pds4File
 
     from opus_config import get_config
-    from opus_import import bundle_descriptors
     from opus_import.context import ImportContext
     from opus_import.steps import do_import_tables
 
@@ -81,15 +112,13 @@ def _expand(groups_json: str) -> list[list[str]]:
     Pds3File.preload(config.paths.pds3_holdings)
     Pds4File.preload(config.paths.pds4_holdings)
 
+    resolver = _descriptor_resolver()
     logger = pdslogger.PdsLogger('benchmarks.side_probe')
     expanded = []
     for group in json.loads(groups_json):
-        args = argparse.Namespace(
-            bundles=[group], exclude_bundles=None, log_suppress_traceback=False
-        )
-        ctx = ImportContext(args=args, logger=logger)
+        ctx = ImportContext(args=_import_arguments(group), logger=logger)
         imported = []
-        for bundle_id in bundle_descriptors.yield_import_bundle_ids(ctx):
+        for bundle_id in resolver.yield_import_bundle_ids(ctx):
             vol_info = do_import_tables.lookup_vol_info(bundle_id)
             if vol_info is not None and vol_info['instrument_class'] is not None:
                 imported.append(bundle_id)

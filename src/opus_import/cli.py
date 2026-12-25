@@ -28,7 +28,7 @@ import pdslogger
 from pdsfile import Pds3File, Pds4File
 
 from opus_config import MAX_WORKERS, get_config, resolve_parallelism
-from opus_import import bundle_registry, import_util, importdb, schema_version
+from opus_import import bundle_descriptors, bundle_registry, import_util, importdb, schema_version
 from opus_import.config_data import GROUP_FORM_TYPES
 from opus_import.context import ImportContext
 from opus_import.generations import PENDING_FINALIZED, PENDING_VALIDATED, PENDING_WRITING
@@ -566,10 +566,10 @@ def _create_argument_parser() -> argparse.ArgumentParser:
         default=None,
         metavar='VOL_DESC,VOL_DESC...',
         help="""Comma-separated bundle descriptors (COVIMS_0089,coiss_2xxx,VGPPS)
-                whose bundles are left out of importing, deleting, requeueing,
-                registering and a --join importer's claims; resolved as the
-                positional descriptors are, and each must name a bundle or
-                bundleset that exists""",
+                whose bundles are left out of importing, resuming, deleting,
+                requeueing, registering and a --join importer's claims; resolved as
+                the positional descriptors are, and each must name a bundle or
+                bundleset that exists, even in an invocation acting on no bundle""",
     )
 
     # Arguments about logging
@@ -674,8 +674,9 @@ GENERATION_COMMANDS = (
 )
 
 #: The options ``--carry-over-sessions-from`` is refused with: every step, since it runs
-#: while the web service is stopped and so runs alone, without reading the holdings; and
-#: ``--read-only``, under which it would copy nothing.
+#: while the web service is stopped and so runs alone, without reading the holdings; the
+#: bundle descriptors, ``--exclude-bundles`` among them, which only the holdings resolve;
+#: and ``--read-only``, under which it would copy nothing.
 CARRY_OVER_CONFLICTS = (
     *_JOIN_CONFLICTS,
     ('join', '--join'),
@@ -689,6 +690,7 @@ CARRY_OVER_CONFLICTS = (
     ('validate', '--validate'),
     ('import_dictionary', '--import-dictionary'),
     ('bundles', 'bundle descriptors'),
+    ('exclude_bundles', '--exclude-bundles'),
     *GENERATION_COMMANDS,
 )
 
@@ -1242,9 +1244,13 @@ def main() -> None:
         )
 
         # The carry-over and the generation commands read no holdings, and the carry-over
-        # and the switch run while the web service is stopped.
+        # and the switch run while the web service is stopped; both refuse every bundle
+        # descriptor. Every other invocation validates the descriptors it is given, the
+        # exclusion included, as soon as the holdings are prepared and before the database
+        # is opened, so that a bad one changes nothing.
         if carry_over_from is None and generation_command is None:
             _prepare_holdings(args, config, logger)
+            bundle_descriptors.validate_descriptors(ctx)
 
         try:
             ctx.db = importdb.get_db(

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import pytest
 
 from import_tests.tools import build_run, descriptor_probe
-from opus_import import bundle_descriptors, import_all
+from opus_import import bundle_descriptors, cli, import_all
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -43,7 +43,9 @@ _STOP_TIMEOUT = 10
 class _Resolve(Protocol):
     """Resolve the descriptors of one command line."""
 
-    def __call__(self, *bundles: str, exclude: str | None = None) -> Resolved: ...
+    def __call__(
+        self, *bundles: str, exclude: str | None = None, join: bool = False
+    ) -> Resolved: ...
 
 
 class _Child:
@@ -100,7 +102,8 @@ def resolve(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Resolve]:
     """Build the mini-holdings tree and resolve descriptors in a child preloaded from it.
 
     Yields:
-        A function taking the bundle arguments, and ``exclude`` for ``--exclude-bundles``.
+        A function taking the bundle arguments, ``exclude`` for ``--exclude-bundles`` and
+        ``join`` for ``--join``.
     """
     paths = build_run.RunPaths.under(tmp_path_factory.mktemp('descriptor_holdings'))
     build_run.build_holdings_tree(paths)
@@ -110,8 +113,8 @@ def resolve(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Resolve]:
         _RESOLVE_TIMEOUT,
     )
 
-    def resolved(*bundles: str, exclude: str | None = None) -> Resolved:
-        answer: Resolved = child.ask((list(bundles), exclude))
+    def resolved(*bundles: str, exclude: str | None = None, join: bool = False) -> Resolved:
+        answer: Resolved = child.ask((list(bundles), exclude, join))
         return answer
 
     try:
@@ -316,9 +319,106 @@ def test_a_bad_exclusion_ends_the_run_and_every_one_is_logged(
 
 def test_a_bad_exclusion_ends_the_run_when_no_bundle_is_named(resolve: _Resolve) -> None:
     """A ``--join`` naming no bundle has its exclusions validated all the same."""
-    resolved = resolve(exclude='NO_SUCH')
+    resolved = resolve(exclude='NO_SUCH', join=True)
     assert resolved.bundle_ids is None
     assert resolved.messages_at('fatal') == ['Bad bundle descriptor NO_SUCH']
+
+
+def test_an_invocation_acting_on_no_bundle_does_not_apply_the_exclusion(
+    resolve: _Resolve,
+) -> None:
+    """One that names no bundle, joins no queue and imports nothing, such as an erase or
+    ``--finalize``, yields nothing and does not apply ``--exclude-bundles``; `opus_import.cli`
+    has validated it before (`bundle_descriptors.validate_descriptors`)."""
+    resolved = resolve(exclude='NO_SUCH')
+    assert _ids(resolved) == []
+    assert resolved.logged == ()
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'acts'),
+    [
+        ([], False),
+        (['--finalize'], False),
+        (['--scorched-earth', '--yes'], False),
+        (['--validate'], False),
+        (['--delete-bundles'], False),
+        (['--import-dictionary'], False),
+        (['COISS_2055'], True),
+        (['--delete-bundles', 'COISS_2055'], True),
+        (['--register-bundles', 'COISS_2055'], True),
+        (['--requeue', 'COISS_2055'], True),
+        (['--join'], True),
+        (['--import'], True),
+        (['--do-it-all'], True),
+    ],
+    ids=str,
+)
+def test_an_invocation_acts_on_bundles_when_it_names_joins_or_imports(
+    arguments: list[str], acts: bool
+) -> None:
+    """``--import`` names no bundle on an append that only resumes, and still acts."""
+    args = cli._create_argument_parser().parse_args(arguments)
+    cli.expand_aggregate_options(args)
+    assert bundle_descriptors.uses_bundles(args) is acts
+
+
+#: Bundle ids and paths the mini-holdings do not hold, each of which pdsfile answers with
+#: the bundleset it would belong to, and what it offers.
+_MISSING_BUNDLES = [
+    ('VG_2899', 'volumes/VG_28xx'),
+    ('vg_2899', 'volumes/VG_28xx'),
+    ('volumes/VG_28xx/VG_2899', 'volumes/VG_28xx'),
+    ('GO_0099', 'volumes/GO_0xxx'),
+    ('COISS_2099', 'volumes/COISS_2xxx'),
+    ('COISS_2xxx/COISS_2099', 'volumes/COISS_2xxx'),
+    (
+        'cassini_uvis_solarocc_beckerjarmak2023_v2',
+        'bundles/cassini_uvis_solarocc_beckerjarmak2023',
+    ),
+]
+
+
+@pytest.mark.parametrize(('typed', 'offered'), _MISSING_BUNDLES, ids=str)
+def test_a_bundle_the_holdings_lack_is_refused_not_taken_as_its_bundleset(
+    resolve: _Resolve, typed: str, offered: str
+) -> None:
+    """Selected, it would import, or with ``--delete-bundles`` delete, the whole set."""
+    resolved = resolve(typed)
+    assert resolved.bundle_ids is None
+    assert resolved.messages_at('fatal') == [
+        f'Bundle descriptor names nothing in the holdings: {typed} (pdsfile offers {offered})'
+    ]
+
+
+@pytest.mark.parametrize(('typed', 'offered'), _MISSING_BUNDLES, ids=str)
+def test_an_exclusion_of_a_bundle_the_holdings_lack_is_refused(
+    resolve: _Resolve, typed: str, offered: str
+) -> None:
+    """Excluded, it would leave out every bundle of the set it is answered with."""
+    resolved = resolve('VG_28xx,GO_0011,COISS_2055', exclude=typed)
+    assert resolved.excluded is None
+    assert resolved.bundle_ids is None
+    assert resolved.messages_at('fatal') == [
+        f'Bundle descriptor names nothing in the holdings: {typed} (pdsfile offers {offered})'
+    ]
+
+
+@pytest.mark.parametrize(
+    ('typed', 'expected'),
+    [
+        ('VG_28xx/', ['VG_2801', 'VG_2802', 'VG_2803', 'VG_2810']),
+        ('VG_2801/', ['VG_2801']),
+        ('metadata/VG_28xx', ['VG_2801', 'VG_2802', 'VG_2803', 'VG_2810']),
+        ('CASSINI_UVIS_SOLAROCC_BECKERJARMAK2023', ['cassini_uvis_solarocc_beckerjarmak2023']),
+    ],
+    ids=str,
+)
+def test_a_trailing_slash_another_category_or_another_case_still_names_the_same(
+    resolve: _Resolve, typed: str, expected: list[str]
+) -> None:
+    """The name is compared without regard to case and without the trailing slash."""
+    assert _ids(resolve(typed)) == expected
 
 
 def test_bad_selections_and_exclusions_are_all_logged(resolve: _Resolve) -> None:
@@ -395,5 +495,5 @@ def test_a_child_that_does_not_answer_is_stopped_and_the_test_fails() -> None:
     """A hung child fails the test that asked, and is gone afterwards."""
     child = _Child(_hang, (), 1)
     with pytest.raises(pytest.fail.Exception, match='gave no answer in 1 s'):
-        child.ask(([], None))
+        child.ask(([], None, False))
     assert not child._process.is_alive()

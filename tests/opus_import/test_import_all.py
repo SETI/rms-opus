@@ -155,6 +155,16 @@ def test_scorched_earth_erases_first_as_its_own_invocation(
     assert recorded_steps[2] == ['coordinate', '1']
 
 
+def test_the_erase_is_handed_the_exclusion_the_importers_are(
+    monkeypatch: pytest.MonkeyPatch, recorded_steps: list[list[str]]
+) -> None:
+    """It is the first invocation, and validates the exclusion before it erases."""
+    _run(monkeypatch, '--scorched-earth', '--yes', '--exclude-bundles', 'VG_2899')
+
+    assert recorded_steps[0] == ['--scorched-earth', '--yes', '--exclude-bundles', 'VG_2899']
+    assert recorded_steps[1][:3] == ['--register-bundles', '--exclude-bundles', 'VG_2899']
+
+
 def test_a_total_above_the_ceiling_runs_at_the_ceiling(
     monkeypatch: pytest.MonkeyPatch, recorded_steps: list[list[str]]
 ) -> None:

@@ -1670,8 +1670,10 @@ arguments select bundles and ``--exclude-bundles`` leaves bundles out, and one r
 serves both, so a descriptor names the same bundles on either side
 (:ref:`dev_guide_import_running_selecting_bundles` says what a descriptor may be).
 Each descriptor is resolved through ``rms-pdsfile`` as a PDS3 path and then as a PDS4
-one, in any case, and must name a bundle or bundleset that exists; a shorthand is
-replaced by the descriptors it stands for first. A bundleset stands for its bundles,
+one, in any case, and must name a bundle or bundleset that exists, under the name the
+descriptor ends in: ``rms-pdsfile`` answers a bundle id the holdings lack with its
+bundleset, and that answer is refused. A shorthand is replaced by the descriptors it
+stands for first. A bundleset stands for its bundles,
 less any name containing a dot, and a bundle for itself, each spelled as ``rms-pdsfile``
 names it, which is how the bundle registry and the observation tables hold it, so every
 comparison with them matches on either database brand.
@@ -1681,7 +1683,8 @@ comparison with them matches on either database brand.
     where it is first named, less the ones
     :func:`~opus_import.bundle_descriptors.excluded_bundle_ids` names. Every bad
     descriptor, selected or excluded, is logged before the run exits, so one invocation
-    reports all of them; the exclusions are validated even when no bundle is named. A
+    reports all of them; the exclusions are applied when the invocation acts on
+    bundles, even when it names none. A
     New Horizons bundleset's listing is reversed, so its calibrated bundle is yielded
     before its raw one; see :ref:`dev_guide_import_obs_classes` for what that is for and
     what else it reorders.
@@ -1690,7 +1693,19 @@ comparison with them matches on either database brand.
     Returns the bundle ids ``--exclude-bundles`` names, resolved as above, and exits the
     run, after logging every bad one, when any of its descriptors names no bundle or
     bundleset. A ``--join`` importer hands the set to the registry's claim, which leaves
-    those bundles ``pending``.
+    those bundles ``pending``, and an append leaves those it would resume as they are.
+
+:func:`~opus_import.bundle_descriptors.uses_bundles`
+    Whether an invocation acts on bundles: it names some, joins the queue, or imports.
+    Only such an invocation applies ``--exclude-bundles``.
+
+:func:`~opus_import.bundle_descriptors.validate_descriptors`
+    Resolves the positional descriptors and ``--exclude-bundles`` whenever they are
+    given, as the two functions above do, logging nothing for good ones, and exits the
+    run after logging every bad one. :mod:`opus_import.cli` calls it in every invocation
+    that prepares the holdings, as soon as they are prepared and before it opens the
+    database, whether or not the invocation acts on bundles, so a mistyped exclusion
+    ends ``opus_import_all`` before its erase.
 
 .. _dev_guide_import_db_import_util:
 

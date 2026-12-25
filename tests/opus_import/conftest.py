@@ -5,16 +5,28 @@ from __future__ import annotations
 import argparse
 import contextlib
 import re
+import sys
+import types
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import pdslogger
 import pytest
 from pdsfile import Pds3File, Pds4File
 
+import opus_config.config
 from opus_config import OPUS_CONFIG_ENV_VAR
 from opus_config.config import ImportConfig
-from opus_import import bundle_descriptors, bundle_registry, cli, import_processes, import_util
+from opus_import import (
+    bundle_descriptors,
+    bundle_registry,
+    cli,
+    import_processes,
+    import_util,
+    importdb,
+)
 from opus_import.context import ImportContext
 from opus_import.importdb.mysql_queries import MySQLQueries
 from opus_import.importdb.super import ImportDBSuper
@@ -519,3 +531,42 @@ def run_import_loop(
         setattr(args, name, value)
     ctx = make_context(db=db, args=args)
     return do_import.do_import_steps(ctx), ctx
+
+
+#: What the stubbed log handler factories return: a handler naming a log file, which the
+#: run records as its log's path.
+FILE_HANDLER = types.SimpleNamespace(baseFilename='opus_import.log')
+
+
+class HandlerlessLogger(RecordingLogger):
+    """A recording logger that accepts the handlers `cli.main` adds, and keeps none."""
+
+    def add_handler(self, handler: object) -> None:
+        """Ignore a handler.
+
+        Parameters:
+            handler: The handler.
+        """
+
+
+def main_until_refused(
+    arguments: list[str], monkeypatch: pytest.MonkeyPatch
+) -> tuple[RecordingLogger, list[object]]:
+    """Run `cli.main` with handlerless logging and eight detected cores until it exits.
+
+    Returns:
+        The logger, and the connections it would have opened.
+    """
+    monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
+    logger = HandlerlessLogger()
+    monkeypatch.setattr(pdslogger, 'PdsLogger', lambda *args, **kwargs: logger)
+    for factory in ('file_handler', 'warning_handler', 'error_handler'):
+        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: FILE_HANDLER)
+    monkeypatch.setattr(opus_config.config, 'detected_cores', lambda: 8)
+    opened: list[object] = []
+    monkeypatch.setattr(importdb, 'get_db', lambda *args, **kwargs: opened.append(args))
+    monkeypatch.setattr(sys, 'argv', ['opus_import', *arguments])
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+    assert excinfo.value.code != 0
+    return logger, opened

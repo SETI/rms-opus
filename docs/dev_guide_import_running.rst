@@ -216,8 +216,10 @@ loaded, then ``done``, or ``failed`` when its import failed or logged an error. 
 whose import fails stops the invocation, leaving the ones after it ``pending``; one that
 only logged an error is recorded ``failed`` and the invocation goes on to the next,
 exiting with failure after the last. An append first resumes every bundle the registry
-holds that is ``pending`` or ``failed`` and that it does not name, in registration
-order, then imports the ones it names, in the order named. A bundle left ``importing``
+holds that is ``pending`` or ``failed`` and that it neither names nor excludes
+(``--exclude-bundles``), in registration order, then imports the ones it names, in the
+order named; it logs the bundles it resumes, and apart from them the unfinished ones it
+leaves as they are because they are excluded. A bundle left ``importing``
 by a process that stopped is not resumed: ``--requeue`` returns it once that process is
 known to have stopped. An append with nothing to import leaves a finished schema
 ``ready``.
@@ -273,10 +275,25 @@ wherever the bundles are used: to importing, to ``--delete-bundles``, ``--requeu
 ``--register-bundles``, and to the bundles a ``--join`` importer claims
 (`Several import processes`_).
 
-Every descriptor, selected or excluded, is validated as a PDS3 path and then as a PDS4
-one, and has to name a bundle or bundleset that exists; an exclusion is validated even
-when no bundle is named, as by a ``--join`` importer. **Every** bad descriptor is logged
-before the run exits, so one invocation reports all of them rather than the first.
+Every descriptor, selected or excluded, is resolved as a PDS3 path and then as a PDS4
+one, and has to name a bundle or bundleset that exists. What the holdings answer with
+has to carry the name the descriptor ends in, compared without regard to case and with
+a trailing slash ignored: asked for a bundle id the holdings lack, such as ``VG_2899``,
+``rms-pdsfile`` answers with the bundleset it would belong to, and the descriptor is
+refused rather than taken as that whole bundleset. A versioned bundleset directory
+(``GO_0xxx_v1``) names itself, and a path through one (``volumes/GO_0xxx_v1/GO_0017``)
+names its bundle. **Every** bad descriptor is logged before the run exits, so one
+invocation reports all of them rather than the first.
+
+Every invocation that reads the holdings validates the descriptors it is given, the
+exclusion included, as soon as the holdings are prepared and before it opens the
+database, so a bad one changes nothing. It does so whether or not it acts on bundles:
+the erase and ``--finalize`` refuse a mistyped ``--exclude-bundles`` as an import does.
+The exclusion is applied only by an invocation that acts on bundles: one that names
+bundles, ``--join``, or ``--import``, which on an append resumes bundles even when it
+names none; any other leaves it unused. An invocation that reads no holdings
+(``--check``, the carry-over and the generation commands) refuses ``--exclude-bundles``,
+as it refuses bundle descriptors.
 
 .. list-table::
    :header-rows: 1
@@ -287,8 +304,8 @@ before the run exits, so one invocation reports all of them rather than the firs
    * - ``VOL_DESC,VOL_DESC...`` (positional)
      - The bundle descriptors to act on.
    * - ``--exclude-bundles VOL_DESC,...``
-     - Bundle descriptors whose bundles are left out of importing, deleting,
-       requeueing, registering and a ``--join`` importer's claims.
+     - Bundle descriptors whose bundles are left out of importing, resuming,
+       deleting, requeueing, registering and a ``--join`` importer's claims.
 
 Database selection
 ~~~~~~~~~~~~~~~~~~
@@ -973,9 +990,10 @@ the roots the configuration names, so a holdings option such as
 ``--override-pds3-data-dir`` reaches the importers and not them, and the configured roots
 have to be readable for the database to be finished.
 ``opus_import --exclude-bundles`` and ``--dont-use-shelves-only`` reach a run this way.
-Every invocation that is passed ``--exclude-bundles`` resolves it (`Selecting bundles`_),
-so an exclusion that names no bundle or bundleset ends the first of them, the erase when
-there is one, before it erases, registers or imports anything.
+Each of those invocations validates ``--exclude-bundles`` before it opens the database
+(`Selecting bundles`_), so an exclusion that names no bundle or bundleset ends the run
+at the first of them, before the erase when there is one, and nothing is erased,
+registered or imported.
 ``--override-db-schema`` is ``opus_import_all``'s own option, and every invocation it
 runs carries it, the closing ones included.
 
