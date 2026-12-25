@@ -291,11 +291,14 @@ scanned from its highest entry, of the first ``pending`` row no other session ho
 Under ``READ COMMITTED`` the read locks only the row it returns, so several importers
 claiming at once each take a different bundle, the largest left, and none waits for
 another. Positional bundle descriptors limit the bundles claimed, and ``--exclude-bundles``
-keeps it off the bundles it names. A claim that finds nothing takes and releases
-registration's lock, so it waits for a registration in progress, whose new rows the
-locking read passes over until they commit, and claims once more before the importer
-exits. Before the first claim, an importer whose schema has no registry waits the same
-way, reads the table names from the server again
+keeps it off the bundles its descriptors name, resolved as the positional ones are
+(:ref:`dev_guide_import_running_selecting_bundles`): a bundleset or shorthand
+stands for its bundles, each spelled as the registry holds it, and a descriptor naming
+no bundle or bundleset ends the importer before it claims anything. A claim that finds
+nothing takes and releases registration's lock, so it waits for a registration in
+progress, whose new rows the locking read passes over until they commit, and claims
+once more before the importer exits. Before the first claim, an importer whose schema
+has no registry waits the same way, reads the table names from the server again
 (:meth:`~opus_import.importdb.catalog.ImportDBCatalog.forget_table_names`), and fails with a
 message naming ``--register-bundles`` if there is still none. A bundle whose import
 raises or logs an error has its rows deleted while it is still ``importing`` under the

@@ -622,9 +622,11 @@ on both brands: on MySQL the column's collation ignores it in that equality and 
 value holds one, and on PostgreSQL, whose text cannot hold a NUL, the folding drops it
 from that equality and every other comparison binds it as the replacement character,
 which a cart's session key then holds in its place. The stored value is not folded on
-PostgreSQL, so every search but ``regex``, whose text is not folded, finds a value
-holding a letter outside ASCII only through a part of it that is ASCII
-(:ref:`dev_guide_database_schema_strings`).
+PostgreSQL, so in every search but ``regex``, whose text is not folded, the caller's text
+meets a stored character outside ASCII only where that character is U+FFFD. A value
+holding any other is never found by ``matches``, is found by ``contains``, ``begins`` and
+``ends`` only through a part of it that is ASCII, and is kept by ``excludes`` unless
+such a part holds the text (:ref:`dev_guide_database_schema_strings`).
 :meth:`PostgreSQLDialect.search_comparable
 <opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect.search_comparable>` states
 the rules in full.

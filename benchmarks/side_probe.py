@@ -68,7 +68,7 @@ def _expand(groups_json: str) -> list[list[str]]:
     from pdsfile import Pds3File, Pds4File
 
     from opus_config import get_config
-    from opus_import import import_util
+    from opus_import import bundle_descriptors
     from opus_import.context import ImportContext
     from opus_import.steps import do_import_tables
 
@@ -89,7 +89,7 @@ def _expand(groups_json: str) -> list[list[str]]:
         )
         ctx = ImportContext(args=args, logger=logger)
         imported = []
-        for bundle_id in import_util.yield_import_bundle_ids(ctx):
+        for bundle_id in bundle_descriptors.yield_import_bundle_ids(ctx):
             vol_info = do_import_tables.lookup_vol_info(bundle_id)
             if vol_info is not None and vol_info['instrument_class'] is not None:
                 imported.append(bundle_id)

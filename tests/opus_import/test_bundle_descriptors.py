@@ -1,11 +1,12 @@
 """The bundle descriptors of the command line, resolved through pdsfile on the mini-holdings.
 
-`opus_import.import_util.yield_import_bundle_ids` and
-`opus_import.import_util.excluded_bundle_ids` are where every bundle name an operator
-types enters the import. Every later comparison with the bundle registry and the
+`opus_import.bundle_descriptors.yield_import_bundle_ids` and
+`opus_import.bundle_descriptors.excluded_bundle_ids` are where every bundle name an
+operator types enters the import. Every later comparison with the bundle registry and the
 observation tables uses the names they return, and MySQL's ``ascii_general_ci`` matches
 those columns without regard to case where PostgreSQL's ``"C"`` does not, so the names
-have to come back spelled as the holdings spell them, whatever was typed.
+have to come back spelled as the holdings spell them, whatever was typed. A selection and
+an exclusion are resolved alike, so the same text names the same bundles on either side.
 
 pdsfile is preloaded from the checked-in mini-holdings fixture in a child process
 (`import_tests.tools.descriptor_probe`), once for the module, because a preload stays on
@@ -15,17 +16,17 @@ pdsfile's classes for the life of its process.
 from __future__ import annotations
 
 import multiprocessing
-from concurrent.futures import ProcessPoolExecutor
+import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import pytest
 
 from import_tests.tools import build_run, descriptor_probe
-from opus_import import import_all, import_util
+from opus_import import bundle_descriptors, import_all
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from import_tests.tools.descriptor_probe import Resolved
 
@@ -35,11 +36,63 @@ _CI_CONFIG = Path(__file__).parents[1] / 'fixtures' / 'opus_ci.toml'
 #: How long one resolution may take, in seconds; the first one includes the preload.
 _RESOLVE_TIMEOUT = 120
 
+#: How long a child that is told to stop is given before it is killed, in seconds.
+_STOP_TIMEOUT = 10
+
 
 class _Resolve(Protocol):
     """Resolve the descriptors of one command line."""
 
     def __call__(self, *bundles: str, exclude: str | None = None) -> Resolved: ...
+
+
+class _Child:
+    """A child process that answers resolutions over a pipe, stopped when one hangs.
+
+    Parameters:
+        target: What the child runs, given its end of the pipe and then `args`.
+        args: The target's further arguments.
+        timeout: How long an answer may take, in seconds.
+    """
+
+    def __init__(self, target: Callable[..., None], args: tuple[Any, ...], timeout: float) -> None:
+        context = multiprocessing.get_context('spawn')
+        self._connection, child_end = context.Pipe()
+        self._process = context.Process(target=target, args=(child_end, *args), daemon=True)
+        self._process.start()
+        child_end.close()
+        self._timeout = timeout
+
+    def ask(self, request: Any) -> Any:
+        """Send a request and return the child's answer.
+
+        Parameters:
+            request: What to send.
+
+        Returns:
+            The answer.
+
+        Raises:
+            RuntimeError: If the child answered with a traceback's text.
+            pytest.fail.Exception: If no answer came within the timeout; the child is
+                stopped first.
+        """
+        self._connection.send(request)
+        if not self._connection.poll(self._timeout):
+            self.stop()
+            pytest.fail(f'The descriptor child gave no answer in {self._timeout} s')
+        answer = self._connection.recv()
+        if isinstance(answer, str):
+            raise RuntimeError(answer)
+        return answer
+
+    def stop(self) -> None:
+        """Close the pipe, which ends the child's loop, and kill it if it does not end."""
+        self._connection.close()
+        self._process.join(_STOP_TIMEOUT)
+        if self._process.is_alive():
+            self._process.kill()
+            self._process.join()
 
 
 @pytest.fixture(scope='module')
@@ -51,18 +104,20 @@ def resolve(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Resolve]:
     """
     paths = build_run.RunPaths.under(tmp_path_factory.mktemp('descriptor_holdings'))
     build_run.build_holdings_tree(paths)
-    with ProcessPoolExecutor(
-        max_workers=1,
-        mp_context=multiprocessing.get_context('spawn'),
-        initializer=descriptor_probe.preload,
-        initargs=(str(paths.pds3_holdings), str(paths.pds4_holdings), str(_CI_CONFIG)),
-    ) as child:
+    child = _Child(
+        descriptor_probe.serve,
+        (str(paths.pds3_holdings), str(paths.pds4_holdings), str(_CI_CONFIG)),
+        _RESOLVE_TIMEOUT,
+    )
 
-        def resolved(*bundles: str, exclude: str | None = None) -> Resolved:
-            future = child.submit(descriptor_probe.resolve, list(bundles), exclude)
-            return future.result(timeout=_RESOLVE_TIMEOUT)
+    def resolved(*bundles: str, exclude: str | None = None) -> Resolved:
+        answer: Resolved = child.ask((list(bundles), exclude))
+        return answer
 
+    try:
         yield resolved
+    finally:
+        child.stop()
 
 
 def _ids(resolved: Resolved) -> list[str]:
@@ -133,9 +188,9 @@ def test_the_all_shorthand_names_what_the_full_import_names() -> None:
     full = [
         descriptor
         for name in import_all.BUNDLE_SETS
-        for descriptor in import_util._SHORTHANDS.get(name.upper(), [name])
+        for descriptor in bundle_descriptors._SHORTHANDS.get(name.upper(), [name])
     ]
-    assert sorted(import_util._SHORTHANDS['ALL']) == sorted(full)
+    assert sorted(bundle_descriptors._SHORTHANDS['ALL']) == sorted(full)
 
 
 def test_descriptors_are_split_on_commas_and_arguments_in_order(resolve: _Resolve) -> None:
@@ -144,54 +199,166 @@ def test_descriptors_are_split_on_commas_and_arguments_in_order(resolve: _Resolv
     assert _ids(resolved) == ['VG_2803', 'GO_0011', 'COISS_2055']
 
 
-def test_an_exclusion_in_another_case_drops_the_bundle(resolve: _Resolve) -> None:
-    """``--exclude-bundles vg_2802`` drops ``VG_2802`` from its bundleset, and says so."""
-    resolved = resolve('VG_28xx', exclude='vg_2802')
-    assert _ids(resolved) == ['VG_2801', 'VG_2803', 'VG_2810']
-    assert 'Excluding bundle: VG_2802' in resolved.messages_at('info')
+@pytest.mark.parametrize(
+    ('bundles', 'expected'),
+    [
+        (('VG_2801,vg_2801',), ['VG_2801']),
+        (('VG_28xx,VG_2801',), ['VG_2801', 'VG_2802', 'VG_2803', 'VG_2810']),
+        (('VG_2803,VG_28xx',), ['VG_2803', 'VG_2801', 'VG_2802', 'VG_2810']),
+        (('GO_0011', 'vgpps,go_0011'), ['GO_0011', 'VG_2801']),
+    ],
+    ids=['same bundle', 'bundleset first', 'bundle first', 'across arguments'],
+)
+def test_a_bundle_named_twice_is_yielded_once_where_first_named(
+    resolve: _Resolve, bundles: tuple[str, ...], expected: list[str]
+) -> None:
+    """A bundle reached by two descriptors is imported once, in its first place."""
+    assert _ids(resolve(*bundles)) == expected
 
 
-def test_an_exclusion_names_each_bundle_as_the_holdings_spell_it(resolve: _Resolve) -> None:
-    """A name pdsfile resolves to a bundle is its bundle id; any other name is kept as typed."""
-    resolved = resolve(
-        exclude='go_0011,volumes/VG_28xx/vg_2801,uranus_occ_u14_opmt_106CM,VG_28xx,NO_SUCH'
-    )
-    assert resolved.excluded == {
-        'GO_0011',
-        'VG_2801',
-        'uranus_occ_u14_opmt_106cm',
-        'VG_28xx',
-        'NO_SUCH',
-    }
+#: The bundles the exclusion tests select, in the order they are yielded.
+_SELECTED = ('COISS_2xxx', 'VG_28xx', 'uranus_occs_earthbased', 'NHxxLO_xxxx', 'GO_0011')
+_SELECTED_IDS = [
+    'COISS_2055',
+    'VG_2801',
+    'VG_2802',
+    'VG_2803',
+    'VG_2810',
+    'uranus_occ_u14_opmt_106cm',
+    'NHKELO_2001',
+    'NHKELO_1001',
+    'GO_0011',
+]
 
 
-def test_an_exclusion_reaches_a_bundle_with_its_bundlesets_name(
+@pytest.mark.parametrize(
+    ('exclude', 'expected'),
+    [
+        ('vg_2802', {'VG_2802'}),
+        ('coiss_2xxx', {'COISS_2055'}),
+        ('volumes/COISS_2xxx', {'COISS_2055'}),
+        ('VG_28xx', {'VG_2801', 'VG_2802', 'VG_2803', 'VG_2810'}),
+        ('VG_28xx/', {'VG_2801', 'VG_2802', 'VG_2803', 'VG_2810'}),
+        ('URANUS_OCCS_EARTHBASED', {'uranus_occ_u14_opmt_106cm'}),
+        ('nhxxlo_xxxx', {'NHKELO_2001', 'NHKELO_1001'}),
+        ('vgPPs,GoSsI', {'VG_2801', 'GO_0011'}),
+    ],
+    ids=[
+        'bundle in another case',
+        'bundleset in another case',
+        'bundleset path',
+        'bundleset',
+        'bundleset with a trailing slash',
+        'PDS4 bundleset in another case',
+        'New Horizons bundleset',
+        'shorthands in mixed case',
+    ],
+)
+def test_an_exclusion_names_the_bundles_its_descriptors_select(
+    resolve: _Resolve, exclude: str, expected: set[str]
+) -> None:
+    """``--exclude-bundles`` holds descriptors, each naming the ids it would select."""
+    resolved = resolve(*_SELECTED, exclude=exclude)
+    assert resolved.excluded == frozenset(expected)
+    assert _ids(resolved) == [bundle for bundle in _SELECTED_IDS if bundle not in expected]
+
+
+def test_each_excluded_bundle_is_logged(resolve: _Resolve) -> None:
+    """A bundleset excluded is logged as its bundles, each once."""
+    resolved = resolve('VG_28xx', 'vg_2802', exclude='vg_28xx')
+    assert resolved.messages_at('info') == [
+        'Excluding bundle: VG_2801',
+        'Excluding bundle: VG_2802',
+        'Excluding bundle: VG_2803',
+        'Excluding bundle: VG_2810',
+    ]
+
+
+def test_an_exclusion_of_a_bundle_named_as_its_bundleset_names_the_bundle(
     resolve: _Resolve,
 ) -> None:
-    """The name alone resolves to the bundleset, so its bundle of that name is excluded too."""
+    """The name resolves to the bundleset, which stands for its one bundle of that name."""
     name = 'cassini_uvis_solarocc_beckerjarmak2023'
     assert _ids(resolve(name)) == [name]
     resolved = resolve(name, exclude=name.upper())
-    assert resolved.excluded == {name.upper(), name}
+    assert resolved.excluded == frozenset({name})
     assert _ids(resolved) == []
 
 
 @pytest.mark.parametrize(
-    'descriptor', ['COISS_2055', 'COISS_2055/data', 'VG_28xx', 'NO_SUCH'], ids=str
+    ('exclude', 'fatal'),
+    [
+        (
+            'VG_2801, VG_2802,VG_28O2',
+            ['Bad bundle descriptor  VG_2802', 'Bad bundle descriptor VG_28O2'],
+        ),
+        ('COISS_2055/data', ['Bundle descriptor not a bundle or bundleset: COISS_2055/data']),
+        (
+            'volumes/COISS_2xxx/COISS_2055/nodir',
+            [
+                'Bundle descriptor not a bundle or bundleset: volumes/COISS_2xxx/COISS_2055/nodir',
+                'Bundle descriptor not found: volumes/COISS_2xxx/COISS_2055/nodir',
+            ],
+        ),
+    ],
+    ids=['spaced and mistyped', 'inside a bundle', 'not found'],
 )
-def test_a_descriptor_that_is_itself_excluded_names_no_bundle(
+def test_a_bad_exclusion_ends_the_run_and_every_one_is_logged(
+    resolve: _Resolve, exclude: str, fatal: list[str]
+) -> None:
+    """An exclusion that names no bundle or bundleset is refused, never kept as typed."""
+    resolved = resolve('COISS_2055,VG_28xx', exclude=exclude)
+    assert resolved.excluded is None
+    assert resolved.messages_at('fatal', of_exclusions=True) == fatal
+    assert resolved.bundle_ids is None
+    assert resolved.messages_at('fatal') == fatal
+
+
+def test_a_bad_exclusion_ends_the_run_when_no_bundle_is_named(resolve: _Resolve) -> None:
+    """A ``--join`` naming no bundle has its exclusions validated all the same."""
+    resolved = resolve(exclude='NO_SUCH')
+    assert resolved.bundle_ids is None
+    assert resolved.messages_at('fatal') == ['Bad bundle descriptor NO_SUCH']
+
+
+def test_bad_selections_and_exclusions_are_all_logged(resolve: _Resolve) -> None:
+    """One run reports every bad descriptor on both sides, the selected ones first."""
+    resolved = resolve('NO_SUCH', exclude='ALSO_MISSING')
+    assert resolved.bundle_ids is None
+    assert resolved.messages_at('fatal') == [
+        'Bad bundle descriptor NO_SUCH',
+        'Bad bundle descriptor ALSO_MISSING',
+    ]
+
+
+@pytest.mark.parametrize('descriptor', ['COISS_2055/data', 'NO_SUCH'], ids=str)
+def test_an_invalid_descriptor_is_refused_though_it_is_also_excluded(
     resolve: _Resolve, descriptor: str
 ) -> None:
-    """Whatever it resolves to (a bundle, a path inside one, a bundleset, nothing) or not."""
+    """Excluding a descriptor does not exempt it from validation, on either side."""
+    resolved = resolve(descriptor, exclude=descriptor)
+    assert resolved.bundle_ids is None
+    assert len(resolved.messages_at('fatal')) == 2
+
+
+@pytest.mark.parametrize(
+    ('descriptor', 'expected'),
+    [('COISS_2055', ['COISS_2055']), ('VG_28xx', ['VG_2801', 'VG_2802', 'VG_2803', 'VG_2810'])],
+    ids=str,
+)
+def test_a_descriptor_that_is_itself_excluded_names_no_bundle(
+    resolve: _Resolve, descriptor: str, expected: list[str]
+) -> None:
+    """Each of its bundles is excluded, and logged as excluded."""
     resolved = resolve(descriptor, exclude=descriptor)
     assert _ids(resolved) == []
-    assert resolved.messages_at('info') == [f'Excluding bundle: {descriptor}']
-    assert resolved.messages_at('fatal') == []
+    assert resolved.messages_at('info') == [f'Excluding bundle: {bundle}' for bundle in expected]
 
 
-def test_no_exclusion_excludes_nothing(resolve: _Resolve) -> None:
-    """Without ``--exclude-bundles`` the set is empty."""
-    assert resolve().excluded == set()
+@pytest.mark.parametrize('exclude', [None, ''], ids=['absent', 'empty'])
+def test_no_exclusion_excludes_nothing(resolve: _Resolve, exclude: str | None) -> None:
+    """Without ``--exclude-bundles``, or with it empty, the set is empty."""
+    assert resolve(exclude=exclude).excluded == frozenset()
 
 
 def test_no_descriptor_yields_nothing(resolve: _Resolve) -> None:
@@ -216,3 +383,17 @@ def test_every_bad_descriptor_is_reported_before_the_run_exits(resolve: _Resolve
         'Bad bundle descriptor NO_SUCH',
         'Bad bundle descriptor ALSO_MISSING',
     ]
+
+
+def _hang(connection: Any) -> None:
+    """Read one request and never answer it, as a child stuck in pdsfile would."""
+    connection.recv()
+    threading.Event().wait()
+
+
+def test_a_child_that_does_not_answer_is_stopped_and_the_test_fails() -> None:
+    """A hung child fails the test that asked, and is gone afterwards."""
+    child = _Child(_hang, (), 1)
+    with pytest.raises(pytest.fail.Exception, match='gave no answer in 1 s'):
+        child.ask(([], None))
+    assert not child._process.is_alive()

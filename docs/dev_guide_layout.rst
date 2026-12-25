@@ -70,6 +70,8 @@ directory has a chapter of its own, it is named beside it.
     │   │   ├── config_bundle_info.py     # which obs class and index files a bundle uses
     │   │   ├── config_targets/           # target names, classes and aliases
     │   │   ├── instruments.py            # per-instrument label parsing helpers
+    │   │   ├── bundle_descriptors.py     # the command line's bundle descriptors,
+    │   │   │                             #   resolved into bundle ids
     │   │   ├── import_util.py            # helpers shared by the steps and the obs classes
     │   │   ├── mult_fields.py            # which columns hold mult ids, and field ids
     │   │   ├── mult_rank.py              # the order a mult field's values are listed in
@@ -203,7 +205,7 @@ Which chapter covers what
      - :ref:`dev_guide_import_steps`
    * - ``src/opus_import/obs/``
      - :ref:`dev_guide_import_obs`, :ref:`dev_guide_import_obs_classes`
-   * - ``src/opus_import/importdb/``, ``import_util.py``
+   * - ``src/opus_import/importdb/``, ``import_util.py``, ``bundle_descriptors.py``
      - :ref:`dev_guide_import_db`
    * - ``src/opus_import/context.py``, ``cli.py``, ``util/``
      - :ref:`dev_guide_import`, :ref:`dev_guide_import_running`

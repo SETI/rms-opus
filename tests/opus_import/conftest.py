@@ -14,7 +14,7 @@ from pdsfile import Pds3File, Pds4File
 
 from opus_config import OPUS_CONFIG_ENV_VAR
 from opus_config.config import ImportConfig
-from opus_import import bundle_registry, cli, import_processes, import_util
+from opus_import import bundle_descriptors, bundle_registry, cli, import_processes, import_util
 from opus_import.context import ImportContext
 from opus_import.importdb.mysql_queries import MySQLQueries
 from opus_import.importdb.super import ImportDBSuper
@@ -479,9 +479,9 @@ def run_import_loop(
     """
     # The names are taken as written: resolving them is pdsfile's, and no holdings are
     # preloaded here.
-    monkeypatch.setattr(import_util, 'yield_import_bundle_ids', lambda ctx: iter(named))
+    monkeypatch.setattr(bundle_descriptors, 'yield_import_bundle_ids', lambda ctx: iter(named))
     monkeypatch.setattr(
-        import_util,
+        bundle_descriptors,
         'excluded_bundle_ids',
         lambda ctx: set(ctx.args.exclude_bundles.split(',')) if ctx.args.exclude_bundles else set(),
     )

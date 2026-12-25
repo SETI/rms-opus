@@ -2,9 +2,11 @@
 
 The bundle registry and the observation tables hold a bundle id as the holdings spell it,
 in ASCII columns, which MySQL compares without regard to case and PostgreSQL byte for
-byte. A bundle typed in another case has to find its rows on both brands, so each case
-names its bundle with every letter's case swapped -- ``go_0011`` for a PDS3 bundle,
-upper case for a PDS4 one -- and asserts what the schema holds afterwards.
+byte. A bundle typed in another case has to find its rows on both brands, so the cases
+name bundles with every letter's case swapped -- ``go_0011`` for a PDS3 bundle, upper
+case for a PDS4 one -- and assert what the schema holds afterwards. An exclusion is
+resolved as a selection is, so the exclusion cases also name bundlesets and a shorthand,
+which have to reach the registry as the bundle ids they stand for.
 
 Each case starts from a copy of the main run's finished schema.
 """
@@ -131,3 +133,49 @@ def test_a_queue_importer_finds_bundles_named_and_excluded_in_another_case(
     assert joined.returncode == 0, joined.stderr
     states = _registry(db_credentials, copy.schema)
     assert (states[named], states[excluded], states[other]) == ('done', 'pending', 'done')
+
+
+#: The bundles of the fixture's ``VG_28xx`` bundleset, as the holdings spell them.
+_VOYAGER_BUNDLES = ['VG_2801', 'VG_2802', 'VG_2803', 'VG_2810']
+
+
+def test_a_queue_importer_never_claims_the_bundles_of_an_excluded_bundleset(
+    main_run: build_run.ImportRun,
+    db_credentials: DatabaseCredentials,
+    created_schemas: list[str],
+) -> None:
+    """``--join --exclude-bundles`` naming bundlesets, a PDS3 one as the holdings spell it
+    and a PDS4 one in another case, keeps the importer off every bundle of each."""
+    copy = build_run.copy_run_schema(main_run, db_credentials, created_schemas, 'join_set')
+    excluded = [*_VOYAGER_BUNDLES, _PDS4_BUNDLE]
+    other = 'GO_0011'
+    _set_state(db_credentials, copy.schema, 'pending', *excluded, other)
+
+    joined = copy.step('--join', '--exclude-bundles', 'VG_28xx,URANUS_OCCS_EARTHBASED')
+    assert joined.returncode == 0, joined.stderr
+    states = _registry(db_credentials, copy.schema)
+    assert [states[bundle] for bundle in excluded] == ['pending'] * len(excluded)
+    assert states[other] == 'done'
+
+
+def test_delete_keeps_the_bundles_excluded_by_a_shorthand_and_in_another_case(
+    main_run: build_run.ImportRun,
+    db_credentials: DatabaseCredentials,
+    created_schemas: list[str],
+) -> None:
+    """``--delete-bundles`` of a bundleset leaves the rows and registry rows of the bundles
+    ``--exclude-bundles`` names, here by the ``VGPPS`` shorthand in lower case and by a
+    bundle id in mixed case."""
+    copy = build_run.copy_run_schema(main_run, db_credentials, created_schemas, 'delete_excl')
+    before = _rows(db_credentials, copy.schema)
+    assert [bundle for bundle in _VOYAGER_BUNDLES if bundle in before] == _VOYAGER_BUNDLES
+
+    deleted = copy.step('--delete-bundles', 'vg_28xx', '--exclude-bundles', 'vgpps,Vg_2802')
+    assert deleted.returncode == 0, deleted.stderr
+    rows = _rows(db_credentials, copy.schema)
+    assert [bundle for bundle in _VOYAGER_BUNDLES if bundle in rows] == ['VG_2801', 'VG_2802']
+    registry = _registry(db_credentials, copy.schema)
+    assert [bundle for bundle in _VOYAGER_BUNDLES if bundle in registry] == [
+        'VG_2801',
+        'VG_2802',
+    ]

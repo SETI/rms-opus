@@ -5,7 +5,9 @@ The Import Database Layer and Shared Helpers
 
 Two modules sit underneath every step. :mod:`opus_import.importdb` is the only way the
 pipeline talks to a database, and :mod:`opus_import.import_util` is where the helpers
-the steps and the obs classes share live.
+the steps and the obs classes share live. Beside them,
+:mod:`opus_import.bundle_descriptors` turns the bundles named on the command line into
+the bundle ids every step works with.
 
 .. _dev_guide_import_db_importdb:
 
@@ -1658,6 +1660,38 @@ a ``field_type`` no rule maps is refused as
 the layout gives several ``field_type`` values one PostgreSQL type, that reverse is not
 the schema's ``field_type`` for each column.
 
+.. _dev_guide_import_db_bundle_descriptors:
+
+opus_import.bundle_descriptors
+------------------------------
+
+The bundle descriptors of the command line, resolved into bundle ids. The positional
+arguments select bundles and ``--exclude-bundles`` leaves bundles out, and one resolver
+serves both, so a descriptor names the same bundles on either side
+(:ref:`dev_guide_import_running_selecting_bundles` says what a descriptor may be).
+Each descriptor is resolved through ``rms-pdsfile`` as a PDS3 path and then as a PDS4
+one, in any case, and must name a bundle or bundleset that exists; a shorthand is
+replaced by the descriptors it stands for first. A bundleset stands for its bundles,
+less any name containing a dot, and a bundle for itself, each spelled as ``rms-pdsfile``
+names it, which is how the bundle registry and the observation tables hold it, so every
+comparison with them matches on either database brand.
+
+:func:`~opus_import.bundle_descriptors.yield_import_bundle_ids`
+    Yields the bundle ids the positional descriptors name, in import order, each once,
+    where it is first named, less the ones
+    :func:`~opus_import.bundle_descriptors.excluded_bundle_ids` names. Every bad
+    descriptor, selected or excluded, is logged before the run exits, so one invocation
+    reports all of them; the exclusions are validated even when no bundle is named. A
+    New Horizons bundleset's listing is reversed, so its calibrated bundle is yielded
+    before its raw one; see :ref:`dev_guide_import_obs_classes` for what that is for and
+    what else it reorders.
+
+:func:`~opus_import.bundle_descriptors.excluded_bundle_ids`
+    Returns the bundle ids ``--exclude-bundles`` names, resolved as above, and exits the
+    run, after logging every bad one, when any of its descriptors names no bundle or
+    bundleset. A ``--join`` importer hands the set to the registry's claim, which leaves
+    those bundles ``pending``.
+
 .. _dev_guide_import_db_import_util:
 
 opus_import.import_util
@@ -1689,18 +1723,8 @@ Types
     values, when its ``pin`` is not an integer, or when its ``group_pin`` is neither an
     integer nor null. A string such as ``"010"`` is refused rather than converted.
 
-Bundle expansion and PDS table reading
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-:func:`~opus_import.import_util.yield_import_bundle_ids`
-    Expands the command line's bundle descriptors into concrete bundle ids in import
-    order: ids, bundleset names, and the mission and instrument shorthands. Every
-    descriptor is validated as a PDS3 path and then as a PDS4 one, and every bad one is
-    logged before the run exits, so one invocation reports all of them. A New Horizons
-    bundleset's listing is reversed, so its calibrated bundle is yielded before its raw
-    one; see :ref:`dev_guide_import_obs_classes` for what that is for and what else it
-    reorders. Anything named by ``--exclude-bundles``, and any name containing a dot,
-    is dropped.
+PDS table reading
+~~~~~~~~~~~~~~~~~
 
 :func:`~opus_import.import_util.safe_pdstable_read`
     Reads a PDS index table. For PDS3 it delegates to

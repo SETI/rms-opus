@@ -244,29 +244,39 @@ how a debugging run reaches ``ready`` with them.
 
 :ref:`dev_guide_import_steps_do_import` gives the detail.
 
+.. _dev_guide_import_running_selecting_bundles:
+
 Selecting bundles
 ~~~~~~~~~~~~~~~~~
 
 Bundles are named as positional arguments, comma-separated or space-separated or both.
 A *descriptor* is a bundle id (``COISS_2002``), a bundleset name (``COISS_2xxx``), or
-one of the shorthands :func:`~opus_import.import_util.yield_import_bundle_ids`
-recognizes -- ``ALL``, ``CASSINI``, ``COISS``, ``COCIRS``, ``COUVIS``, ``COVIMS``,
-``CORSS``, ``VOYAGER``, ``VGISS``, ``VGPPS``, ``VGUVS``, ``VGRSS``, ``GALILEO``,
-``GOSSI``, ``HST``, ``HUBBLE``, ``NH``, ``NEWHORIZONS``, ``NHLORRI``, ``NHMVIC`` and
-``EBROCC``, matched without regard to case -- each of which stands for a fixed list of
-bundlesets. A bundle id or bundleset name is matched without regard to case too, and so
-is a holdings path to either (``volumes/COISS_2xxx/COISS_2002``). Every bundle is carried
-on as the holdings spell its id, which is how the bundle registry and the observation
-tables hold it: ``coiss_2002`` and ``volumes/COISS_2xxx/COISS_2002`` both name
-``COISS_2002``, for ``--delete-bundles``, ``--requeue`` and every other option that
-takes bundles, on either database brand.
+one of the shorthands :mod:`~opus_import.bundle_descriptors` recognizes -- ``ALL``,
+``CASSINI``, ``COISS``, ``COCIRS``, ``COUVIS``, ``COVIMS``, ``CORSS``, ``VOYAGER``,
+``VGISS``, ``VGPPS``, ``VGUVS``, ``VGRSS``, ``GALILEO``, ``GOSSI``, ``HST``,
+``HUBBLE``, ``NH``, ``NEWHORIZONS``, ``NHLORRI``, ``NHMVIC`` and ``EBROCC``, matched
+without regard to case -- each of which stands for a fixed list of bundlesets and
+bundles. A bundle id or bundleset name is matched without regard to case too, and so is
+a holdings path to either (``volumes/COISS_2xxx/COISS_2002``). A bundleset stands for
+its bundles. Every bundle is carried on as the holdings spell its id, which is how the
+bundle registry and the observation tables hold it: ``coiss_2002`` and
+``volumes/COISS_2xxx/COISS_2002`` both name ``COISS_2002``, for ``--delete-bundles``,
+``--requeue`` and every other option that takes bundles, on either database brand. A
+bundle named twice, directly or through a bundleset or shorthand, is acted on once, in
+the place it is first named.
 
-``--exclude-bundles`` takes a comma-separated list of bundle ids to drop from whatever
-the descriptors expanded to, each matched the same way.
+``--exclude-bundles`` takes a comma-separated list of descriptors, anything a positional
+argument may hold, and leaves out every bundle they name. They are resolved the same
+way: ``coiss_2xxx``, ``volumes/COISS_2xxx`` and ``COISS_2xxx/`` each leave out every
+bundle of ``COISS_2xxx``, and ``vgpps`` leaves out ``VG_2801``. The exclusion applies
+wherever the bundles are used: to importing, to ``--delete-bundles``, ``--requeue`` and
+``--register-bundles``, and to the bundles a ``--join`` importer claims
+(`Several import processes`_).
 
-Every descriptor is validated as a PDS3 path and then as a PDS4 one, and **every** bad
-descriptor is logged before the run exits, so one invocation reports all of them rather
-than the first.
+Every descriptor, selected or excluded, is validated as a PDS3 path and then as a PDS4
+one, and has to name a bundle or bundleset that exists; an exclusion is validated even
+when no bundle is named, as by a ``--join`` importer. **Every** bad descriptor is logged
+before the run exits, so one invocation reports all of them rather than the first.
 
 .. list-table::
    :header-rows: 1
@@ -275,9 +285,10 @@ than the first.
    * - Option
      - Meaning
    * - ``VOL_DESC,VOL_DESC...`` (positional)
-     - The bundle descriptors to import.
-   * - ``--exclude-bundles VOL_NAME,...``
-     - Bundle names to exclude from importing.
+     - The bundle descriptors to act on.
+   * - ``--exclude-bundles VOL_DESC,...``
+     - Bundle descriptors whose bundles are left out of importing, deleting,
+       requeueing, registering and a ``--join`` importer's claims.
 
 Database selection
 ~~~~~~~~~~~~~~~~~~
@@ -962,6 +973,9 @@ the roots the configuration names, so a holdings option such as
 ``--override-pds3-data-dir`` reaches the importers and not them, and the configured roots
 have to be readable for the database to be finished.
 ``opus_import --exclude-bundles`` and ``--dont-use-shelves-only`` reach a run this way.
+Every invocation that is passed ``--exclude-bundles`` resolves it (`Selecting bundles`_),
+so an exclusion that names no bundle or bundleset ends the first of them, the erase when
+there is one, before it erases, registers or imports anything.
 ``--override-db-schema`` is ``opus_import_all``'s own option, and every invocation it
 runs carries it, the closing ones included.
 
@@ -994,10 +1008,13 @@ An importer never erases or finalizes. A bundle whose import raises or logs an e
 marked ``failed`` and its rows are deleted; the importer goes on to the next and does
 not claim it again, and exits with failure at the end. Positional bundle descriptors
 limit the bundles an importer claims, which is how a computer holding only some of the
-holdings joins, and ``--exclude-bundles`` keeps it off the ones it names. An importer
-that finds nothing to claim waits for any registration in progress and looks once more
-before it exits, and one started on a schema with no bundle registry waits the same
-way, then exits with failure if there is still none. An importer's first interrupt makes
+holdings joins, and ``--exclude-bundles`` keeps it off every bundle its descriptors
+name, which are resolved as the positional ones are, bundlesets and shorthands included
+(`Selecting bundles`_); an importer whose exclusion names no bundle or bundleset exits
+with failure before it claims anything. An importer that finds nothing to claim waits
+for any registration in progress and looks once more before it exits, and one started
+on a schema with no bundle registry waits the same way, then exits with failure if
+there is still none. An importer's first interrupt makes
 it finish its bundle and claim nothing new; a second makes it return its bundle to the
 queue and exit, and any later one is ignored until it has.
 

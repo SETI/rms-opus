@@ -2,8 +2,7 @@
 
 Five unrelated groups of helper live here:
 
-* expanding the bundle descriptors given on the command line into bundle ids, and
-  reading a PDS index table -- where a bad PDS3 label is reported and turned into a
+* reading a PDS index table -- where a bad PDS3 label is reported and turned into a
   ``(None, None)`` result, while the PDS4 reader has no such handling and propagates;
 * naming things -- the ``obs_`` table for a mission, instrument or surface geometry
   target, the mult field of a column, and the encoded and slug forms of a target name;
@@ -25,7 +24,6 @@ import fnmatch
 import json
 import os
 import re
-import sys
 import traceback
 from functools import lru_cache
 from importlib.resources import files
@@ -33,7 +31,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
 
 import julian
 import numpy as np
-import pdsfile
 import pdsparser
 import pdstable
 
@@ -41,7 +38,7 @@ from opus_import import config_data, config_targets, instruments
 from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Sequence
     from importlib.abc import Traversable
 
     import pdslogger
@@ -128,236 +125,6 @@ DICTIONARY_DATA_DIR = files('opus_import') / 'dictionary_data'
 ################################################################################
 # GENERAL UTILITIES
 ################################################################################
-
-# NHK2LO_1001 has to be imported after NHKELO_1001, so the New Horizons bundles are
-# listed by hand, in chronological order. Only the raw (1xxx) bundles are listed: the
-# calibrated (2xxx) ones are a download product of the raw ones rather than separate
-# bundles.
-_NHXXLO_BUNDLES = [
-    'NHLALO_1001',
-    'NHJULO_1001',
-    'NHPCLO_1001',
-    'NHPELO_1001',
-    'NHKCLO_1001',
-    'NHKELO_1001',
-    'NHK2LO_1001',
-]
-
-_NHXXMV_BUNDLES = [
-    'NHLAMV_1001',
-    'NHJUMV_1001',
-    'NHPCMV_1001',
-    'NHPEMV_1001',
-    'NHKCMV_1001',
-    'NHKEMV_1001',
-]
-
-_COISS = ['COISS_1xxx', 'COISS_2xxx']
-_COCIRS = ['COCIRS_0xxx', 'COCIRS_1xxx', 'COCIRS_5xxx', 'COCIRS_6xxx']
-_VGISS = ['VGISS_5xxx', 'VGISS_6xxx', 'VGISS_7xxx', 'VGISS_8xxx']
-_HST = ['HSTIx_xxxx', 'HSTJx_xxxx', 'HSTNx_xxxx', 'HSTOx_xxxx', 'HSTUx_xxxx']
-_NH = _NHXXLO_BUNDLES + _NHXXMV_BUNDLES
-
-#: The descriptors each command-line shorthand stands for, keyed by the shorthand in
-#: upper case: a shorthand is recognized in any case.
-_SHORTHANDS: dict[str, list[str]] = {
-    'ALL': [
-        *_COISS,
-        *_COCIRS,
-        'COUVIS_0xxx',
-        'COVIMS_0xxx',
-        *_VGISS,
-        'GO_0xxx',
-        *_HST,
-        *_NH,
-        'EBROCC_xxxx',
-        'CORSS_8xxx',
-        'COUVIS_8xxx',
-        'COVIMS_8xxx',
-        'VG_28xx',
-        'uranus_occs_earthbased',
-        'cassini_uvis_solarocc_beckerjarmak2023',
-    ],
-    'CASSINI': [
-        *_COISS,
-        *_COCIRS,
-        'COUVIS_0xxx',
-        'COVIMS_0xxx',
-        'CORSS_8xxx',
-        'COUVIS_8xxx',
-        'COVIMS_8xxx',
-    ],
-    'COISS': _COISS,
-    'COCIRS': _COCIRS,
-    'COUVIS': ['COUVIS_0xxx', 'COUVIS_8xxx'],
-    'COVIMS': ['COVIMS_0xxx', 'COVIMS_8xxx'],
-    'CORSS': ['CORSS_8xxx'],
-    'VOYAGER': [*_VGISS, 'VG_28xx'],
-    'VGISS': [*_VGISS, 'VG_2810'],
-    'VGPPS': ['VG_2801'],
-    'VGUVS': ['VG_2802'],
-    'VGRSS': ['VG_2803'],
-    'GALILEO': ['GO_0xxx'],
-    'GOSSI': ['GO_0xxx'],
-    'HST': _HST,
-    'HUBBLE': _HST,
-    'NH': _NH,
-    'NEWHORIZONS': _NH,
-    'NHLORRI': _NHXXLO_BUNDLES,
-    'NHMVIC': _NHXXMV_BUNDLES,
-    'EBROCC': ['EBROCC_xxxx'],
-}
-
-#: What pdsfile's ``from_path`` raises for a description its preload cannot answer, as
-#: its docstring lists them: a bundle name with no underscore or an unknown bundleset
-#: gives ValueError or KeyError, an unknown bundle name UnboundLocalError, and a bundleset
-#: with no ranks IndexError.
-_UNRESOLVED = (KeyError, ValueError, UnboundLocalError, IndexError)
-
-
-def _from_path(descriptor: str) -> pdsfile.PdsFile:
-    """Return the file pdsfile resolves a descriptor to, as a PDS3 path or else a PDS4 one.
-
-    Parameters:
-        descriptor: A bundle id, a bundleset name or a holdings path, in any case.
-
-    Returns:
-        The PDS3 file, or the PDS4 one when the descriptor is not a PDS3 path.
-
-    Raises:
-        KeyError: If it is neither: the PDS4 lookup's error, which may instead be any
-            other of `_UNRESOLVED`.
-    """
-    try:
-        return pdsfile.pds3file.Pds3File.from_path(descriptor)
-    except _UNRESOLVED:
-        return pdsfile.pds4file.Pds4File.from_path(descriptor)
-
-
-def excluded_bundle_ids(ctx: ImportContext) -> set[str]:
-    """Return the bundles ``--exclude-bundles`` names, each spelled as the holdings spell it.
-
-    A name pdsfile resolves to a bundle, in whatever case it was typed, is replaced by
-    pdsfile's name for that bundle, which is the spelling the bundle registry and the
-    observation tables hold, so it matches them on either database brand. Any other name
-    is kept as typed, and a bundleset's name also names the bundle spelled as it is.
-
-    Parameters:
-        ctx: The import run's context, for the arguments.
-
-    Returns:
-        The names; none without the option.
-    """
-    if not ctx.args.exclude_bundles:
-        return set()
-    excluded = set()
-    for name in ctx.args.exclude_bundles.split(','):
-        try:
-            found = _from_path(name)
-        except _UNRESOLVED:
-            excluded.add(name)
-            continue
-        excluded.add(found.bundlename if found.is_bundle_dir else name)
-        if found.is_bundleset_dir:  # A PDS4 bundle may have its bundleset's name.
-            excluded.update(c for c in found.childnames if c.lower() == found.bundleset.lower())
-    return excluded
-
-
-def yield_import_bundle_ids(ctx: ImportContext) -> Iterator[str]:
-    """Yield the bundle ids named on the command line, in the order they import.
-
-    The ``bundles`` arguments hold bundle descriptors, which are bundle ids, bundleset
-    names, holdings paths of either, or the mission and instrument shorthands
-    (`_SHORTHANDS`: ``ALL``, ``CASSINI``, ``COISS``, ``VOYAGER``, ``HST``, and the rest)
-    that stand for a fixed list of bundlesets. Each is validated as a PDS3 and then a PDS4
-    path, each bundleset is expanded into its bundles, and the bundles
-    `excluded_bundle_ids` names are dropped.
-
-    Every bundle id is yielded as pdsfile names the bundle, whatever case and form the
-    descriptor was typed in (``coiss_2002`` and ``volumes/COISS_2xxx/COISS_2002`` both
-    yield ``COISS_2002``). That is the spelling the bundle registry and the observation
-    tables hold, so every later comparison with them matches on either database brand.
-
-    A New Horizons bundleset yields its calibrated (``2xxx``) bundle before its raw
-    (``1xxx``) one, reversing the order the bundleset lists them in. The raw bundle is
-    imported second so that it is the one holding the primary filespec, which is what
-    ``pdsfile`` reports for those observations.
-
-    Parameters:
-        ctx: The import run's context, for the arguments and the logger.
-
-    Yields:
-        One bundle id per bundle to import.
-
-    Raises:
-        SystemExit: If any descriptor is not a bundle or bundleset that exists. Every
-            bad descriptor is logged first, so one run reports all of them.
-    """
-    if not ctx.args.bundles:
-        return
-    excluded = excluded_bundle_ids(ctx)
-    bundle_descs = []
-    for bundles in ctx.args.bundles:
-        for desc in bundles.split(','):
-            bundle_descs.extend(_SHORTHANDS.get(desc.upper(), [desc]))
-    # A descriptor that is itself excluded is neither validated nor expanded.
-    for desc in [d for d in bundle_descs if d in excluded]:
-        ctx.logger.log('info', f'Excluding bundle: {desc}')
-    bundle_descs = [d for d in bundle_descs if d not in excluded]
-
-    # First make sure everything is valid
-    any_invalid = False
-    for bundle_desc in bundle_descs:
-        try:
-            bundle_pdsfile = pdsfile.pds3file.Pds3File.from_path(bundle_desc)
-        except _UNRESOLVED:
-            tb_pds3 = traceback.format_exc()
-            try:
-                bundle_pdsfile = pdsfile.pds4file.Pds4File.from_path(bundle_desc)
-            except _UNRESOLVED:
-                any_invalid = True
-                msg = f'Bad bundle descriptor {bundle_desc}'
-                if not ctx.args.log_suppress_traceback:
-                    msg += ':\n\n'
-                    msg += ('*' * 80) + '\nPDS3:\n\n'
-                    msg += tb_pds3
-                    msg += '\n' + ('*' * 80) + '\nPDS4:\n\n'
-                    msg += traceback.format_exc()
-                ctx.logger.log('fatal', msg)
-                continue
-        if not bundle_pdsfile.is_bundle_dir and not bundle_pdsfile.is_bundleset_dir:
-            any_invalid = True
-            ctx.logger.log('fatal', f'Bundle descriptor not a bundle or bundleset: {bundle_desc}')
-        if not bundle_pdsfile.exists:
-            any_invalid = True
-            ctx.logger.log('fatal', f'Bundle descriptor not found: {bundle_desc}')
-
-    if any_invalid:
-        sys.exit(-1)
-
-    # Expand the bundlesets
-    bundle_ids: list[str] = []
-    for bundle_desc in bundle_descs:
-        bundle_pdsfile = _from_path(bundle_desc)
-        if bundle_pdsfile.is_bundleset_dir:
-            childnames = list(bundle_pdsfile.childnames)
-            # Make sure 2001 is imported first and then 1001 second for each
-            # New Horizon bundle. That way, the primary filespec will be
-            # raw in OPUS (same as pdsfile).
-            if bundle_pdsfile.bundleset.startswith('NH'):
-                childnames.reverse()
-            bundle_ids += childnames
-        else:
-            bundle_ids.append(bundle_pdsfile.bundlename)
-
-    # Now actually return the bundle_ids
-    for bundle_id in bundle_ids:
-        if bundle_id in excluded:
-            ctx.logger.log('info', f'Excluding bundle: {bundle_id}')
-            continue
-        if bundle_id.find('.') != -1:
-            continue  # Sometimes a bad tar file gets stuck in the dir
-        yield bundle_id
 
 
 def log_accumulated_warnings(ctx: ImportContext, title: str) -> bool:

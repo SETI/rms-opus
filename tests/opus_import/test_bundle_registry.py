@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from opus_import import bundle_registry, cli, import_processes, import_util, importdb
+from opus_import import bundle_descriptors, bundle_registry, cli, import_processes, importdb
 from opus_import.schema_version import (
     SCHEMA_STATE_APPENDING,
     SCHEMA_STATE_READY,
@@ -291,7 +291,9 @@ def test_registration_refused_for_a_label_registers_nothing(
 
     args = default_arguments()
     args.register_bundles = True
-    monkeypatch.setattr(import_util, 'yield_import_bundle_ids', lambda ctx: iter(['B_1', 'B_2']))
+    monkeypatch.setattr(
+        bundle_descriptors, 'yield_import_bundle_ids', lambda ctx: iter(['B_1', 'B_2'])
+    )
     monkeypatch.setattr(do_register, 'size_estimate', size)
     ctx = make_context(db=db, args=args)
     assert not do_import.do_import_steps(ctx)

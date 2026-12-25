@@ -54,6 +54,7 @@ import traceback
 from typing import TYPE_CHECKING
 
 from opus_import import (
+    bundle_descriptors,
     bundle_registry,
     import_processes,
     import_util,
@@ -379,7 +380,7 @@ def do_import_steps(ctx: ImportContext) -> bool:
     db = ctx.db
     assert db is not None
 
-    named_bundles = list(import_util.yield_import_bundle_ids(ctx))
+    named_bundles = list(bundle_descriptors.yield_import_bundle_ids(ctx))
 
     # Before anything else, so that there are no vestigial mult rows and the ids start
     # again.
@@ -433,7 +434,7 @@ def do_import_steps(ctx: ImportContext) -> bool:
 
     if ctx.args.join:
         among = set(named_bundles) if ctx.args.bundles else None
-        return import_from_queue(ctx, among, import_util.excluded_bundle_ids(ctx))
+        return import_from_queue(ctx, among, bundle_descriptors.excluded_bundle_ids(ctx))
 
     bundle_id_list = _bundles_to_import(ctx, named_bundles)
     registration = _register(ctx, bundle_id_list, make_pending=True)
@@ -583,7 +584,8 @@ def import_from_queue(
     Parameters:
         ctx: The import run's context, with its path chosen.
         among: The only bundles the importer claims, or None for any.
-        excluding: Bundles it never claims, from ``--exclude-bundles``, or None.
+        excluding: Bundles it never claims, the ids ``--exclude-bundles`` names
+            (`opus_import.bundle_descriptors.excluded_bundle_ids`), or None.
 
     Returns:
         True when the queue was emptied and every bundle the importer imported is

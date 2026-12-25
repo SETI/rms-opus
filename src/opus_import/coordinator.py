@@ -269,10 +269,12 @@ class Coordinator:
     that its importers may claim. Which those are is learned from the importers
     themselves: an importer exits cleanly only once it finds nothing it may claim, so a
     bundle that was ``pending`` both when it started and when it exited cleanly is one
-    the importers here may not claim (the ``--sets`` of a ``--join``, or an
-    ``--exclude-bundles``), and is not started for again. After
-    `FAILED_STARTS_ALLOWED` importers in a row exit with failure before claiming a
-    bundle, no more are started.
+    the importers here may not claim (the ``--sets`` of a ``--join``, or a bundle an
+    ``--exclude-bundles`` descriptor names, directly or through its bundleset or a
+    shorthand), and is not started for again. After `FAILED_STARTS_ALLOWED` importers in
+    a row exit with failure before claiming a bundle, no more are started, as when an
+    ``--exclude-bundles`` descriptor names no bundle or bundleset, which every importer
+    refuses.
 
     Attributes:
         interrupts: How many interrupts it has received.

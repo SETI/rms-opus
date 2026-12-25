@@ -564,9 +564,12 @@ def _create_argument_parser() -> argparse.ArgumentParser:
         '--exclude-bundles',
         type=str,
         default=None,
-        metavar='VOL_NAME,VOL_NAME...',
-        help="""Comma-separated list of bundle names (COVIMS_0089,COISS_2111)
-                to exclude from importing""",
+        metavar='VOL_DESC,VOL_DESC...',
+        help="""Comma-separated bundle descriptors (COVIMS_0089,coiss_2xxx,VGPPS)
+                whose bundles are left out of importing, deleting, requeueing,
+                registering and a --join importer's claims; resolved as the
+                positional descriptors are, and each must name a bundle or
+                bundleset that exists""",
     )
 
     # Arguments about logging

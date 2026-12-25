@@ -507,7 +507,7 @@ mission-phase name table (which carries both spellings of one phase), the planet
 from that phase, and the note column.
 
 New Horizons is the one mission whose bundleset expansion is reordered.
-:func:`~opus_import.import_util.yield_import_bundle_ids` reverses a New Horizons
+:func:`~opus_import.bundle_descriptors.yield_import_bundle_ids` reverses a New Horizons
 bundleset's whole listing, so that a bundleset's calibrated ``2xxx`` bundle is yielded
 before its raw ``1001`` one and the raw bundle is left holding the primary file
 specification ``rms-pdsfile`` reports.
