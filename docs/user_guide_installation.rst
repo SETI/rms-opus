@@ -257,8 +257,8 @@ A PostgreSQL server
 
 **The version.** PostgreSQL 16 or later, built with ICU: OPUS gives most text columns an
 ICU collation that compares text without regard to case or accents, and creates it in
-each schema. 16 is the release Ubuntu 24.04 packages, and 16 and 19 are the releases
-OPUS is tested on. The import refuses a server older than 16. A build has ICU when this
+each schema. 16 is the release Ubuntu 24.04 packages. The import refuses a server older
+than 16. A build has ICU when this
 query, run on it, counts more than none::
 
     SELECT count(*) FROM pg_collation WHERE collprovider = 'i';
@@ -573,9 +573,9 @@ containing a space.
    * - ``OPUS_DB_BRAND``
      - *Has a default.* The brand of database server, ``MySQL`` or ``PostgreSQL``;
        ``MySQL`` unless this names the other. It is written into every ``opus.toml`` the
-       deploy generates, it decides whether an installation is built with the
-       PostgreSQL driver, and it decides how ``database/`` copies a database to a second
-       server. Any other value is refused.
+       deploy generates, it decides which brand's driver an installation is built with,
+       and it decides how ``database/`` copies a database to a second server. Any other
+       value is refused.
    * - ``OPUS_DB_HOST``
      - The database server this installation connects to, usually ``localhost``. On
        PostgreSQL a directory, beginning with a slash, names the directory of the
@@ -694,9 +694,8 @@ for the moment it started. It runs **detached**, and prints the log file it is w
 to; with ``OPUS_IMPORT_MAIL_TO`` filled in, it mails that log when it ends.
 
 A full-holdings import with six importers sharing 24 workers, on the Ring-Moon Systems
-Node's development workstation with the database server's memory held to 24 GiB,
-measured 2,902 seconds on MySQL, **about 48 minutes**, and 2,182 seconds on PostgreSQL,
-**about 36 minutes**. It takes longer with fewer, so set the parallelism in
+Node's development workstation, takes **less than an hour** on either brand. It takes
+longer with fewer, so set the parallelism in
 ``deploy.env`` before this step (below). What it runs is ``opus_import_all``, the
 installed command. It registers every bundle set in order -- Galileo and New Horizons
 first, then the rest roughly from the quickest to the slowest -- which fixes each

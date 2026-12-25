@@ -825,11 +825,10 @@ checked-in mini-holdings fixture, which needs a MySQL or PostgreSQL server and n
 A full-holdings run
 -------------------
 
-A complete import is long -- with six importers sharing 24 workers, on the Ring-Moon
-Systems Node's development workstation with the database server's memory held to
-24 GiB, one measured 2,902 seconds on MySQL, about 48 minutes, and one 2,182 seconds on
-PostgreSQL, about 36 minutes -- and it replaces everything a user sees, so it is done
-into a new schema and switched over afterwards rather than in place.
+A complete import is long -- less than an hour on either brand, with six importers
+sharing 24 workers on the Ring-Moon Systems Node's development workstation -- and it
+replaces everything a user sees, so it is done into a new schema and switched over
+afterwards rather than in place.
 
 The sequence itself is an installed command, :mod:`opus_import.import_all`, run as
 ``opus_import_all``. With no step named it is the **coordinator**, which runs the whole
