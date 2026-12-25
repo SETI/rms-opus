@@ -10,7 +10,8 @@ Each descriptor is resolved through pdsfile as a PDS3 path and then as a PDS4 on
 whatever case it was typed, and must name a bundle or a bundleset that exists: what
 pdsfile answers must be named in the descriptor (`_names_answer`), so a bundle it
 answers with its bundleset is refused. A version the holdings lack is answered with the
-version pdsfile has. A bundleset stands for its bundles and a bundle for itself, each
+version pdsfile has. A descriptor that stands for no bundle id, as an archive or checksum
+path does, is refused. A bundleset stands for its bundles and a bundle for itself, each
 spelled as pdsfile names it, which is how the bundle registry and the observation tables
 hold it, so every later comparison with them matches on either database brand.
 
@@ -121,8 +122,9 @@ _SHORTHANDS: dict[str, list[str]] = {
 _UNRESOLVED = (KeyError, ValueError, UnboundLocalError, IndexError)
 
 #: A path component that is only a version, which pdsfile reads as the version of the
-#: component before it: the ``v1`` of ``GO_0xxx/v1``.
-_VERSION_WORD = re.compile(r'v[0-9]+(\.[0-9]*)?', re.IGNORECASE)
+#: component before it: the ``v1`` of ``GO_0xxx/v1``. pdsfile reads it so only in lower
+#: case; ``GO_0xxx/V1`` is a path inside the bundleset, which exists nowhere.
+_VERSION_WORD = re.compile(r'v[0-9]+(\.[0-9]*)?')
 
 
 def _names_answer(descriptor: str, found: pdsfile.PdsFile) -> bool:
@@ -175,8 +177,10 @@ def _resolve(ctx: ImportContext, descriptor: str) -> pdsfile.PdsFile | None:
     Returns:
         The file pdsfile resolves the descriptor to, or None when it resolves to nothing,
         to a bundle or bundleset the descriptor does not name (`_names_answer`), to
-        something other than a bundle or bundleset, or to one that does not exist; each
-        of those is logged as fatal. A descriptor pdsfile cannot resolve is logged with both lookups'
+        something other than a bundle or bundleset, to one that does not exist, or to one
+        that stands for no bundle id (`_bundle_ids_of`), as an archive or checksum
+        directory, whose every child has a dot in its name, does; each of those is logged
+        as fatal. A descriptor pdsfile cannot resolve is logged with both lookups'
         tracebacks, unless ``--log-suppress-traceback``.
     """
     try:
@@ -209,6 +213,13 @@ def _resolve(ctx: ImportContext, descriptor: str) -> pdsfile.PdsFile | None:
     if not found.exists:
         valid = False
         ctx.logger.log('fatal', f'Bundle descriptor not found: {descriptor}')
+    if valid and not _bundle_ids_of(found):
+        valid = False
+        ctx.logger.log(
+            'fatal',
+            f'Bundle descriptor names no bundle: {descriptor} '
+            f'(pdsfile offers {found.logical_path})',
+        )
     return found if valid else None
 
 

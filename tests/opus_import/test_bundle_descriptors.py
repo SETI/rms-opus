@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import pytest
 
-from import_tests.tools import build_run, descriptor_probe
+from import_tests.tools import build_run, descriptor_probe, fixture_layout
 from opus_import import bundle_descriptors, cli, import_all
 
 if TYPE_CHECKING:
@@ -99,6 +99,23 @@ class _Child:
             self._process.join()
 
 
+def _archive_and_checksum_overlay(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Return an overlay giving ``VG_28xx`` an archive and a checksum directory.
+
+    As in the holdings, each holds one file per bundle, named with a dot.
+    """
+    overlay = tmp_path_factory.mktemp('descriptor_overlay')
+    pds3 = overlay / fixture_layout.PDS3_ROOT_NAME
+    for directory, name in (
+        ('archives-volumes', 'VG_2801.tar.gz'),
+        ('checksums-volumes', 'VG_2801_md5.txt'),
+    ):
+        (pds3 / directory / 'VG_28xx').mkdir(parents=True)
+        (pds3 / directory / 'VG_28xx' / name).touch()
+    (overlay / fixture_layout.PDS4_ROOT_NAME).mkdir()
+    return overlay
+
+
 @pytest.fixture(scope='module')
 def resolve(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Resolve]:
     """Build the mini-holdings tree and resolve descriptors in a child preloaded from it.
@@ -108,7 +125,7 @@ def resolve(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Resolve]:
         ``join`` for ``--join``.
     """
     paths = build_run.RunPaths.under(tmp_path_factory.mktemp('descriptor_holdings'))
-    build_run.build_holdings_tree(paths)
+    build_run.build_holdings_tree(paths, overlay=_archive_and_checksum_overlay(tmp_path_factory))
     child = _Child(
         descriptor_probe.serve,
         (str(paths.pds3_holdings), str(paths.pds4_holdings), str(_CI_CONFIG)),
@@ -464,7 +481,7 @@ class _Answer:
 #: is named in the descriptor.
 _ANSWERS = [
     ('GO_0xxx/v1', _Answer('GO_0xxx'), True),
-    ('GO_0xxx/V1.0/', _Answer('GO_0xxx'), True),
+    ('GO_0xxx/v1.0/', _Answer('GO_0xxx'), True),
     ('v1/GO_0xxx', _Answer('GO_0xxx'), True),
     ('volumes-GO_0xxx_v1', _Answer('GO_0xxx'), True),
     ('metadata/CORSS_8xxx/v1', _Answer('CORSS_8xxx'), True),
@@ -472,7 +489,6 @@ _ANSWERS = [
     ('GO_0017_v1', _Answer('GO_0xxx', 'GO_0017'), True),
     ('coiss_0011_V1', _Answer('COISS_0xxx', 'COISS_0011'), True),
     ('peer_review/VGIRIS_xxxx', _Answer('VGIRIS_xxxx'), True),
-    ('ASTROM_xxxx.tar.gz', _Answer('ASTROM_xxxx'), True),
     ('v1/cassini_iss_cruise', _Answer('cassini_iss', 'cassini_iss_cruise'), True),
     ('VG_2899', _Answer('VG_28xx'), False),
     ('archives/ASTROM_xxxx/ASTROM_0001', _Answer('ASTROM_xxxx'), False),
@@ -567,3 +583,39 @@ def test_a_child_that_does_not_answer_is_stopped_and_the_test_fails() -> None:
     with pytest.raises(pytest.fail.Exception, match='gave no answer in 1 s'):
         child.ask(([], None, False))
     assert not child._process.is_alive()
+
+
+#: Archive and checksum spellings of ``VG_28xx``, each answered with a directory whose
+#: every file has a dot in its name, and the directory pdsfile offers.
+_NO_BUNDLE = [
+    ('VG_28xx.tar.gz', 'archives-volumes/VG_28xx'),
+    ('archives/VG_28xx', 'archives-volumes/VG_28xx'),
+    ('VG_28xx_md5.txt', 'checksums-volumes/VG_28xx'),
+    ('checksums/VG_28xx', 'checksums-volumes/VG_28xx'),
+]
+
+
+@pytest.mark.parametrize(('typed', 'offered'), _NO_BUNDLE, ids=str)
+def test_a_selection_that_stands_for_no_bundle_is_refused(
+    resolve: _Resolve, typed: str, offered: str
+) -> None:
+    """Selected, or given to ``opus_import_all --sets``, which hands it to the
+    registration as a selection, it would register nothing, after an erase."""
+    resolved = resolve(typed)
+    assert resolved.bundle_ids is None
+    assert resolved.messages_at('fatal') == [
+        f'Bundle descriptor names no bundle: {typed} (pdsfile offers {offered})'
+    ]
+
+
+@pytest.mark.parametrize(('typed', 'offered'), _NO_BUNDLE, ids=str)
+def test_an_exclusion_that_stands_for_no_bundle_is_refused(
+    resolve: _Resolve, typed: str, offered: str
+) -> None:
+    """Excluded, it would leave nothing out without saying so."""
+    resolved = resolve('VG_28xx', exclude=typed)
+    assert resolved.excluded is None
+    assert resolved.bundle_ids is None
+    assert resolved.messages_at('fatal') == [
+        f'Bundle descriptor names no bundle: {typed} (pdsfile offers {offered})'
+    ]

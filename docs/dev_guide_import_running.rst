@@ -279,17 +279,19 @@ Every descriptor, selected or excluded, is resolved as a PDS3 path and then as a
 one, and has to name a bundle or bundleset that exists. **What ``rms-pdsfile`` answers
 must be named in the descriptor**: the bundle's name when it answers with a bundle, or
 the bundleset's when it answers with a bundleset, has to occur in the descriptor's last
-path component, or in the component before it when that one is only a version
-(``GO_0xxx/v1``), compared without regard to case. So a bundle id the holdings lack,
+path component, or in the component before it when that one is only a version in lower
+case (``GO_0xxx/v1``), compared without regard to case. So a bundle id the holdings lack,
 such as ``VG_2899``, which ``rms-pdsfile`` answers with the bundleset it would belong to,
 is refused rather than taken as that whole bundleset, and so is a bundle missing from a
 category tree (``metadata/COCIRS_0xxx/COCIRS_0010``) or an archive or checksum path to a
 bundle (``archives/ASTROM_xxxx/ASTROM_0001``), each answered with a bundleset directory.
 ``GO_0xxx_v1``, ``GO_0xxx/v1``, ``v1/GO_0xxx``, ``volumes-GO_0xxx``, ``GO_0017_v1`` and
 ``GO_0xxx/v1/GO_0017`` are all accepted. A version the holdings lack
-(``VG_28xx_peer_review``) is answered with the version ``rms-pdsfile`` has. **Every** bad
-descriptor is logged before the run exits, so one invocation reports all
-of them rather than the first.
+(``VG_28xx_peer_review``) is answered with the version ``rms-pdsfile`` has. A descriptor
+that stands for no bundle is refused too, as an archive or checksum path
+(``VG_28xx.tar.gz``, ``checksums/VG_28xx``) does, every file in its directory having a
+dot in its name. **Every** bad descriptor is logged before the run exits, so one
+invocation reports all of them rather than the first.
 
 Every invocation that reads the holdings validates the descriptors it is given, the
 exclusion included, as soon as the holdings are prepared and before it opens the
