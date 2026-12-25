@@ -1,8 +1,8 @@
 # PostgreSQL port, stage 2: the import
 
 Stage 1 put the web application on PostgreSQL as a second brand, loaded by copying a
-MySQL import (`plans/2026-12-17_postgresql_read_path_plan.md`; its gate report is
-`critiques/2026-12-18_postgresql_read_path_gate_report.md`). On 2026-12-18 rfrench read
+MySQL import (`plans/archive/2026-12-17_postgresql_read_path_plan.md`; its gate report is
+`critiques/archive/2026-12-18_postgresql_read_path_gate_report.md`). On 2026-12-18 rfrench read
 that report and ruled:
 
 - go on to the import;
