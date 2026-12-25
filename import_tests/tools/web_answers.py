@@ -150,6 +150,22 @@ def expected_answer(goldens: dict[str, Any], request: WebRequest, brand: str) ->
     return recorded.get(brand)
 
 
+def same_answer(first: Any, second: Any) -> bool:
+    """Return whether two answers are the same JSON.
+
+    Python finds ``True`` equal to ``1`` and ``1`` equal to ``1.0``, and JSON does not, so
+    the answers are compared as the text they serialize to.
+
+    Parameters:
+        first: One answer, as read from JSON.
+        second: The other.
+
+    Returns:
+        True when they serialize alike, whatever the order of an object's keys.
+    """
+    return json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+
+
 def record(
     goldens: dict[str, Any], answers: dict[str, Any], brand: str
 ) -> tuple[dict[str, Any], list[str]]:
@@ -187,7 +203,7 @@ def record(
             folded[request.name] = answer
         elif recorded is None:
             problems.append(f'{request.name}: no {REFERENCE_BRAND} answer is recorded')
-        elif recorded != answer:
+        elif not same_answer(recorded, answer):
             problems.append(f'{request.name}: {brand} does not give the recorded answer')
         else:
             folded[request.name] = recorded

@@ -616,14 +616,15 @@ dropped, and what remains outside ASCII becomes the ASCII letters it is taken fo
 (``ø`` as ``o``, ``æ`` as ``ae``) or else its case folding (``ß`` as ``ss``); for a
 ``LIKE`` pattern a character keeps an ASCII form only when that form is a single
 character. A character with no ASCII form becomes the replacement character, U+FFFD,
-which no stored value holds. A NUL in the caller's text is ignored in an equality with
+which matches a stored value only where the value holds U+FFFD itself. A NUL in the caller's text is ignored in an equality with
 such a column, and in any other comparison of a caller's text matches no stored value,
 on both brands: on MySQL the column's collation ignores it in that equality and no stored
 value holds one, and on PostgreSQL, whose text cannot hold a NUL, the folding drops it
 from that equality and every other comparison binds it as the replacement character,
 which a cart's session key then holds in its place. The stored value is not folded on
-PostgreSQL, so a value holding a letter outside ASCII is found only through a part of it
-that is ASCII (:ref:`dev_guide_database_schema_strings`).
+PostgreSQL, so every search but ``regex``, whose text is not folded, finds a value
+holding a letter outside ASCII only through a part of it that is ASCII
+(:ref:`dev_guide_database_schema_strings`).
 :meth:`PostgreSQLDialect.search_comparable
 <opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect.search_comparable>` states
 the rules in full.

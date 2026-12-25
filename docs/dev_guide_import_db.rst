@@ -1500,7 +1500,7 @@ MySQL's ``ascii`` character set does, and no value that ends in a space, since `
 compares a trailing space that ``ascii_general_ci`` ignores. A value that breaks either
 fails the write, logged, naming the table, the column, its class and the row's number in
 the write, and nothing of the write is sent. A free-text column, of either class, takes
-any text, as ``utf8mb4`` does on MySQL. The ASCII columns are the ``c_upper`` columns,
+any text without a NUL, where ``utf8mb4`` on MySQL takes a NUL too. The ASCII columns are the ``c_upper`` columns,
 read once a table from the collations of its columns, that the table's packaged schema
 limits to ASCII
 (:func:`~opus_import.importdb.pg_layout.schema_files.packaged_ascii_columns`); a table no

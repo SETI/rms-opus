@@ -177,7 +177,6 @@ _SHORTHANDS: dict[str, list[str]] = {
         'VG_28xx',
         'uranus_occs_earthbased',
         'cassini_uvis_solarocc_beckerjarmak2023',
-        'cassini_iss_fring_mosaics_rsfrench2025',
     ],
     'CASSINI': [
         *_COISS,
@@ -241,7 +240,7 @@ def excluded_bundle_ids(ctx: ImportContext) -> set[str]:
     A name pdsfile resolves to a bundle, in whatever case it was typed, is replaced by
     pdsfile's name for that bundle, which is the spelling the bundle registry and the
     observation tables hold, so it matches them on either database brand. Any other name
-    is kept as typed.
+    is kept as typed, and a bundleset's name also names the bundle spelled as it is.
 
     Parameters:
         ctx: The import run's context, for the arguments.
@@ -259,6 +258,8 @@ def excluded_bundle_ids(ctx: ImportContext) -> set[str]:
             excluded.add(name)
             continue
         excluded.add(found.bundlename if found.is_bundle_dir else name)
+        if found.is_bundleset_dir:  # A PDS4 bundle may have its bundleset's name.
+            excluded.update(c for c in found.childnames if c.lower() == found.bundleset.lower())
     return excluded
 
 
@@ -299,12 +300,14 @@ def yield_import_bundle_ids(ctx: ImportContext) -> Iterator[str]:
     for bundles in ctx.args.bundles:
         for desc in bundles.split(','):
             bundle_descs.extend(_SHORTHANDS.get(desc.upper(), [desc]))
+    # A descriptor that is itself excluded is neither validated nor expanded.
+    for desc in [d for d in bundle_descs if d in excluded]:
+        ctx.logger.log('info', f'Excluding bundle: {desc}')
+    bundle_descs = [d for d in bundle_descs if d not in excluded]
 
     # First make sure everything is valid
     any_invalid = False
     for bundle_desc in bundle_descs:
-        if bundle_desc in excluded:
-            continue
         try:
             bundle_pdsfile = pdsfile.pds3file.Pds3File.from_path(bundle_desc)
         except _UNRESOLVED:

@@ -156,6 +156,8 @@ def test_request_is_answered_as_recorded(
     expected = web_answers.expected_answer(goldens, request, db_credentials.brand)
     actual = served.answers[name]
     difference = (
-        None if actual == expected else _report(name, expected, actual, served.statements[name])
+        None
+        if web_answers.same_answer(actual, expected)
+        else _report(name, expected, actual, served.statements[name])
     )
     assert difference is None, difference

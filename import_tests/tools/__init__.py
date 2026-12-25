@@ -8,6 +8,8 @@ to `import_tests.tools.web_requests` from one. None of them runs in CI.
 
 The rest are shared: `import_tests.tools.build_run` is the only code that assembles the
 temporary holdings tree and runs the pipeline, `import_tests.tools.golden_io` is the only
-code that serializes a table, and `import_tests.tools.shelf_manifests` is the only code
-that maps a manifest to the shelf file it stands for.
+code that serializes a table, `import_tests.tools.shelf_manifests` is the only code
+that maps a manifest to the shelf file it stands for, and
+`import_tests.tools.descriptor_probe` resolves the command line's bundle descriptors
+through pdsfile in a process of its own.
 """
