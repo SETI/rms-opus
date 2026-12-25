@@ -276,14 +276,20 @@ wherever the bundles are used: to importing, to ``--delete-bundles``, ``--requeu
 (`Several import processes`_).
 
 Every descriptor, selected or excluded, is resolved as a PDS3 path and then as a PDS4
-one, and has to name a bundle or bundleset that exists. What the holdings answer with
-has to carry the name the descriptor ends in, compared without regard to case and with
-a trailing slash ignored: asked for a bundle id the holdings lack, such as ``VG_2899``,
-``rms-pdsfile`` answers with the bundleset it would belong to, and the descriptor is
-refused rather than taken as that whole bundleset. A versioned bundleset directory
-(``GO_0xxx_v1``) names itself, and a path through one (``volumes/GO_0xxx_v1/GO_0017``)
-names its bundle. **Every** bad descriptor is logged before the run exits, so one
-invocation reports all of them rather than the first.
+one, and has to name a bundle or bundleset that exists. **What ``rms-pdsfile`` answers
+must be named in the descriptor**: the bundle's name when it answers with a bundle, or
+the bundleset's when it answers with a bundleset, has to occur in the descriptor's last
+path component, or in the component before it when that one is only a version
+(``GO_0xxx/v1``), compared without regard to case. So a bundle id the holdings lack,
+such as ``VG_2899``, which ``rms-pdsfile`` answers with the bundleset it would belong to,
+is refused rather than taken as that whole bundleset, and so is a bundle missing from a
+category tree (``metadata/COCIRS_0xxx/COCIRS_0010``) or an archive or checksum path to a
+bundle (``archives/ASTROM_xxxx/ASTROM_0001``), each answered with a bundleset directory.
+``GO_0xxx_v1``, ``GO_0xxx/v1``, ``v1/GO_0xxx``, ``volumes-GO_0xxx``, ``GO_0017_v1`` and
+``GO_0xxx/v1/GO_0017`` are all accepted. A version the holdings lack
+(``VG_28xx_peer_review``) is answered with the version ``rms-pdsfile`` has. **Every** bad
+descriptor is logged before the run exits, so one invocation reports all
+of them rather than the first.
 
 Every invocation that reads the holdings validates the descriptors it is given, the
 exclusion included, as soon as the holdings are prepared and before it opens the
@@ -940,7 +946,7 @@ it on; under ``nohup``, ``kill -INT <coordinator>`` does the same.
 The steps also run alone when named:
 
 ``--prepare``
-    The registration above, after the erase with ``--scorched-earth``.
+    The registration above, which with ``--scorched-earth`` erases first.
 
 ``--join``
     Starts ``--importers`` importers on this computer (1 when not given) dividing its own
@@ -974,16 +980,21 @@ The steps also run alone when named:
     fails, as one does while a rerun drops the tables, is reported on standard error: a
     single ``--status`` exits with failure, and a watch reads again on a new connection.
 
-**Nothing is erased unless asked for.** ``opus_import_all --scorched-earth`` first runs
-``opus_import --scorched-earth --yes`` as its own invocation, after asking for
-confirmation naming the schema, so the import starts from a schema holding no OPUS
-table; ``--yes`` answers that confirmation and is refused without ``--scorched-earth``.
+**Nothing is erased unless asked for.** ``opus_import_all --scorched-earth`` asks for
+confirmation naming the schema, then runs the registration as
+``opus_import --scorched-earth --yes --register-bundles ...``: one invocation that erases
+every OPUS table and then registers, so the import starts from a schema holding no OPUS
+table. Being one invocation, it validates the descriptors it registers and the ones
+``--exclude-bundles`` names before it erases anything (`Selecting bundles`_), whether
+the descriptors are the bundle sets or ``--sets``, so a bad one ends the run with the
+schema untouched. ``--yes`` answers that confirmation and is refused without
+``--scorched-earth``.
 Without it, running ``opus_import_all`` again after an interruption registers nothing
 new and imports only what is not ``done``.
 
 **Other options are passed on.** An option ``opus_import_all`` does not define is added
-to the ``opus_import`` invocations that import -- the erase, the registration and every
-importer -- and to no other: ``--finish`` and ``--requeue`` run without it. Those read the
+to the ``opus_import`` invocations that import -- the registration, with its erase, and
+every importer -- and to no other: ``--finish`` and ``--requeue`` run without it. Those read the
 holdings too (every invocation does but ``--check``, the carry-over and the generation
 commands), at
 the roots the configuration names, so a holdings option such as
@@ -992,7 +1003,7 @@ have to be readable for the database to be finished.
 ``opus_import --exclude-bundles`` and ``--dont-use-shelves-only`` reach a run this way.
 Each of those invocations validates ``--exclude-bundles`` before it opens the database
 (`Selecting bundles`_), so an exclusion that names no bundle or bundleset ends the run
-at the first of them, before the erase when there is one, and nothing is erased,
+at the registration, before its erase when there is one, and nothing is erased,
 registered or imported.
 ``--override-db-schema`` is ``opus_import_all``'s own option, and every invocation it
 runs carries it, the closing ones included.

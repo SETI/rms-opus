@@ -8,10 +8,11 @@ one resolver, so a descriptor names the same bundles on either side.
 
 Each descriptor is resolved through pdsfile as a PDS3 path and then as a PDS4 one, in
 whatever case it was typed, and must name a bundle or a bundleset that exists: what
-pdsfile answers has to carry the name the descriptor ends in. A bundleset stands for its
-bundles and a bundle for itself, each spelled as pdsfile names it, which is how the
-bundle registry and the observation tables hold it, so every later comparison with them
-matches on either database brand.
+pdsfile answers must be named in the descriptor (`_names_answer`), so a bundle it
+answers with its bundleset is refused. A version the holdings lack is answered with the
+version pdsfile has. A bundleset stands for its bundles and a bundle for itself, each
+spelled as pdsfile names it, which is how the bundle registry and the observation tables
+hold it, so every later comparison with them matches on either database brand.
 
 Every invocation that prepares the holdings validates every descriptor it is given,
 ``--exclude-bundles`` included, before it opens the database (`validate_descriptors`),
@@ -21,6 +22,7 @@ exclusion (`uses_bundles`).
 
 from __future__ import annotations
 
+import re
 import sys
 import traceback
 from typing import TYPE_CHECKING
@@ -118,6 +120,32 @@ _SHORTHANDS: dict[str, list[str]] = {
 #: with no ranks IndexError.
 _UNRESOLVED = (KeyError, ValueError, UnboundLocalError, IndexError)
 
+#: A path component that is only a version, which pdsfile reads as the version of the
+#: component before it: the ``v1`` of ``GO_0xxx/v1``.
+_VERSION_WORD = re.compile(r'v[0-9]+(\.[0-9]*)?', re.IGNORECASE)
+
+
+def _names_answer(descriptor: str, found: pdsfile.PdsFile) -> bool:
+    """Return whether the name pdsfile's answer carries is named in the descriptor.
+
+    pdsfile answers a bundle the holdings lack, or one missing from the category tree
+    named, with the bundleset it would belong to, and an archive or checksum path to a
+    bundle with the bundleset's directory. Its answer is taken only when the name it
+    carries, the bundle name of a bundle or the bundleset name of a bundleset, occurs in
+    the descriptor's last path component (the one before it when that is only a version,
+    as in ``GO_0xxx/v1``), compared without regard to case. A version the holdings lack
+    is not caught: pdsfile answers it with the version it has, under the same name.
+
+    Parameters:
+        descriptor: The descriptor as typed.
+        found: pdsfile's answer, a bundle or a bundleset.
+    """
+    components = descriptor.rstrip('/').split('/')
+    if len(components) > 1 and _VERSION_WORD.fullmatch(components[-1]):
+        components.pop()
+    name = found.bundlename if found.is_bundle_dir else found.bundleset
+    return name.lower() in components[-1].lower()
+
 
 def _descriptors(values: Iterable[str]) -> list[str]:
     """Return the descriptors some option values hold, each shorthand replaced by its list.
@@ -146,13 +174,10 @@ def _resolve(ctx: ImportContext, descriptor: str) -> pdsfile.PdsFile | None:
 
     Returns:
         The file pdsfile resolves the descriptor to, or None when it resolves to nothing,
-        to a file whose name is not the descriptor's last path component (compared
-        without regard to case, a trailing slash ignored), to something other than a
-        bundle or bundleset, or to one that does not exist; each of those is logged as
-        fatal. pdsfile answers a bundle id it does not hold, such as ``VG_2899``, with
-        the bundleset it would belong to, which the name check refuses. A descriptor
-        pdsfile cannot resolve is logged with both lookups' tracebacks, unless
-        ``--log-suppress-traceback``.
+        to a bundle or bundleset the descriptor does not name (`_names_answer`), to
+        something other than a bundle or bundleset, or to one that does not exist; each
+        of those is logged as fatal. A descriptor pdsfile cannot resolve is logged with both lookups'
+        tracebacks, unless ``--log-suppress-traceback``.
     """
     try:
         found = pdsfile.pds3file.Pds3File.from_path(descriptor)
@@ -170,8 +195,7 @@ def _resolve(ctx: ImportContext, descriptor: str) -> pdsfile.PdsFile | None:
                 msg += traceback.format_exc()
             ctx.logger.log('fatal', msg)
             return None
-    typed_name = descriptor.rstrip('/').rsplit('/', 1)[-1]
-    if found.basename.lower() != typed_name.lower():
+    if (found.is_bundle_dir or found.is_bundleset_dir) and not _names_answer(descriptor, found):
         ctx.logger.log(
             'fatal',
             f'Bundle descriptor names nothing in the holdings: {descriptor} '
@@ -321,9 +345,10 @@ def validate_descriptors(ctx: ImportContext) -> None:
     `opus_import.cli` calls this in every invocation that prepares the holdings, as soon
     as they are prepared and before it opens the database, so that a bad descriptor
     changes nothing. The positional descriptors and ``--exclude-bundles`` are both
-    validated whenever they are given, whether or not the invocation acts on bundles:
-    ``opus_import_all`` hands its erase the exclusion it hands its importers, so a
-    mistyped one ends the run before the erase. They are resolved as
+    validated whenever they are given, whether or not the invocation acts on bundles,
+    so ``opus_import --scorched-earth --yes --register-bundles ...``, which is how
+    ``opus_import_all`` erases, refuses a mistyped one before it erases. They are
+    resolved as
     `yield_import_bundle_ids` resolves them, and nothing is logged for good ones.
 
     Parameters:

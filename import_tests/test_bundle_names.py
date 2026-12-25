@@ -214,24 +214,38 @@ def test_an_append_leaves_the_unfinished_bundles_it_excludes(
     )
 
 
-#: An ``opus_import_all`` that erases, with a bundle id the holdings lack excluded.
-_ERASE_WITH_A_MISTYPED_EXCLUSION = ['--scorched-earth', '--yes', '--exclude-bundles', 'VG_2899']
+#: ``opus_import_all`` erasing, given a bundle id the holdings lack: excluded, or as the
+#: only set to register.
+_ERASE_WITH_A_MISTYPED_DESCRIPTOR = {
+    'excluded': ['--exclude-bundles', 'VG_2899'],
+    'registered': ['--sets', 'VG_2899'],
+}
 
 
-def test_a_bad_exclusion_ends_a_full_import_before_its_erase(
+@pytest.mark.parametrize('given', list(_ERASE_WITH_A_MISTYPED_DESCRIPTOR))
+def test_a_bad_descriptor_ends_a_full_import_before_its_erase(
+    given: str,
     main_run: build_run.ImportRun,
     db_credentials: DatabaseCredentials,
     created_schemas: list[str],
 ) -> None:
-    """``opus_import_all --scorched-earth`` hands the exclusion to its erase, which refuses
-    a bundle id the holdings lack before it opens the database: the run stops at the
-    erase, and the schema keeps every row and registry entry it had."""
-    copy = build_run.copy_run_schema(main_run, db_credentials, created_schemas, 'all_excl')
+    """``opus_import_all --scorched-earth`` erases in the invocation that registers, which
+    refuses a bundle id the holdings lack, excluded or registered, before it opens the
+    database: the run stops at that first invocation, its erase never starts, and the
+    schema keeps every row and registry entry it had."""
+    copy = build_run.copy_run_schema(main_run, db_credentials, created_schemas, f'all_{given}')
     rows = _rows(db_credentials, copy.schema)
     registry = _registry(db_credentials, copy.schema)
 
     finished = subprocess.run(  # nosec B603 - this interpreter and a fixed program
-        [sys.executable, '-m', 'opus_import.import_all', *_ERASE_WITH_A_MISTYPED_EXCLUSION],
+        [
+            sys.executable,
+            '-m',
+            'opus_import.import_all',
+            '--scorched-earth',
+            '--yes',
+            *_ERASE_WITH_A_MISTYPED_DESCRIPTOR[given],
+        ],
         env=build_run.run_environment(copy.paths.config_file),
         capture_output=True,
         text=True,
@@ -239,6 +253,7 @@ def test_a_bad_exclusion_ends_a_full_import_before_its_erase(
     )
     assert finished.returncode != 0
     assert 'Bundle descriptor names nothing in the holdings: VG_2899' in finished.stdout
-    assert '--register-bundles' not in finished.stdout
+    assert finished.stdout.count('>>> ') == 1
+    assert 'DELETING EVERY OPUS TABLE' not in finished.stdout
     assert _rows(db_credentials, copy.schema) == rows
     assert _registry(db_credentials, copy.schema) == registry

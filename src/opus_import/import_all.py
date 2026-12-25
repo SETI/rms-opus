@@ -10,8 +10,10 @@ With no step named it is the **coordinator**:
 1. **Prepare.** It registers every bundle the bundle sets expand to (or the ones
    ``--sets`` names), in import order, in the target schema's bundle registry, which
    fixes each bundle's number and the range its observation ids come from. With
-   ``--scorched-earth`` it first erases every OPUS table in the schema. Registration
-   leaves registered bundles alone, so a rerun after an interruption resumes.
+   ``--scorched-earth`` the same ``opus_import`` invocation first erases every OPUS
+   table in the schema, so the descriptors it registers are validated before anything
+   is erased. Registration leaves registered bundles alone, so a rerun after an
+   interruption resumes.
 2. **Divide.** ``--workers`` is the total of worker processes on this computer
    (``[import] workers`` when not given), lowered to the ceiling every import obeys
    when it is above it. It starts ``--importers`` importers (``[import] importers`` when
@@ -106,8 +108,8 @@ FINALIZATION_OPTIONS = (
     '--write-schema-version',
 )
 
-#: The erase `--scorched-earth` asks for, run as its own invocation before registration.
-#: The run has asked its own confirmation by then.
+#: The erase `--scorched-earth` asks for, added to the registration's invocation, which
+#: erases before it registers. The run has asked its own confirmation by then.
 DROP_OPTIONS = ('--scorched-earth', '--yes')
 
 #: What has to be typed to let the erase proceed. Nothing else is accepted, including
@@ -232,14 +234,14 @@ def prepare_steps(
             or None.
 
     Returns:
-        The erase, when asked for, then one registration of every bundle set, in import
-        order.
+        A single invocation, the registration of every bundle set in import order, which
+        erases first when asked to; being one invocation, it validates every descriptor
+        it is given, registered or excluded, before it erases anything
+        (`opus_import.bundle_descriptors.validate_descriptors`).
     """
-    override = _override(schema)
-    steps = [[*DROP_OPTIONS, *override, *extra_options]] if erase else []
+    drop = list(DROP_OPTIONS) if erase else []
     descriptors = list(BUNDLE_SETS) if sets is None else [sets]
-    steps.append(['--register-bundles', *override, *extra_options, *descriptors])
-    return steps
+    return [[*drop, '--register-bundles', *_override(schema), *extra_options, *descriptors]]
 
 
 def importer_step(
@@ -434,7 +436,8 @@ def _create_argument_parser() -> argparse.ArgumentParser:
         description='Import every bundle set OPUS holds: register the bundles, import them '
         'with several importers drawing from one queue, and finish the database',
         epilog='Any other option is passed to every opus_import invocation that imports: the '
-        'erase, the registration and the importers; not to the finishing steps or a requeue.',
+        'registration, with its erase, and the importers; not to the finishing steps or a '
+        'requeue.',
     )
     steps = parser.add_mutually_exclusive_group()
     steps.add_argument(

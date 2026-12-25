@@ -84,8 +84,7 @@ def test_a_bad_exclusion_ends_the_run_after_the_preload_and_before_the_database_
 def test_a_bad_exclusion_ends_an_invocation_acting_on_no_bundle_before_the_database_opens(
     arguments: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``opus_import_all`` hands its erase the options it hands its importers, so a
-    mistyped exclusion ends the run before anything is erased."""
+    """An erase, or a finishing step, given a mistyped exclusion changes nothing."""
     _logger, opened, events = _main_resolving([*arguments, '--exclude-bundles', 'BAD'], monkeypatch)
     assert events == ['prepare', [], ['BAD']]
     assert opened == []

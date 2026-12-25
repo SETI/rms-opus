@@ -18,7 +18,7 @@ from __future__ import annotations
 import multiprocessing
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import pytest
 
@@ -27,6 +27,8 @@ from opus_import import bundle_descriptors, cli, import_all
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+    import pdsfile
 
     from import_tests.tools.descriptor_probe import Resolved
 
@@ -369,13 +371,10 @@ _MISSING_BUNDLES = [
     ('VG_2899', 'volumes/VG_28xx'),
     ('vg_2899', 'volumes/VG_28xx'),
     ('volumes/VG_28xx/VG_2899', 'volumes/VG_28xx'),
+    ('metadata/VG_28xx/VG_2899', 'metadata/VG_28xx'),
     ('GO_0099', 'volumes/GO_0xxx'),
     ('COISS_2099', 'volumes/COISS_2xxx'),
     ('COISS_2xxx/COISS_2099', 'volumes/COISS_2xxx'),
-    (
-        'cassini_uvis_solarocc_beckerjarmak2023_v2',
-        'bundles/cassini_uvis_solarocc_beckerjarmak2023',
-    ),
 ]
 
 
@@ -409,16 +408,87 @@ def test_an_exclusion_of_a_bundle_the_holdings_lack_is_refused(
     [
         ('VG_28xx/', ['VG_2801', 'VG_2802', 'VG_2803', 'VG_2810']),
         ('VG_2801/', ['VG_2801']),
+        ('volumes-VG_28xx', ['VG_2801', 'VG_2802', 'VG_2803', 'VG_2810']),
         ('metadata/VG_28xx', ['VG_2801', 'VG_2802', 'VG_2803', 'VG_2810']),
+        ('metadata/VG_28xx/VG_2801', ['VG_2801']),
+        ('VG_2801_metadata', ['VG_2801']),
+        ('VG_2801_previews', ['VG_2801']),
+        ('holdings/volumes/VG_28xx/VG_2801', ['VG_2801']),
         ('CASSINI_UVIS_SOLAROCC_BECKERJARMAK2023', ['cassini_uvis_solarocc_beckerjarmak2023']),
+        (
+            'cassini_uvis_solarocc_beckerjarmak2023/cassini_uvis_solarocc_beckerjarmak2023',
+            ['cassini_uvis_solarocc_beckerjarmak2023'],
+        ),
     ],
     ids=str,
 )
-def test_a_trailing_slash_another_category_or_another_case_still_names_the_same(
+def test_every_spelling_that_names_the_answer_names_it(
     resolve: _Resolve, typed: str, expected: list[str]
 ) -> None:
-    """The name is compared without regard to case and without the trailing slash."""
+    """A trailing slash, another case, a category in front or joined by a hyphen, a voltype
+    word after a bundle, a ``holdings`` prefix: each ends in the name pdsfile's answer
+    carries. The PDS4 bundle named like its bundleset is answered with the bundleset,
+    which stands for it."""
     assert _ids(resolve(typed)) == expected
+
+
+@pytest.mark.parametrize(
+    ('typed', 'expected'),
+    [
+        ('VG_28xx_peer_review', ['VG_2801', 'VG_2802', 'VG_2803', 'VG_2810']),
+        ('VG_2801_peer_review', ['VG_2801']),
+        (
+            'cassini_uvis_solarocc_beckerjarmak2023_v2',
+            ['cassini_uvis_solarocc_beckerjarmak2023'],
+        ),
+    ],
+    ids=str,
+)
+def test_a_version_the_holdings_lack_is_answered_with_the_version_they_have(
+    resolve: _Resolve, typed: str, expected: list[str]
+) -> None:
+    """pdsfile answers under the same name, so the name check takes the answer."""
+    assert _ids(resolve(typed)) == expected
+
+
+class _Answer:
+    """A stand-in for pdsfile's answer: a bundle, or a bundleset when `bundle` is empty."""
+
+    def __init__(self, bundleset: str, bundle: str = '') -> None:
+        self.bundleset = bundleset
+        self.bundlename = bundle
+        self.is_bundle_dir = bool(bundle)
+
+
+#: Descriptors with pdsfile's answer to each on the real holdings, and whether the answer
+#: is named in the descriptor.
+_ANSWERS = [
+    ('GO_0xxx/v1', _Answer('GO_0xxx'), True),
+    ('GO_0xxx/V1.0/', _Answer('GO_0xxx'), True),
+    ('v1/GO_0xxx', _Answer('GO_0xxx'), True),
+    ('volumes-GO_0xxx_v1', _Answer('GO_0xxx'), True),
+    ('metadata/CORSS_8xxx/v1', _Answer('CORSS_8xxx'), True),
+    ('GO_0xxx/v1/GO_0017', _Answer('GO_0xxx', 'GO_0017'), True),
+    ('GO_0017_v1', _Answer('GO_0xxx', 'GO_0017'), True),
+    ('coiss_0011_V1', _Answer('COISS_0xxx', 'COISS_0011'), True),
+    ('peer_review/VGIRIS_xxxx', _Answer('VGIRIS_xxxx'), True),
+    ('ASTROM_xxxx.tar.gz', _Answer('ASTROM_xxxx'), True),
+    ('v1/cassini_iss_cruise', _Answer('cassini_iss', 'cassini_iss_cruise'), True),
+    ('VG_2899', _Answer('VG_28xx'), False),
+    ('archives/ASTROM_xxxx/ASTROM_0001', _Answer('ASTROM_xxxx'), False),
+    ('metadata/COCIRS_0xxx/COCIRS_0010', _Answer('COCIRS_0xxx'), False),
+]
+
+
+@pytest.mark.parametrize(
+    ('typed', 'found', 'named'), _ANSWERS, ids=[typed for typed, _, _ in _ANSWERS]
+)
+def test_an_answer_is_taken_when_its_name_is_in_the_last_component(
+    typed: str, found: _Answer, named: bool
+) -> None:
+    """A version as the last component gives way to the component before it; a set
+    answered for a bundle, or for an archive or checksum path to one, is not named."""
+    assert bundle_descriptors._names_answer(typed, cast('pdsfile.PdsFile', found)) is named
 
 
 def test_bad_selections_and_exclusions_are_all_logged(resolve: _Resolve) -> None:
