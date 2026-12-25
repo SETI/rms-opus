@@ -47,8 +47,10 @@ under "What is owed".
   took 0.58 of MySQL's time over the scenarios and served 2.2 to 3.2 times the
   requests under concurrency. Warm, the two do not differ in throughput, and the
   fetches of a page of results take longer on PostgreSQL. The import-built schema is
-  slower than a copy of a MySQL import on those fetches; the import runs no `VACUUM`,
-  and whether that is the cause was not tested.
+  slower than a copy of a MySQL import on those fetches. The import measured ran no
+  `VACUUM`; an import that ends with one, timed the day after, is no faster on them.
+  The copy's rows lie in id order and an import's do not, and whether that is the cause
+  was not tested.
 - An import by six importers and an import by one process hold the same rows once each
   mult id is read as the value it stands for, but for the spelling of one field's
   values, which follows the order the bundles arrive in on both brands and by the code
@@ -528,18 +530,80 @@ The two were not built alike. The copy loads each table whole and ends with
 six importers at once. On 2026-12-23 no table of the import-built schema had been
 vacuumed by hand, autovacuum had vacuumed each of them, and over the eleven largest
 tables an import writes the share of pages marked all-visible was between 65.6% and
-96.7%, against 99.6% or more for the same tables of the copy. **Whether that share,
-the order of the rows or something else makes the page fetches slower was not
-tested.** A `VACUUM` of the import-built schema followed by the same sessions would
-say.
+96.7%, against 99.6% or more for the same tables of the copy. The next section times
+an import that ends with a `VACUUM`.
 
 The import-built schema holds 49 tables and the copy 48; the one more is
 `import_process`, which only an import by several importers has.
+
+### After a `VACUUM` at the end of the import
+
+On 2026-12-24 the import was run again by the code at `f6bcb644`, whose last finishing
+step runs `VACUUM (ANALYZE)` on each table it covers. The session, `i14cp1`, was
+arranged as `i13cp1` was: six importers, 24 workers, PostgreSQL 16.16 held to 24 GiB,
+the importers in a memory scope of their own. It took 1,986.7 s, and `i13cp1` had taken
+2,181.7 s, one session each. The import's log puts the settling of its 28 tables at
+9 s, so the vacuum is a cost of seconds, and the 195 s between the two sessions is not
+its doing.
+
+Four web sessions of three runs followed, on the same code and the same server
+arrangement, the load average at or below 1.5 before each:
+
+- **V** (`v1`, `v2`, `v3`): the schema `i14cp1` built.
+- **p4**: the schema `i13cp1` built, which no one has vacuumed by hand, served again
+  between `v1` and `v2` to show what a day moves on an unchanged schema.
+
+All exited 0. After them, 28 tables of the new schema carried a `last_vacuum`, and over
+the eleven largest tables an import writes the share of pages marked all-visible was
+between 99.82% and 100.00%.
+
+The sum of the 34 scenario wall clocks, in seconds. M, P and C are the sessions of
+2026-12-23 above:
+
+| State | M | P | p4 | V | C |
+| --- | --- | --- | --- | --- | --- |
+| Database cold | 91.94 | 53.21 | 52.38 | 52.37 | 45.59 |
+| Application cold | 74.84 | 41.97 | 41.44 | 41.31 | 40.21 |
+| Warm | 0.48 | 0.62 | 0.58 | 0.57 | 0.50 |
+
+- **The vacuum changes nothing that these sessions show.** V's sums are 1.000, 0.997
+  and 0.980 of p4's. Of the 78 request latencies of each state, p4's figure lies
+  inside the range of the three V sessions for 42, 38 and 33, and outside it about as
+  often below as above (21 and 15, 20 and 20, 19 and 26).
+- **A day moves the sums by 1% to 5%.** p4 is 0.98, 0.99 and 0.95 of P, on a schema
+  nothing had changed.
+- **The page fetches are as they were.** The 24 warm fetches of a page of results sum
+  to 229 ms on M, 300 ms on P, 277 ms on p4, 281 ms on V and 240 ms on C. V is slower
+  than M and apart on 11 of them and faster on 2, and slower than C and apart on 9 and
+  faster on 2.
+- **Against MySQL the comparison stands.** V takes 0.57 of MySQL's time over the
+  scenarios after a database cold start and 0.55 after an application cold start, and
+  serves 2.9 to 3.2 times the requests under concurrency after either. Of the 31
+  requests that take MySQL half a second or more after an application cold start, 30
+  are faster on V and apart; the other, a result count, takes 0.51 s on MySQL and
+  0.57 s on V.
+
+So the share of pages marked all-visible is not what makes the page fetches slower on
+an import-built schema. The order of the rows is the difference that remains. By the
+planner's statistics (`pg_stats.correlation`), over the eleven largest tables an
+import writes, the stored order of the rows follows `obs_general_id` (`id`, for
+`obs_general_rows`) with a correlation between -0.51 and -0.33 on each import-built
+schema, and of 1.0000 on the copy for ten of them (0.11 for
+`obs_surface_geometry_target`). The copy was loaded table by table from a dump of a
+MySQL import by one process. **Whether the order of the rows is what the page fetches
+pay for was not tested.** The same sessions on an import-built schema whose tables had
+been rewritten in that order (`CLUSTER`) would say.
+
+`compare --brands` sets two servers side by side and refuses files of different change
+labels, so these figures come from `groups_compare.py`, which applies the harness's own
+statistics to any two groups of result files; it reproduces the rendering of M against
+P row for row.
 
 ### What these figures can bear
 
 - Three sessions a brand, and the ranges overlap for many figures; the tables say which
   are apart.
+- V and p4 were timed a day after M, P and C.
 - One process of another session ran for the first six minutes of the first MySQL
   session. The load average inside a session, 1.0 to 10.8, is the harness's own
   workers.
@@ -572,10 +636,11 @@ import's own machinery. `docs/user_guide_installation.rst` and
 
 - **A second session a brand at complete scale**, if the import's ratios are to be
   relied on.
-- **Whether a `VACUUM` at the end of a PostgreSQL import closes the gap to the copy** on
-  the fetches of a page of results. The import measured here ran none. Since then
-  its last finishing step runs `VACUUM (ANALYZE)` on each table it covers; no web
-  session has been timed on a schema of such an import.
+- **Whether the order of the rows makes the fetches of a page of results slower on an
+  import-built schema** than on the copy and on MySQL. A `VACUUM (ANALYZE)` at the end
+  of the import does not close the gap. The copy's tables lie in id order and an
+  import's do not; no session has been timed on an import-built schema whose rows were
+  put in that order.
 - **The spelling of `obs_profile.quality_score`'s values**, which depends on the order
   the bundles arrive in. Filed at rfrench's word as issue 1602, low priority. No effect
   was found in the web application, which returns labels and compares values without
@@ -606,3 +671,8 @@ the sessions with six importers and the comparisons by value.
 logs and the two renderings of `compare --brands` (`complete_compare_M_P.md`,
 `complete_compare_P_C.md`), and `complete/summarize.py` the script that counts a
 rendering's rows.
+`web_vacuumed/` holds the import that ends with a `VACUUM` and the web sessions on its
+schema: `run_vacuumed.sh` is the driver, `logs/` holds its log, each step's log, the
+catalog's figures after the sessions (`visibility_end.log`, by `visibility.py`), the
+planner's correlations (`correlation.log`, by `correlation.py`) and the renderings of
+`groups_compare.py` (`groups_*.md`).
