@@ -33,6 +33,11 @@ SSI_OPUS_ID = 'go-ssi-c0165141200'
 OTHER_SESSION = 'WebAnswers '
 OTHER_SESSION_RESPELLED = 'webanswers'
 
+#: The session id the third cart's requests name, spelled as the second cart's are: the
+#: first request with capitals and a trailing space, the later ones without.
+THIRD_SESSION = 'ThirdCart '
+THIRD_SESSION_RESPELLED = 'thirdcart'
+
 
 @dataclass(frozen=True)
 class WebRequest:
@@ -44,7 +49,8 @@ class WebRequest:
         action: What the step does, one of `import_tests.tools.web_session.ACTIONS`.
         client: The test client that makes the request; each has a session of its own.
         settings: Django settings overridden for the step.
-        constants: Constants of `opus_app.apps.search.views` set for the step.
+        constants: Module constants of the application set for the step, by their dotted
+            names.
         options: The step's own options: the options of a ``prune`` step, and the
             ``table`` a ``get_while_table_locked`` step locks.
         brands_differ: Why the two brands answer differently, for a step whose answer is
@@ -159,6 +165,14 @@ _BUNDLE_COLS = 'opusid,bundleid'
 #: A search narrow enough to list in full, which the sorts reorder.
 _SORTED_SEARCH = {'instrument': 'Hubble WFPC2,Hubble STIS,Voyager UVS,Pic du Midi 1.06m'}
 
+#: The settings under which string choices are listed over every observation rather than
+#: within the search.
+_EVERY_OBSERVATION = {'STRINGCHOICE_FULL_SEARCH_COUNT_THRESHOLD': 0}
+
+#: The constant capping how many index steps PostgreSQL's string choices take before they
+#: read the rows instead, which MySQL's statement does not have.
+_STEP_CAP = 'opus_app.apps.tools.sql_dialect.postgresql._DISTINCT_VALUES_STEP_CAP'
+
 #: The columns the sorts return: an ASCII column, a numeric one that may be NULL, a
 #: column that is neither ASCII nor numeric, and a mult field.
 _SORTED_COLS = 'opusid,productid,observationduration,note,target'
@@ -206,6 +220,35 @@ REQUESTS: tuple[WebRequest, ...] = (
         'note_matches_trailing_space',
         _string_search('note', 'matches', 'Data quality good ', _NOTE_COLS),
     ),
+    # A no-break space, which compares as a space, and a control character, which a match
+    # passes over.
+    WebRequest(
+        'note_matches_no_break_space',
+        _string_search('note', 'matches', 'Data\u00a0quality good', _NOTE_COLS),
+    ),
+    WebRequest(
+        'note_matches_control',
+        _string_search('note', 'matches', 'Data quality\u0001 good', _NOTE_COLS),
+    ),
+    # Sharp s, which a match finds equal to ss in either case, and which a contains search,
+    # comparing one character at a time, finds equal to none.
+    WebRequest(
+        'note_matches_sharp_s',
+        _string_search(
+            'note', 'matches', '2011 HF103, \u00dfR1, 4X4, 19.967 INT, 3 IMAGE', _NOTE_COLS
+        ),
+    ),
+    WebRequest('note_contains_sharp_s', _string_search('note', 'contains', '\u00dfr1', _NOTE_COLS)),
+    # A combining acute accent, and a spacing one, which a contains search finds equal to
+    # no character of the column's.
+    WebRequest(
+        'note_contains_combining_mark',
+        _string_search('note', 'contains', 'qu\u0301ality', _NOTE_COLS),
+    ),
+    WebRequest(
+        'note_contains_acute_accent',
+        _string_search('note', 'contains', 'quality\u00b4good', _NOTE_COLS),
+    ),
     WebRequest('note_excludes', _string_search('note', 'excludes', 'n/a', _NOTE_COLS)),
     WebRequest(
         'note_regex', _string_search('note', 'regex', '^data quality (good|POOR)$', _NOTE_COLS)
@@ -216,6 +259,15 @@ REQUESTS: tuple[WebRequest, ...] = (
     WebRequest(
         'note_regex_lookbehind', _string_search('note', 'regex', '(?<=quality )poor', _NOTE_COLS)
     ),
+    # Word boundaries, a quoted dot, and a closing brace that no quantifier opened.
+    WebRequest(
+        'note_regex_word_boundary', _string_search('note', 'regex', '\\bquality\\b', _NOTE_COLS)
+    ),
+    WebRequest(
+        'note_regex_not_word_boundary', _string_search('note', 'regex', 'q\\Buality', _NOTE_COLS)
+    ),
+    WebRequest('note_regex_quoted', _string_search('note', 'regex', '\\Q.\\E', _NOTE_COLS)),
+    WebRequest('note_regex_unescaped_brace', _string_search('note', 'regex', 'good}', _NOTE_COLS)),
     WebRequest('note_regex_invalid', _string_search('note', 'regex', '(unclosed', _NOTE_COLS)),
     # obs_mission_hubble.hst_pi_name, the other string-search column that is not ASCII.
     WebRequest(
@@ -231,6 +283,11 @@ REQUESTS: tuple[WebRequest, ...] = (
         'bundleid_contains_mixed_case',
         _string_search('bundleid', 'contains', 'CoUvIs', _BUNDLE_COLS),
     ),
+    # Capital I with acute, which compares as the letter without it.
+    WebRequest(
+        'bundleid_contains_accented',
+        _string_search('bundleid', 'contains', 'VG\u00cdSS', _BUNDLE_COLS),
+    ),
     WebRequest(
         'bundleid_begins', _string_search('bundleid', 'begins', 'cassini_UVIS_', _BUNDLE_COLS)
     ),
@@ -244,6 +301,28 @@ REQUESTS: tuple[WebRequest, ...] = (
     WebRequest(
         'bundleid_regex_lookbehind',
         _string_search('bundleid', 'regex', '(?<=VG_)2802', _BUNDLE_COLS),
+    ),
+    # Case told apart and not, from the pattern's start; a negated set; and a letter
+    # written as a hexadecimal escape in braces and as a four-digit one.
+    WebRequest(
+        'bundleid_regex_case_sensitive',
+        _string_search('bundleid', 'regex', '(?-i)^vg', _BUNDLE_COLS),
+    ),
+    WebRequest(
+        'bundleid_regex_case_insensitive',
+        _string_search('bundleid', 'regex', '(?i)^vg_2802$', _BUNDLE_COLS),
+    ),
+    WebRequest(
+        'bundleid_regex_negated_set',
+        _string_search('bundleid', 'regex', '^VG_280[^13]$', _BUNDLE_COLS),
+    ),
+    WebRequest(
+        'bundleid_regex_hex_escape',
+        _string_search('bundleid', 'regex', '^\\x{56}G_2802$', _BUNDLE_COLS),
+    ),
+    WebRequest(
+        'bundleid_regex_unicode_escape',
+        _string_search('bundleid', 'regex', '^\\u0056G_2802$', _BUNDLE_COLS),
     ),
     WebRequest(
         'bundleid_clauses',
@@ -419,6 +498,28 @@ REQUESTS: tuple[WebRequest, ...] = (
             }
         ),
     ),
+    # An ASCII column holding upper- and lower-case values, which sort as one case.
+    WebRequest(
+        'sort_ascii_mixed_case',
+        _data(
+            {
+                'bundleid_1': 'VG_2801',
+                'qtype-bundleid_1': 'matches',
+                'bundleid_2': 'uranus',
+                'qtype-bundleid_2': 'begins',
+                'bundleid_3': 'cassini',
+                'qtype-bundleid_3': 'begins',
+                'order': 'bundleid',
+                'cols': _BUNDLE_COLS,
+                'limit': '300',
+            }
+        ),
+    ),
+    # A column of a table that holds rows for only some of the observations listed.
+    WebRequest(
+        'data_optional_table_column',
+        _data({**_SORTED_SEARCH, 'order': 'opusid', 'cols': 'opusid,HSTpiname'}),
+    ),
     # Pages of a sorted search, and the counts.
     WebRequest(
         'page_middle',
@@ -488,7 +589,64 @@ REQUESTS: tuple[WebRequest, ...] = (
     WebRequest(
         'choices_bundleid_every_observation',
         _choices('bundleid', {'bundleid': 'co', 'planet': 'Jupiter'}),
-        settings={'STRINGCHOICE_FULL_SEARCH_COUNT_THRESHOLD': 0},
+        settings=_EVERY_OBSERVATION,
+    ),
+    # Over every observation: every value, NULL among them; a prefix of a column that is
+    # not ASCII; a prefix and two of them on an ASCII column; two contains clauses; a
+    # truncated contains; a contains whose values are in mixed case; and a contains under
+    # a cap of one step on PostgreSQL's index stepping, which cuts the stepping off so that
+    # the values are read from the rows. The application caches each answer under the
+    # field, the first clause's text and query type, the search and the limit, so no two
+    # of these share all four, and each one's statements run.
+    WebRequest(
+        'choices_note_every_value',
+        _choices('note', {'planet': 'Jupiter', 'limit': '5'}),
+        settings=_EVERY_OBSERVATION,
+    ),
+    WebRequest(
+        'choices_note_begins_every_observation',
+        _choices('note', {'note': 'to', 'qtype-note': 'begins', 'planet': 'Jupiter', 'limit': '5'}),
+        settings=_EVERY_OBSERVATION,
+    ),
+    WebRequest(
+        'choices_bundleid_begins_every_observation',
+        _choices('bundleid', {'bundleid': 'co', 'qtype-bundleid': 'begins', 'planet': 'Jupiter'}),
+        settings=_EVERY_OBSERVATION,
+    ),
+    WebRequest(
+        'choices_bundleid_two_prefixes_every_observation',
+        _choices(
+            'bundleid',
+            {
+                'bundleid_1': 'vg',
+                'qtype-bundleid_1': 'begins',
+                'bundleid_2': 'co',
+                'qtype-bundleid_2': 'begins',
+                'planet': 'Jupiter',
+            },
+        ),
+        settings=_EVERY_OBSERVATION,
+    ),
+    WebRequest(
+        'choices_bundleid_two_contains_every_observation',
+        _choices('bundleid', {'bundleid_1': 'vg', 'bundleid_2': 'co', 'planet': 'Jupiter'}),
+        settings=_EVERY_OBSERVATION,
+    ),
+    WebRequest(
+        'choices_bundleid_truncated_every_observation',
+        _choices('bundleid', {'bundleid': 'vg', 'planet': 'Jupiter', 'limit': '2'}),
+        settings=_EVERY_OBSERVATION,
+    ),
+    WebRequest(
+        'choices_bundleid_mixed_case_every_observation',
+        _choices('bundleid', {'bundleid': 'uvis', 'planet': 'Jupiter'}),
+        settings=_EVERY_OBSERVATION,
+    ),
+    WebRequest(
+        'choices_bundleid_step_cap_every_observation',
+        _choices('bundleid', {'bundleid': 'vis', 'planet': 'Jupiter'}),
+        settings=_EVERY_OBSERVATION,
+        constants={_STEP_CAP: 1},
     ),
     WebRequest('choices_truncated', _choices('note', {'note': 'a', 'limit': '3'})),
     WebRequest('choices_hstpiname', _choices('HSTpiname', {'HSTpiname': 'O'})),
@@ -591,6 +749,23 @@ REQUESTS: tuple[WebRequest, ...] = (
         action='get_archive',
         client='other',
     ),
+    # A third cart, named first with capitals and a trailing space and then without, so
+    # that each request finds the observation the first one added.
+    WebRequest(
+        'third_cart_add',
+        _cart('add', {'opusid': SSI_OPUS_ID, '__sessionid': THIRD_SESSION}),
+        client='third',
+    ),
+    WebRequest(
+        'third_cart_add_again',
+        _cart('add', {'opusid': SSI_OPUS_ID, '__sessionid': THIRD_SESSION_RESPELLED}),
+        client='third',
+    ),
+    WebRequest(
+        'third_cart_status',
+        _cart('status', {'__sessionid': THIRD_SESSION_RESPELLED}),
+        client='third',
+    ),
     # The search cache: a search registered and built, then reused, then pruned.
     WebRequest('cache_search_built', _PRUNED_SEARCH),
     WebRequest('cache_rows_after_build', action='count_rows'),
@@ -600,7 +775,7 @@ REQUESTS: tuple[WebRequest, ...] = (
     WebRequest(
         'cache_search_refreshing_statistics',
         _url('/api/meta/result_count.json', {'mission': 'Cassini'}),
-        constants={'_STATISTICS_REFRESH_ROWS': 1},
+        constants={'opus_app.apps.search.views._STATISTICS_REFRESH_ROWS': 1},
     ),
     # A build that waits for another builder of its search, until the wait runs out, and
     # the same search built once the other has gone.

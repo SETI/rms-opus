@@ -31,7 +31,6 @@ from django.db import connection, connections
 from django.test import Client, override_settings
 from django.test.client import RequestFactory
 
-from opus_app.apps.search import views as search_views
 from opus_app.apps.search.views import set_user_search_number, url_to_search_params
 from opus_import.schema_version import SCHEMA_VERSION_TABLE
 
@@ -291,18 +290,19 @@ def _count_rows() -> dict[str, Any]:
 
 
 @contextlib.contextmanager
-def _search_constants(values: dict[str, Any]) -> Iterator[None]:
-    """Set constants of `opus_app.apps.search.views` for the length of the context.
+def _constants(values: dict[str, Any]) -> Iterator[None]:
+    """Set module constants of the application for the length of the context.
 
     Parameters:
-        values: Each constant's name and the value it takes.
+        values: Each constant's dotted name, its module's followed by its own, and the
+            value it takes.
 
     Yields:
         Nothing; each constant takes back its own value as the context ends.
     """
     with contextlib.ExitStack() as stack:
         for name, value in values.items():
-            stack.enter_context(mock.patch.object(search_views, name, value))
+            stack.enter_context(mock.patch(name, value))
         yield
 
 
@@ -362,7 +362,7 @@ def serve(steps_file: str, answers_file: str) -> None:
         with (
             connection.execute_wrapper(statements),
             override_settings(**step['settings']),
-            _search_constants(step['constants']),
+            _constants(step['constants']),
         ):
             answer = _make_step(step, clients)
         answer['errors'] = list(recorder.messages)
