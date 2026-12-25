@@ -28,6 +28,21 @@ def test_a_label_names_its_file_and_reads_back() -> None:
     assert results.parse_label(label.file_name) == label
 
 
+def test_a_postgresql_label_names_its_file_and_reads_back() -> None:
+    """A label of the second brand survives the trip through its file name."""
+    label = results.make_label(
+        pr='PR-00', side='before', scale='test', session='a', date='2026-11-03', brand='postgresql'
+    )
+    assert label.file_name == '2026-11-03_PR-00_before_test_postgresql_a.json'
+    assert results.parse_label(label.file_name) == label
+
+
+def test_a_label_of_an_unknown_brand_is_refused() -> None:
+    """A brand outside `BRANDS` cannot be read back, so it is not made."""
+    with pytest.raises(ResultError, match='is not a result file name'):
+        results.make_label(pr='PR-00', side='before', scale='test', session='a', brand='oracle')
+
+
 @pytest.mark.parametrize(
     'name',
     [
@@ -198,6 +213,60 @@ def test_web_runs_that_warmed_or_promoted_another_way_are_refused_within_a_file(
         results.append_runs(label, {**warmed, 'warm_states': []}, [_run()])
     with pytest.raises(ResultError, match='promotion_carts was 10000 and is now None'):
         results.append_runs(label, {**warmed, 'promotion_carts': None}, [_run()])
+
+
+#: The web measurement identity of a MySQL web run outside its scope, and of one in it.
+_UNSCOPED = {'server_scope_memory_max_bytes': None, 'served_schema': None, 'copy': None}
+_SCOPED = {'server_scope_memory_max_bytes': 24 << 30, 'served_schema': 'bench_s', 'copy': None}
+
+
+@pytest.mark.parametrize(('first', 'then'), [(_UNSCOPED, _SCOPED), (_SCOPED, _UNSCOPED)])
+def test_scoped_and_unscoped_web_runs_are_refused_within_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: dict[str, Any], then: dict[str, Any]
+) -> None:
+    """Either way round, the file's environment would describe only the later runs."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-18', 'PR-PG', 'before', 'test', 'mysql', 'a')
+    results.append_runs(label, {'web_measurement': first}, [_run()])
+    with pytest.raises(ResultError, match=r'web_measurement was .* and is now'):
+        results.append_runs(label, {'web_measurement': then}, [_run()])
+
+
+def test_web_runs_on_another_copy_are_refused_within_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy loaded again is another copy, whatever its schema is called."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-18', 'PR-PG', 'before', 'test', 'postgresql', 'a')
+    copy = {'database': 'opus', 'schema': 'bench_s', 'dump': 'd', 'finished': '20:00'}
+    served = {**_SCOPED, 'copy': copy}
+    results.append_runs(label, {'web_measurement': served}, [_run()])
+    reloaded = {**served, 'copy': {**copy, 'finished': '21:00'}}
+    with pytest.raises(ResultError, match='web_measurement was'):
+        results.append_runs(label, {'web_measurement': reloaded}, [_run()])
+
+
+def test_import_runs_share_a_file_with_web_runs_of_any_measurement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An import records no web measurement, before or after the web runs."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-18', 'PR-PG', 'before', 'test', 'mysql', 'a')
+    results.append_runs(label, {'git_sha': 'abc'}, [_run('import')])
+    results.append_runs(label, {'git_sha': 'abc', 'web_measurement': _SCOPED}, [_run()])
+    path = results.append_runs(label, {'git_sha': 'abc'}, [_run('import')])
+    assert json.loads(path.read_text())['environment']['web_measurement'] == _SCOPED
+
+
+def test_a_web_measurement_is_refused_beside_web_runs_that_recorded_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The earlier web runs' schema, scope and copy are unknown, so they are not these."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-18', 'PR-PG', 'before', 'test', 'mysql', 'a')
+    results.append_runs(label, {'git_sha': 'abc'}, [_run('import'), _run()])
+    with pytest.raises(ResultError, match='web_measurement was None and is now'):
+        results.append_runs(label, {'git_sha': 'abc', 'web_measurement': _SCOPED}, [_run()])
 
 
 def test_web_runs_that_planted_another_number_of_rows_are_refused_within_a_file(

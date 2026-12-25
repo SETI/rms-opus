@@ -81,7 +81,9 @@ class _Server:
     @contextlib.contextmanager
     def web_runs_held(self, *, exclusive: bool) -> Iterator[None]:
         if self.web_running:
-            raise ServerError('a bench_web command or another generation switch holds lock')
+            raise ServerError(
+                'a bench_web command, a generation switch or a brand_probe session holds lock'
+            )
         self.calls.append(f'lock exclusive={exclusive}')
         try:
             yield
@@ -376,7 +378,10 @@ def test_a_switch_is_refused_while_a_bench_web_command_holds_the_lock(tmp_path: 
     stand = _Stand()
     stand.state = _ready()
     stand.server.web_running = True
-    with pytest.raises(RunFailedError, match='holds lock: the switch empties'):
+    with pytest.raises(
+        RunFailedError,
+        match=r'a brand_probe session holds lock: .* so let that command finish before it$',
+    ):
         _bench(stand, tmp_path).run_switch()
     assert stand.invoked == []
 
@@ -563,6 +568,7 @@ def _patch_main(
     monkeypatch.setenv('PDS_DROPBOX_ROOT', str(tmp_path))
     monkeypatch.setattr(bench_generation, 'load_server_config', lambda: (None, 'memcached'))
     monkeypatch.setattr(bench_generation, 'reexec_with_socket', lambda *args: None)
+    monkeypatch.setattr(Side, 'require_own_code', lambda self, env=None: None)
     monkeypatch.setattr(Side, 'import_help', lambda self: help_text)
     monkeypatch.setattr(Side, 'environment', lambda self: {'git_sha': 'abc'})
     monkeypatch.setattr(_MainServer, 'running', running)

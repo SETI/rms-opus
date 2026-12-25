@@ -58,12 +58,15 @@ def pid_alive(pid: int) -> bool:
         pid: The process id.
 
     Returns:
-        True while the process exists and is not a zombie.
+        True while the process exists and is not a zombie; False once it has exited,
+        including when it exits while its status is being read.
     """
-    status = Path(f'/proc/{pid}/status')
-    if not status.exists():
+    try:
+        text = Path(f'/proc/{pid}/status').read_text(encoding='utf-8')
+    except (FileNotFoundError, ProcessLookupError):
+        # A process that exits between the open and the read fails the read with ESRCH.
         return False
-    for line in status.read_text(encoding='utf-8').splitlines():
+    for line in text.splitlines():
         if line.startswith('State:'):
             return 'Z' not in line.split()[1]
     return True

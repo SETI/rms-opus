@@ -598,6 +598,38 @@ def test_a_comparison_of_files_that_do_not_belong_together_is_refused(
         compare.check_labels(Path(names[0]), Path(names[1]), floors)
 
 
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [(None, '-'), (0.0, '0'), (12.345678, '12.35'), (0.0001234, '1.234e-04'), (2.5e6, '2.500e+06')],
+    ids=['none', 'zero', 'plain', 'small', 'large'],
+)
+def test_a_number_is_formatted_compactly(value: float | None, expected: str) -> None:
+    """Four significant digits, in exponent form at either end."""
+    assert compare.format_number(value) == expected
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [(None, '-'), (0.095, '+9.5%'), (-0.5, '-50.0%'), (float('inf'), 'inf')],
+    ids=['none', 'positive', 'negative', 'infinite'],
+)
+def test_a_fraction_is_formatted_as_a_signed_percentage(value: float | None, expected: str) -> None:
+    """One decimal, with its sign."""
+    assert compare.format_percent(value) == expected
+
+
+def test_a_comparison_of_two_brands_is_refused(tmp_path: Path) -> None:
+    """A MySQL file and a PostgreSQL file of one label are read back, and not compared."""
+    paths = []
+    for brand in ('mysql', 'postgresql'):
+        path = tmp_path / f'2026-11-03_PR-01_before_test_{brand}_a.json'
+        content = _result([{'a_s': 1.0}], environment={'brand': brand})
+        path.write_text(json.dumps(content), encoding='utf-8')
+        paths.append(str(path))
+    with pytest.raises(ResultError, match="differ in brand: 'mysql' and 'postgresql'"):
+        compare.main(paths)
+
+
 def test_a_pooled_p95_missing_one_run_s_latencies_is_refused() -> None:
     """A run left out of the pool would be left out of the guard unseen."""
     content = _result(

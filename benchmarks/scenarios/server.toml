@@ -20,6 +20,16 @@ memory_budget_gb = 24
 # innodb_io_capacity: the documentation's figure for a bus-attached SSD.
 io_capacity = 1000
 
+[postgresql]
+# PostgreSQL built from its source tarball and installed under this prefix; bin/postgres
+# under it is what runs. It is sized from [mysql]'s memory_budget_gb, so that the two
+# servers are always given the same figure, and runs in a systemd user scope whose
+# MemoryMax is that budget.
+basedir = "~/opt/postgresql/postgresql-19.0"
+# Holds the data directory, the socket, the server log and the lock file. The socket
+# path under it has to stay below 107 bytes.
+data_root = "~/opus_bench/postgresql"
+
 [memcached]
 # The memcached binary, a path or a name looked up on PATH; the harness starts its own
 # on web.toml's port and never touches one it did not start.

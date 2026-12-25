@@ -24,13 +24,34 @@ Subcommands, each printing one JSON value on standard output:
 ``settings``
     Prints the cache backend and location, ``CACHE_MIDDLEWARE_SECONDS``, and the
     transaction isolation level of a database connection, as the side's settings
-    produce them under ``OPUS_CONFIG``.
+    produce them under ``OPUS_CONFIG``, on whichever brand it names.
+
+``database``
+    Prints which server the side's web application connects to under ``OPUS_CONFIG``:
+    the connection's vendor and the database name its settings give it, and on
+    PostgreSQL the database the server reports, the schema unqualified names resolve
+    in (``current_schema()``) and the server's identity (`SERVER_IDENTITY_QUERY`), each
+    null on any other vendor. A side whose application cannot reach the server the
+    configuration names fails here, as it would serving.
+
+``origins PACKAGE...``
+    Prints, for each named top-level package, the directory the interpreter finds it
+    in, or null where it finds no such package. Finds them without importing them, so
+    it needs no configuration.
 """
 
 import argparse
 import json
 import os
 import sys
+
+#: What identifies a PostgreSQL server to any role that can connect to it: the system
+#: identifier ``initdb`` gave its cluster and the time its postmaster started, in seconds
+#: since the epoch, both as text. PostgreSQL grants both functions to every role.
+SERVER_IDENTITY_QUERY = (
+    'SELECT (SELECT system_identifier FROM pg_control_system())::text, '
+    'extract(epoch FROM pg_postmaster_start_time())::text'
+)
 
 
 def _expand(groups_json: str) -> list[list[str]]:
@@ -91,7 +112,10 @@ def _settings() -> dict[str, object]:
     django.setup()
     cache = settings.CACHES['default']
     with connection.cursor() as cursor:
-        cursor.execute('SELECT @@SESSION.transaction_isolation')
+        if connection.vendor == 'postgresql':
+            cursor.execute('SHOW transaction_isolation')
+        else:
+            cursor.execute('SELECT @@SESSION.transaction_isolation')
         isolation = cursor.fetchone()[0]
     return {
         'cache_backend': cache['BACKEND'],
@@ -101,6 +125,55 @@ def _settings() -> dict[str, object]:
     }
 
 
+def _database() -> dict[str, object]:
+    """Report which server, database and schema the side's web application connects to.
+
+    Returns:
+        ``vendor`` and ``name`` (the database name in the connection's settings), and
+        ``database``, ``schema`` and ``server`` (the two texts of `SERVER_IDENTITY_QUERY`)
+        as a PostgreSQL server reports them, each None on any other vendor.
+    """
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'opus_app.settings')
+    import django
+    from django.db import connection
+
+    django.setup()
+    database = schema = server = None
+    with connection.cursor() as cursor:
+        if connection.vendor == 'postgresql':
+            cursor.execute('SELECT current_database(), current_schema()')
+            database, schema = cursor.fetchone()
+            cursor.execute(SERVER_IDENTITY_QUERY)
+            server = list(cursor.fetchone())
+    return {
+        'vendor': connection.vendor,
+        'name': str(connection.settings_dict['NAME']),
+        'database': database,
+        'schema': schema,
+        'server': server,
+    }
+
+
+def _origins(packages: list[str]) -> dict[str, str | None]:
+    """Report the directory the interpreter finds each package in, without importing it.
+
+    Parameters:
+        packages: Top-level package names.
+
+    Returns:
+        Each name, mapped to the directory of its ``__init__.py``, or to None where the
+        interpreter finds no such package or one without that file.
+    """
+    import importlib.util
+
+    origins: dict[str, str | None] = {}
+    for name in packages:
+        spec = importlib.util.find_spec(name)
+        origin = None if spec is None else spec.origin
+        origins[name] = None if origin is None else os.path.dirname(origin)
+    return origins
+
+
 def main() -> None:
     """Answer the one question named on the command line."""
     parser = argparse.ArgumentParser(prog='side_probe')
@@ -108,8 +181,19 @@ def main() -> None:
     expand = commands.add_parser('expand')
     expand.add_argument('groups')
     commands.add_parser('settings')
+    commands.add_parser('database')
+    origins = commands.add_parser('origins')
+    origins.add_argument('packages', nargs='+')
     args = parser.parse_args()
-    answer: object = _expand(args.groups) if args.command == 'expand' else _settings()
+    answer: object
+    if args.command == 'expand':
+        answer = _expand(args.groups)
+    elif args.command == 'origins':
+        answer = _origins(args.packages)
+    elif args.command == 'database':
+        answer = _database()
+    else:
+        answer = _settings()
     sys.stdout.write(json.dumps(answer) + '\n')
 
 

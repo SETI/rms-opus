@@ -1,9 +1,12 @@
 """The ``OPUS_CONFIG`` file the harness writes for each import run and web application.
 
 Every program a bench command starts reads its configuration from this file, which names
-the harness-owned MySQL server (`benchmarks.bench_server`), the schema the program works
-on, the holdings it reads, a scratch directory of the run's own for its logs, and the
-harness's memcached. ``--import-key`` adds ``[import]`` keys to it (`parse_import_keys`).
+a harness-owned database server -- the MySQL server of `benchmarks.bench_server` unless
+a `DatabaseSection` names another, such as the PostgreSQL server a web run on that brand
+serves from (`benchmarks.web_postgresql`) -- the schema the program works on, the
+holdings it reads, a scratch directory of the run's own for its logs, and the harness's
+memcached. ``--import-key`` adds ``[import]`` keys to it (`parse_import_keys`). The file
+is readable by the account running the harness alone.
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import math
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from benchmarks.bench_server import DB_HOST, DB_PASSWORD, DB_USER
@@ -24,6 +28,36 @@ if TYPE_CHECKING:
 #: The ``[import]`` keys `write_opus_config` sets, which name the logs a run's results
 #: are read from, so ``--import-key`` refuses them.
 HARNESS_IMPORT_KEYS = ('log_file', 'debug_log_file')
+
+#: The mode of every configuration file the harness writes: its owner's alone.
+CONFIG_FILE_MODE = 0o600
+
+
+@dataclass(frozen=True)
+class DatabaseSection:
+    """The ``[database]`` table of a configuration file: which server and how to reach it.
+
+    Attributes:
+        brand: The brand as the configuration spells it, ``MySQL`` or ``PostgreSQL``.
+        host: The server's host; for PostgreSQL, the directory holding its socket.
+        database: The database to connect to: empty for MySQL, which connects to the
+            schema; the database holding the schema for PostgreSQL.
+        user: The account the program connects as.
+        password: Its password, empty for an account that needs none.
+    """
+
+    brand: str
+    host: str
+    database: str
+    user: str
+    password: str
+
+
+#: The owned MySQL server's table: its root account, through the socket the program's
+#: environment names.
+MYSQL_SECTION = DatabaseSection(
+    brand='MySQL', host=DB_HOST, database='', user=DB_USER, password=DB_PASSWORD
+)
 
 
 def _import_key_value(text: str) -> object:
@@ -85,11 +119,13 @@ def write_opus_config(
     run_dir: Path,
     cache_location: str,
     extra_import: Mapping[str, object] | None = None,
+    server: DatabaseSection = MYSQL_SECTION,
 ) -> Path:
     """Write the ``OPUS_CONFIG`` a harness-run import or web application reads.
 
     Every directory it names is created under `run_dir`, so each run starts with an
-    empty log directory.
+    empty log directory. The file is written with `CONFIG_FILE_MODE`, and an existing
+    file is given that mode before anything is written into it.
 
     Parameters:
         path: The file to write.
@@ -103,6 +139,8 @@ def write_opus_config(
             (``log_file``, ``debug_log_file``) takes this value instead. A side whose
             configuration does not know a key refuses the file, so a session sets one
             only for a side that does.
+        server: The ``[database]`` table: the owned MySQL server unless another is
+            given.
 
     Returns:
         The path written.
@@ -122,12 +160,12 @@ def write_opus_config(
     }
     lines = [
         '[database]',
-        'brand = "MySQL"',
-        f'host = {toml(DB_HOST)}',
-        'database = ""',
+        f'brand = {toml(server.brand)}',
+        f'host = {toml(server.host)}',
+        f'database = {toml(server.database)}',
         f'schema = {toml(schema)}',
-        f'user = {toml(DB_USER)}',
-        f'password = {toml(DB_PASSWORD)}',
+        f'user = {toml(server.user)}',
+        f'password = {toml(server.password)}',
         '',
         '[paths]',
         f'pds3_holdings = {toml(pds3_holdings)}',
@@ -159,5 +197,7 @@ def write_opus_config(
         '',
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(mode=CONFIG_FILE_MODE)
+    path.chmod(CONFIG_FILE_MODE)
     path.write_text('\n'.join(lines), encoding='utf-8')
     return path
