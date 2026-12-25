@@ -127,12 +127,12 @@ _ROWS: list[dict[str, Any]] = [
 
 #: What PostgreSQL's layout cannot hold of `_ROWS`, and what takes its place there, by
 #: row id and column: the largest ``uint2`` and ``uint4`` its signed ``smallint`` and
-#: ``integer`` hold, and text without the NUL a PostgreSQL text value cannot hold or the
-#: character outside ASCII its text columns refuse. Every escape the copy writes stays.
+#: ``integer`` hold, and text without the NUL a PostgreSQL text value cannot hold. Every
+#: escape the copy writes stays, and so does the character outside ASCII.
 _POSTGRESQL_VALUES: dict[tuple[int, str], Any] = {
     (1, 'f_uint2'): 32767,
     (1, 'f_uint4'): 2147483647,
-    (2, 'f_text'): 'line\nbreak, return\r, and degrees',
+    (2, 'f_text'): 'line\nbreak, return\r, nul and ° degrees',
 }
 
 #: What each brand's refusals say, by the test that provokes one, as a pattern.

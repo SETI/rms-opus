@@ -24,12 +24,18 @@ effect on a key a stored row already holds, in the same transactions.
 - A counter is advanced by ``UPDATE ... RETURNING`` the value set, and the cart is
   pointed at a generation by ``UPDATE ... FROM`` and ``DELETE ... USING``.
 
-Every row written into a ``c_upper`` or ``icu_level1`` column is checked first
-(`text_problem`): such a column's text must be ASCII, and a ``c_upper`` column's may not
-end in a space, since the collation each class has would otherwise compare it
-differently on the two brands. A value that breaks it fails the write before anything is
-sent, with an error naming the table, the column and the row. The classes are read from
-the table's columns' collations, which the layout gives by class.
+Every value written into an ASCII column, one whose schema gives it the ``ascii``
+``field_charset``, is checked first (`text_problem`): it must be ASCII, as MySQL's
+``ascii`` character set requires, and may not end in a space, since MySQL's ASCII
+collation ignores a trailing space when it compares and the column's ``"C"`` collation
+does not. A value that breaks either fails the write before anything is sent, with an
+error naming the table, the column and the row. No other text column is checked: MySQL
+stores any character in it too. The layout gives every ASCII column the class
+``c_upper``, and also a string-search column that is not ASCII, so the check reads the
+``c_upper`` columns from the table's collations and keeps those the table's packaged
+schema limits to ASCII (`opus_import.importdb.pg_layout.schema_files.
+packaged_ascii_columns`); a table the package ships no schema of that name for has every
+``c_upper`` column checked, since any of them may be an ASCII column.
 """
 
 from __future__ import annotations
@@ -41,18 +47,17 @@ from typing import TYPE_CHECKING, Any
 from opus_import import generations
 from opus_import.importdb.definition import packaged_table_definition
 from opus_import.importdb.errors import ImportDBError
-from opus_import.importdb.pg_layout.column_types import (
-    C_COLLATION_NAME,
-    ICU_LEVEL1_COLLATION,
-    ColumnClass,
+from opus_import.importdb.pg_layout.column_types import C_COLLATION_NAME, ColumnClass
+from opus_import.importdb.pg_layout.schema_files import (
+    described_table_layout,
+    packaged_ascii_columns,
 )
-from opus_import.importdb.pg_layout.schema_files import described_table_layout
 from opus_import.importdb.postgresql.connection import MAX_BOUND_PARAMETERS
 from opus_import.importdb.postgresql.keys import PostgreSQLKeys
 from opus_import.importdb.rows import INSERT_PACKET_ROWS
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from opus_import.importdb.super import DBRow
 
@@ -68,12 +73,6 @@ WRITE_COLUMNS_QUERY = (
     'WHERE n.nspname = %s AND c.relname = %s AND a.attnum > 0 AND NOT a.attisdropped '
     'ORDER BY a.attnum'
 )
-
-#: The text class each collation the layout gives a class's columns marks.
-TEXT_CLASS_BY_COLLATION: dict[str, ColumnClass] = {
-    C_COLLATION_NAME: ColumnClass.C_UPPER,
-    ICU_LEVEL1_COLLATION: ColumnClass.ICU_LEVEL1,
-}
 
 #: The type a conditional update casts a new value to before it compares it with the
 #: stored one, by the ``field_type`` the catalog reads the column back as, where the
@@ -95,30 +94,32 @@ class WriteColumns:
     """What a write checks of a table's columns.
 
     Attributes:
-        classes: The ``c_upper`` and ``icu_level1`` columns, with their class.
+        ascii_columns: The text columns whose values are checked (`text_problem`): the
+            ``c_upper`` columns the table's packaged schema limits to ASCII, or every
+            ``c_upper`` column of a table the package ships no schema of that name for; in
+            the table's order.
         identity: The identity column, or None when the table has none.
     """
 
-    classes: Mapping[str, ColumnClass]
+    ascii_columns: tuple[str, ...]
     identity: str | None
 
 
-def text_problem(column_class: ColumnClass, value: Any) -> str | None:
-    """Return what keeps a value out of a column of a text class, or None when it fits.
+def text_problem(value: Any) -> str | None:
+    """Return what keeps a value out of an ASCII column, or None when it fits.
 
     Parameters:
-        column_class: ``c_upper`` or ``icu_level1``.
         value: The value to be written; only text is checked.
 
     Returns:
-        Why the value does not fit -- a character outside ASCII, or, for ``c_upper``, a
-        space at its end -- or None.
+        Why the value does not fit -- a character outside ASCII, or a space at its end --
+        or None.
     """
     if not isinstance(value, str):
         return None
     if not value.isascii():
         return 'holds a character outside ASCII'
-    if column_class is ColumnClass.C_UPPER and value.endswith(' '):
+    if value.endswith(' '):
         return 'ends in a space'
     return None
 
@@ -184,8 +185,8 @@ class PostgreSQLWrites(PostgreSQLKeys):
             table_name: The table; ``obs_general`` is read as ``obs_general_rows``.
 
         Returns:
-            The table's text classes and identity column; none of either for a table the
-            schema lacks.
+            The table's checked text columns and identity column; none of either for a
+            table the schema lacks.
 
         Raises:
             ImportDBError: If the server rejects the query.
@@ -199,20 +200,23 @@ class PostgreSQLWrites(PostgreSQLKeys):
             'write_columns',
             [self.db_schema, generations.physical_table_name(table_name)],
         )
-        classes = {
-            str(name): TEXT_CLASS_BY_COLLATION[str(collation)]
+        limited = packaged_ascii_columns(table_name)
+        ascii_columns = tuple(
+            str(name)
             for name, collation, _identity in rows
-            if collation is not None and str(collation) in TEXT_CLASS_BY_COLLATION
-        }
+            if collation is not None
+            and str(collation) == C_COLLATION_NAME
+            and (limited is None or str(name) in limited)
+        )
         identity = next((str(name) for name, _collation, flag in rows if flag), None)
-        found = WriteColumns(classes=classes, identity=identity)
+        found = WriteColumns(ascii_columns=ascii_columns, identity=identity)
         self._write_columns_cache[table_name] = found
         return found
 
     def _check_text(
         self, table_name: str, rows: Sequence[DBRow], *, first: int = 0, total: int | None = None
     ) -> None:
-        """Refuse rows whose text a ``c_upper`` or ``icu_level1`` column cannot hold.
+        """Refuse rows whose text an ASCII column cannot hold.
 
         Parameters:
             table_name: The table the rows are for.
@@ -225,26 +229,26 @@ class PostgreSQLWrites(PostgreSQLKeys):
                 the table, the column, the class, the row's number in the write and the
                 value; logged.
         """
-        classes = self._write_columns(table_name).classes
-        if not classes:
+        ascii_columns = self._write_columns(table_name).ascii_columns
+        if not ascii_columns:
             return
         count = len(rows) if total is None else total
         for offset, row in enumerate(rows):
-            for column, column_class in classes.items():
+            for column in ascii_columns:
                 if column not in row:
                     continue
-                problem = text_problem(column_class, row[column])
+                problem = text_problem(row[column])
                 if problem is None:
                     continue
                 message = (
                     f'Row {first + offset + 1} of {count} written to "{table_name}": its '
-                    f'{column_class.value} column "{column}" {problem}: {row[column]!r}'
+                    f'{ColumnClass.C_UPPER.value} column "{column}" {problem}: {row[column]!r}'
                 )
                 self._log_failure(message)
                 raise ImportDBError(message)
 
     def _check_assigned(self, table_name: str, row: DBRow) -> None:
-        """Refuse an update whose text a ``c_upper`` or ``icu_level1`` column cannot hold.
+        """Refuse an update whose text an ASCII column cannot hold.
 
         Parameters:
             table_name: The table.
@@ -327,7 +331,7 @@ class PostgreSQLWrites(PostgreSQLKeys):
             row: The values to write, keyed by column name.
 
         Raises:
-            ImportDBError: If a value does not fit its text column's class, or the server
+            ImportDBError: If a value does not fit its ASCII column, or the server
                 rejects the statement.
         """
         with self._operation('insert_row'):
@@ -372,7 +376,7 @@ class PostgreSQLWrites(PostgreSQLKeys):
             rows: The packet's rows.
 
         Raises:
-            ImportDBError: If a value does not fit its text column's class, or the server
+            ImportDBError: If a value does not fit its ASCII column, or the server
                 rejects the statement.
         """
         self._check_text(table_name, rows)
@@ -395,7 +399,7 @@ class PostgreSQLWrites(PostgreSQLKeys):
             rows: The rows, all with the same columns; none writes nothing.
 
         Raises:
-            ImportDBError: If a value does not fit its text column's class, or the server
+            ImportDBError: If a value does not fit its ASCII column, or the server
                 rejects the statement.
         """
         if len(rows) == 0:
@@ -460,7 +464,7 @@ class PostgreSQLWrites(PostgreSQLKeys):
             row: The values to write, keyed by column name.
 
         Raises:
-            ImportDBError: If a value does not fit its text column's class, the table has
+            ImportDBError: If a value does not fit its ASCII column, the table has
                 no one conflict target, or the server rejects the statement.
         """
         with self._operation('upsert_row'):
@@ -486,7 +490,7 @@ class PostgreSQLWrites(PostgreSQLKeys):
             rows: The packet's rows.
 
         Raises:
-            ImportDBError: If a value does not fit its text column's class, the table has
+            ImportDBError: If a value does not fit its ASCII column, the table has
                 no one conflict target, or the server rejects the statement.
         """
         self._check_text(table_name, rows)

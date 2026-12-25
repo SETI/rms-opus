@@ -50,6 +50,7 @@ from opus_import.importdb.pg_layout.schema_files import (
     described_table_layout,
     key_foreign_key,
     key_indexes,
+    packaged_ascii_columns,
 )
 from opus_import.importdb.pg_layout.statements import (
     create_statements,
@@ -539,6 +540,34 @@ def test_a_type_no_rule_maps_is_refused() -> None:
     ]
     with pytest.raises(LayoutModelError, match=r't\.id: no rule maps field_type uint16'):
         described_table('t', schema)
+
+
+@pytest.mark.parametrize(
+    ('table_name', 'expected'),
+    [
+        (
+            'obs_pds',
+            {
+                'opus_id',
+                'bundle_id',
+                'data_set_id',
+                'product_id',
+                'primary_lid',
+                'primary_filespec',
+            },
+        ),
+        ('obs_general', {'opus_id', 'bundle_id'}),
+        ('param_info', set()),
+        ('param_info__new', None),
+    ],
+)
+def test_a_packaged_schema_names_its_ascii_columns(
+    table_name: str, expected: set[str] | None
+) -> None:
+    """The text columns of ``field_charset`` ``ascii``, not a string-search column that is
+    not ASCII (``obs_pds.note``); None for a name no schema is packaged under."""
+    found = packaged_ascii_columns(table_name)
+    assert (None if found is None else set(found)) == expected
 
 
 # A table's keys, as the import creates and builds them.

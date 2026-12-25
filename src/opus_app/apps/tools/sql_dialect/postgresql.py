@@ -376,10 +376,10 @@ class PostgreSQLDialect(SQLDialect):
     def search_comparable(self, text: str, *, equality: bool) -> str:
         """Return the ASCII text the collation ``utf8mb4_0900_ai_ci`` finds the caller's equal to.
 
-        The column holds ASCII text alone, so each character of the caller's text either
-        has an ASCII form the collation calls equal to it or matches no stored
-        character; such a character becomes `_UNMATCHED_CHARACTER`, which is not ASCII and
-        so is in no stored value. Case is left as it is: the comparison ignores it.
+        The stored value is compared as it is, so the text is folded to what an ASCII
+        value can equal: each character of the caller's text either has an ASCII form the
+        collation calls equal to it or becomes `_UNMATCHED_CHARACTER`, which no ASCII
+        value holds. Case is left as it is: the comparison ignores it.
 
         For ``=`` (the collation compares whole strings by their weights) a character
         is decomposed by compatibility (NFKD), its combining marks dropped, and each
@@ -415,10 +415,10 @@ class PostgreSQLDialect(SQLDialect):
     def text_equal(self, column_sql: str, text: str | None, *, pad_space: bool) -> Fragment:
         """Return ``upper(<column>) = upper(%s COLLATE "C")``, its trailing spaces dropped if padded.
 
-        The stored values hold no trailing space, so dropping the text's ignores trailing
-        spaces, as the comparison of an ASCII column does; ``upper()`` on both sides, under
-        ``COLLATE "C"`` (`_PARAMETER_COLLATION`), ignores the case of ASCII letters, which
-        is all the text holds. The ``upper(<column>)`` index serves the condition. A NUL
+        An ASCII column's values hold no trailing space, so dropping the text's ignores
+        trailing spaces, as the comparison of an ASCII column does; ``upper()`` on both
+        sides, under ``COLLATE "C"`` (`_PARAMETER_COLLATION`), ignores the case of ASCII
+        letters alone. The ``upper(<column>)`` index serves the condition. A NUL
         in the text is bound as the replacement character (`_bindable`).
         """
         if text is not None:

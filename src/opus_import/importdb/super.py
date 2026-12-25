@@ -583,8 +583,10 @@ class ImportDBSuper(ImportDBIndexBuild):
     def like_ignoring_case(self, column: str) -> str:
         """Return the test that a text column matches a ``LIKE`` pattern, ignoring case.
 
-        The column's text is ASCII. The pattern's ``%`` and ``_`` match as ``LIKE``'s
-        do, and a backslash escapes the character after it.
+        The pattern's ``%`` and ``_`` match as ``LIKE``'s do, and a backslash escapes the
+        character after it. The brands agree where the pattern and the values are ASCII;
+        where either holds a letter outside ASCII, MySQL's collation of a free-text
+        column ignores its accents and PostgreSQL's comparison does not.
 
         Parameters:
             column: The column, quoted.

@@ -19,9 +19,11 @@ declares for a query a step writes itself. Its forms differ from MySQL's
 - Text compared without case is compared by ``upper()`` under ``"C"``. MySQL's schema
   collations ignore case; the application layout gives an ASCII column the collation
   ``"C"``, which does not, and any other text column a nondeterministic collation,
-  which ``LIKE`` refuses. Every text column's value is ASCII and a ``c_upper`` column's
-  ends in no space (`opus_import.importdb.postgresql.writes.text_problem`), so
-  ``upper()`` under ``"C"`` equates, groups and orders it without regard to case.
+  which ``LIKE`` refuses. An ASCII column's value is ASCII and ends in no space
+  (`opus_import.importdb.postgresql.writes.text_problem`), so ``upper()`` under ``"C"``
+  equates, groups and orders it as MySQL's ``ascii_general_ci`` does. A free-text
+  value, which may hold any character, is matched by its upper case byte by byte, so an
+  accent counts where MySQL's ``utf8mb4_0900_ai_ci`` ignores it.
 - An integer column's largest value is its type's in the PostgreSQL layout
   (`opus_import.importdb.pg_layout.column_types.INTEGER_LIMITS`), which is signed:
   ``mult.id`` holds up to 32,767 and ``obs_general.id`` up to 2,147,483,647.
@@ -111,8 +113,8 @@ class PostgreSQLQueries(PostgreSQLSessions):
     def like_ignoring_case(self, column: str) -> str:
         """Return ``upper(<column>) COLLATE "C" LIKE upper(%s)``.
 
-        ``upper()`` changes ASCII letters alone, so the pattern's escapes keep their
-        meaning.
+        ``upper()`` leaves a backslash, ``%`` and ``_`` as they are, so the pattern's
+        escapes keep their meaning.
 
         Parameters:
             column: The column, quoted.

@@ -5,9 +5,10 @@
 (<columns>) FROM STDIN`` in the text format, its rows written through psycopg's copy
 API, so that each value is dumped by the connection's own adapters, as a statement's
 parameter is (`opus_import.importdb.postgresql.connection.CopyRows`). Before a chunk is
-sent its text is checked (`opus_import.importdb.postgresql.writes.text_problem`): a value
-a ``c_upper`` or ``icu_level1`` column cannot hold fails the load, naming the table, the
-column and the row, with nothing of the chunk sent.
+sent the values of its ASCII columns are checked
+(`opus_import.importdb.postgresql.writes.text_problem`): a value an ASCII column cannot
+hold fails the load, naming the table, the column and the row, with nothing of the chunk
+sent.
 
 Nothing refuses ``COPY ... FROM STDIN`` that would leave ``INSERT`` statements working:
 it needs no file on the server, no setting and no privilege beyond ``INSERT``. So the
@@ -93,7 +94,7 @@ class PostgreSQLCopyLoad(PostgreSQLReads):
             end: One past its last row.
 
         Raises:
-            ImportDBError: If a value does not fit its text column's class, before
+            ImportDBError: If a value does not fit its ASCII column, before
                 anything is sent; if the server rejects the load; or if it stored a
                 number of rows other than the chunk's. The transaction is rolled back
                 first, unless `transaction` holds it.

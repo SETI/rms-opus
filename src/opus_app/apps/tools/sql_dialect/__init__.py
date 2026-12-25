@@ -27,16 +27,19 @@ without regard to accents; each brand does this by its own means. On MySQL an AS
 column's collation ignores case and trailing spaces, and the string-search columns that
 are not ASCII have the collation ``utf8mb4_0900_ai_ci``, which ignores case and accents.
 On PostgreSQL every such column (every ASCII column and every string-search column) is
-``COLLATE "C"`` and holds ASCII text alone, with no trailing space, and has its btree
-index on ``upper(column)``; the dialect compares through ``upper()``, matches patterns on
-``upper()`` of both sides, gives the caller's text ``COLLATE "C"`` so that the database's
-default collation plays no part, sorts by ``upper(column)`` before the column, runs
-regular expressions with ``~*`` after translating them (`opus_app.apps.tools.icu_regex`),
+``COLLATE "C"`` and has its btree index on ``upper(column)``, and an ASCII column holds
+ASCII text alone, with no trailing space; the dialect compares through ``upper()``,
+matches patterns on ``upper()`` of both sides, gives the caller's text ``COLLATE "C"`` so
+that the database's default collation plays no part, sorts by ``upper(column)`` before
+the column, runs regular expressions with ``~*`` after translating them
+(`opus_app.apps.tools.icu_regex`),
 and folds a caller's text for a column that is not ASCII toward the ASCII text
 ``utf8mb4_0900_ai_ci`` finds it equal to
-(`opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect.search_comparable`). A
-number, a JSON value or a mult field's text column is matched through its text
-(`opus_app.apps.tools.sql_dialect.base.SQLDialect.text_form`): MySQL converts it to text
+(`opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect.search_comparable`). The
+stored value is not folded, and ``upper()`` under ``"C"`` changes ASCII letters alone, so
+a letter outside ASCII stored in a string-search column keeps its accent and its case on
+PostgreSQL. A number, a JSON value or a mult field's text column is matched through its
+text (`opus_app.apps.tools.sql_dialect.base.SQLDialect.text_form`): MySQL converts it to text
 where a pattern is compared with it, and PostgreSQL's dialect casts it to text.
 
 A dialect also recognizes the brand's errors (a statement out of time, a lock wait that

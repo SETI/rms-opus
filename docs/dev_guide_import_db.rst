@@ -664,14 +664,17 @@ form that selects, counts and orders the same rows on it:
      - The column's type in the application layout, which is signed: 32,767 for
        ``mult.id``
 
-A step equates and groups text without regard to case, and orders an ASCII column with
-``_`` after every letter. On MySQL the schema's collations do it -- ``utf8mb4_0900_ai_ci``,
-and ``ascii_general_ci`` for an ASCII column -- so the methods pass a column as it is.
-On PostgreSQL the application layout compares an ASCII column byte by byte and any other
+A step equates and groups an ASCII column's text without regard to case, orders it with
+``_`` after every letter, and matches a text column with a ``LIKE`` pattern without
+regard to case. On MySQL the schema's collations do it -- ``utf8mb4_0900_ai_ci``, and
+``ascii_general_ci`` for an ASCII column -- so the methods pass a column as it is. On
+PostgreSQL the application layout compares an ASCII column byte by byte and any other
 text column with a nondeterministic collation, which ``LIKE`` refuses, so the methods
-read ``upper()`` of the text under ``"C"``: every value is ASCII and none in an ASCII
-column ends in a space, so that equates and groups text without regard to case and
-orders it with ``_`` after every letter. A step names no brand: the methods are the
+read ``upper()`` of the text under ``"C"``. An ASCII column's value is ASCII and ends in
+no space, so that equates and groups it as ``ascii_general_ci`` does and orders it with
+``_`` after every letter. A free-text value may hold any character, and a pattern is
+matched with its upper case byte by byte, so an accent counts on PostgreSQL where
+``utf8mb4_0900_ai_ci`` ignores it on MySQL. A step names no brand: the methods are the
 whole of what differs.
 
 .. _dev_guide_import_db_definition:
@@ -775,7 +778,9 @@ schemas into that description. It sends nothing to a server.
     the brand, which creates a table at a time, it lays one table out in the application
     layout, and says which of the layout's indexes, twins and foreign keys stand for
     each key :mod:`opus_import.table_keys` names, so that the brand creates and keys a
-    table with exactly the objects the whole schema's layout gives it.
+    table with exactly the objects the whole schema's layout gives it. It names, too,
+    the columns a packaged schema limits to ASCII, which the brand's writes hold to
+    ASCII (:func:`~opus_import.importdb.pg_layout.schema_files.packaged_ascii_columns`).
 
 .. _dev_guide_import_db_statements:
 
@@ -1489,15 +1494,18 @@ the largest id and restarts the identity in one transaction that locks the table
 so that no row is inserted between the two.
 
 **Text written.** Before any row is sent, and before an update sends the values it
-assigns, the text is checked against the class of each column it fills
-(:func:`~opus_import.importdb.postgresql.writes.text_problem`): a ``c_upper`` or
-``icu_level1`` column holds ASCII alone, and a ``c_upper`` column no value that ends in a
-space, since ``"C"`` compares a trailing space that a MySQL collation ignores, and the
-two brands would compare such text differently. A value
-that breaks either fails the write, logged, naming the table, the column, its class and
-the row's number in the write, and nothing of the write is sent. The classes are read
-once a table from the collations of its columns, and read again whenever the catalog's
-cache of the table is cleared.
+assigns, the text bound for an ASCII column is checked
+(:func:`~opus_import.importdb.postgresql.writes.text_problem`): it holds ASCII alone, as
+MySQL's ``ascii`` character set does, and no value that ends in a space, since ``"C"``
+compares a trailing space that ``ascii_general_ci`` ignores. A value that breaks either
+fails the write, logged, naming the table, the column, its class and the row's number in
+the write, and nothing of the write is sent. A free-text column, of either class, takes
+any text, as ``utf8mb4`` does on MySQL. The ASCII columns are the ``c_upper`` columns,
+read once a table from the collations of its columns, that the table's packaged schema
+limits to ASCII
+(:func:`~opus_import.importdb.pg_layout.schema_files.packaged_ascii_columns`); a table no
+packaged schema is named for has every ``c_upper`` column checked. They are read again
+whenever the catalog's cache of the table is cleared.
 
 **What a caller can see differ between the brands.** A packet of upserts holding one key
 twice fails on PostgreSQL, where MySQL takes the later row; a keeping insert takes no

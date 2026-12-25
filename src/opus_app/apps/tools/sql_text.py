@@ -27,9 +27,10 @@ def search_comparable(text: str, *, equality: bool) -> str:
 
     A string search of such a column ignores accents and case, as the collation
     ``utf8mb4_0900_ai_ci`` weighs them. On MySQL that is the column's collation, and the
-    text is bound as it is. On PostgreSQL the column holds ASCII text alone, and the text
-    is folded toward the ASCII text that collation finds it equal to
-    (`opus_app.apps.tools.sql_dialect.PostgreSQLDialect.search_comparable`).
+    text is bound as it is. On PostgreSQL the column is compared byte by byte through
+    ``upper()``, and the text is folded toward the ASCII text that collation finds it
+    equal to (`opus_app.apps.tools.sql_dialect.PostgreSQLDialect.search_comparable`); the
+    stored value is not folded.
 
     Parameters:
         text: The text the caller gave, before any escaping.

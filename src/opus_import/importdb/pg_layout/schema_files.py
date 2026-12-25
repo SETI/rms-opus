@@ -24,7 +24,8 @@ keys it: `described_table_layout` gives a table its place in the application lay
 mult field's text column the type of the packaged ``mult.id``, and `key_indexes`,
 `key_foreign_key` and `created_layout` say which of the layout's objects stand for the
 keys `opus_import.table_keys` names, so that a table is created and keyed with exactly
-the objects `described_schema_layout` lays out.
+the objects `described_schema_layout` lays out. `packaged_ascii_columns` names the columns
+a table's packaged schema limits to ASCII, which the brand's writes hold to it.
 """
 
 from __future__ import annotations
@@ -36,7 +37,12 @@ import re
 from typing import TYPE_CHECKING
 
 from opus_import import generations
-from opus_import.importdb.definition import TABLE_SCHEMA_DIR, UniqueConstraint, table_definition
+from opus_import.importdb.definition import (
+    TABLE_SCHEMA_DIR,
+    UniqueConstraint,
+    packaged_table_definition,
+    table_definition,
+)
 from opus_import.importdb.pg_layout.column_types import MULT_TABLE, search_role
 from opus_import.importdb.pg_layout.layout import mult_id_type, schema_layout, table_layout
 from opus_import.importdb.pg_layout.model import (
@@ -316,6 +322,32 @@ def packaged_mult_id_type() -> str | None:
         return None
     mult_schema = json.loads(path.read_text(encoding='utf-8'))
     return mult_id_type([described_table(MULT_TABLE, mult_schema)])
+
+
+@functools.cache
+def packaged_ascii_columns(table_name: str) -> frozenset[str] | None:
+    """Return the columns the packaged schema of a table limits to ASCII.
+
+    Parameters:
+        table_name: The table, as the import names it (``obs_general`` for
+            ``obs_general_rows``).
+
+    Returns:
+        The names of the text columns whose ``field_charset`` is `ASCII_CHARSET`; None
+        when the package ships no schema of that name.
+
+    Raises:
+        LayoutModelError: For a ``field_type`` or a ``field_charset`` no rule maps
+            (`described_column`).
+    """
+    definition = packaged_table_definition(table_name)
+    if definition is None:
+        return None
+    return frozenset(
+        column.name
+        for column in definition.columns
+        if described_column(table_name, column).ascii_only
+    )
 
 
 def described_table_layout(definition: TableDefinition) -> TableLayout:

@@ -13,11 +13,12 @@ What is checked is what a unit test against a stand-in cannot say: that each val
 comes back as it went in, that a conflict has the same effect and a write the same
 count, that a write of more values than PostgreSQL binds in one statement -- packets of
 a wide table's rows, a chunk of ids -- is written whole, that the cart follows an OPUS id
-differing only in case, that a bulk load stores every class of column and is refused text its column
-cannot hold, that rows load parent first where the server checks foreign keys while
-they load, that a streamed read returns every row, that a row lock holds across
-connections, that sessions carry over between schemas, and that a duplicate key inside
-a transaction leaves the connection usable.
+differing only in case, that a bulk load stores every class of column and is refused text
+an ASCII column cannot hold, that every write path stores free text outside ASCII and is
+refused it in an ASCII column, that rows load parent first where the server checks
+foreign keys while they load, that a streamed read returns every row, that a row lock
+holds across connections, that sessions carry over between schemas, and that a duplicate
+key inside a transaction leaves the connection usable.
 """
 
 from __future__ import annotations
@@ -41,7 +42,9 @@ from opus_import.context import ImportContext
 from opus_import.generations import GenerationState
 from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 from opus_import.importdb.errors import ImportDBError
+from opus_import.importdb.mysql import BULK_LOAD_PATH_FILE
 from opus_import.importdb.postgresql.connection import MAX_BOUND_PARAMETERS
+from opus_import.importdb.postgresql.copy_load import BULK_LOAD_PATH_COPY
 from opus_import.importdb.rows import INSERT_PACKET_ROWS
 from opus_import.schema_version import SCHEMA_STATE_READY, SCHEMA_VERSION
 from opus_import.steps import do_duplicate_ids, do_import_index, do_import_tables
@@ -516,10 +519,9 @@ def test_a_bulk_load_stores_every_class_of_column(db: ImportDBSuper) -> None:
     [
         ('code', 'É', 'c_upper column "code" holds a character outside ASCII'),
         ('code', 'AB ', 'c_upper column "code" ends in a space'),
-        ('name', 'Ío', 'icu_level1 column "name" holds a character outside ASCII'),
     ],
 )
-def test_postgresql_refuses_text_its_column_class_cannot_hold(
+def test_postgresql_refuses_text_an_ascii_column_cannot_hold(
     credentials: DatabaseCredentials,
     db: ImportDBSuper,
     column: str,
@@ -528,7 +530,10 @@ def test_postgresql_refuses_text_its_column_class_cannot_hold(
 ) -> None:
     """The load fails naming the row and the column, and its chunk stores nothing."""
     if not _is_postgresql(credentials):
-        pytest.skip('MySQL compares such text as its collation does')
+        pytest.skip(
+            "MySQL's server refuses a character outside ASCII itself, and stores a trailing "
+            'space, which its ASCII collation ignores'
+        )
     db.create_table('kinds', _KINDS, ignore_if_exists=False)
     db.transaction_rows = 2
     rows = [{'id': 1, column: 'ok'}, {'id': 2, column: 'ok'}, {'id': 3, column: value}]
@@ -551,6 +556,100 @@ def test_postgresql_refuses_an_update_assigning_text_its_column_class_cannot_hol
     with pytest.raises(ImportDBError, match='its c_upper column "code" ends in a space'):
         getattr(db, method)('kinds', {'code': 'AB '}, f'{q("id")} = %s', [1])
     assert _rows(db, f'{q("code")} FROM {q("kinds")}') == [('OK',)]
+
+
+# Free text, and the ASCII columns beside it.
+
+#: A value of free text: letters outside ASCII, a character outside the Basic Multilingual
+#: Plane, a symbol, and a trailing space.
+_FREE_TEXT = 'Sánchez, Ío, \U0001d6fc and 5 °C '
+
+#: A value an ASCII column cannot hold.
+_NOT_ASCII = 'co-iss-ñ1460960653'
+
+#: Each packaged table written below: the column identifying its row, and a row of every
+#: column it requires, all ASCII.
+_FREE_TEXT_TABLES: dict[str, tuple[str, dict[str, Any]]] = {
+    'table_names': ('id', {'id': 1, 'table_name': 'obs_pds', 'label': 'PDS', 'disp_order': 1}),
+    'obs_pds': (
+        'obs_general_id',
+        {
+            'obs_general_id': 1,
+            'opus_id': 'co-iss-n1460960653',
+            'bundle_id': 'COISS_2001',
+            'primary_filespec': 'COISS_2001/data/N1460960653_1.IMG',
+            'note': 'none',
+        },
+    ),
+}
+
+#: What each brand's refusal of `_NOT_ASCII` in ``obs_pds.opus_id`` says, as a pattern.
+_NOT_ASCII_REFUSALS = {
+    'MYSQL': r'Incorrect string value',
+    'POSTGRESQL': (
+        r'Row 1 of 1 written to "obs_pds": its c_upper column "opus_id" holds a character '
+        r'outside ASCII'
+    ),
+}
+
+#: The bulk-load path each brand takes when its server allows the fast one.
+_FAST_BULK_LOAD_PATHS = {'MYSQL': BULK_LOAD_PATH_FILE, 'POSTGRESQL': BULK_LOAD_PATH_COPY}
+
+#: The write paths a value is written by below.
+_WRITE_PATHS = ['insert_rows', 'bulk_load_rows', 'upsert_rows', 'update_row']
+
+
+def _write(db: ImportDBSuper, path: str, table: str, values: dict[str, Any]) -> None:
+    """Write `_FREE_TEXT_TABLES`' row of a table, with `values` over it, by one path.
+
+    ``update_row`` inserts the row as it is first, then assigns `values` to it.
+    """
+    key, base = _FREE_TEXT_TABLES[table]
+    row = {**base, **values}
+    if path == 'insert_rows':
+        db.insert_rows(table, [row])
+    elif path == 'bulk_load_rows':
+        db.bulk_load_rows(table, [row])
+    elif path == 'upsert_rows':
+        db.upsert_rows(table, key, [row])
+    else:
+        db.insert_rows(table, [base])
+        db.update_row(table, values, f'{db.quote_identifier(key)} = %s', [base[key]])
+
+
+@pytest.mark.parametrize('path', _WRITE_PATHS)
+@pytest.mark.parametrize(
+    ('table', 'column'),
+    [
+        pytest.param('table_names', 'label', id='icu_level1'),
+        pytest.param('obs_pds', 'note', id='c_upper'),
+    ],
+)
+def test_free_text_outside_ascii_is_stored_as_it_is(
+    credentials: DatabaseCredentials, db: ImportDBSuper, table: str, column: str, path: str
+) -> None:
+    """A text column that is not ASCII by its schema, of either PostgreSQL class, stores
+    the value by every write path and reads it back equal, on both brands."""
+    db.create_table(table, _packaged(table), ignore_if_exists=False)
+    assert db.bulk_load_path == _FAST_BULK_LOAD_PATHS[credentials.brand.upper()]
+    _write(db, path, table, {column: _FREE_TEXT})
+    q = db.quote_identifier
+    assert _rows(db, f'{q(column)} FROM {q(table)}') == [(_FREE_TEXT,)]
+
+
+@pytest.mark.parametrize('path', _WRITE_PATHS)
+def test_an_ascii_column_refuses_text_outside_ascii(
+    credentials: DatabaseCredentials, db: ImportDBSuper, path: str
+) -> None:
+    """``obs_pds.opus_id`` refuses what ``obs_pds.note`` stores, by every write path, on
+    both brands, and the stored rows are as they were."""
+    db.create_table('obs_pds', _packaged('obs_pds'), ignore_if_exists=False)
+    pattern = _NOT_ASCII_REFUSALS[credentials.brand.upper()]
+    with pytest.raises(ImportDBError, match=pattern):
+        _write(db, path, 'obs_pds', {'opus_id': _NOT_ASCII})
+    q = db.quote_identifier
+    stored = [(_FREE_TEXT_TABLES['obs_pds'][1]['opus_id'],)] if path == 'update_row' else []
+    assert _rows(db, f'{q("opus_id")} FROM {q("obs_pds")}') == stored
 
 
 def _sink_context(db: ImportDBSuper) -> ImportContext:

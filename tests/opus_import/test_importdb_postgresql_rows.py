@@ -5,8 +5,9 @@ the statements of one operation, their parameters, their order and their commits
 inserts, upserts and their conflict targets, updates and the rows they count, counters
 and the cart, deletes, reads whole and streamed, the junction comparison, row locks, the
 bulk load's ``COPY`` and the bytes it writes for each type of value, the text check that
-refuses a value before anything is sent, and the sessions carried over from another
-schema. What a write checks of a table's columns is read from the catalog first, once.
+refuses a value of an ASCII column before anything is sent, and the sessions carried over
+from another schema. What a write checks of a table's columns is read from the catalog
+first, once.
 """
 
 from __future__ import annotations
@@ -29,7 +30,6 @@ from opus_import.importdb.definition import (
     table_definition,
 )
 from opus_import.importdb.errors import ImportDBError
-from opus_import.importdb.pg_layout.column_types import ColumnClass
 from opus_import.importdb.pg_layout.schema_files import described_table_layout
 from opus_import.importdb.postgresql import catalog, reads, writes
 from opus_import.importdb.postgresql.connection import MAX_BOUND_PARAMETERS, CopyRows
@@ -46,9 +46,9 @@ from ._pg_standin import (
 
 psycopg = pytest.importorskip('psycopg')
 
-#: What the catalog says of the test table ``t``: a key, a ``c_upper`` column, an
-#: ``icu_level1`` one and an integer, for `catalog.COLUMNS_QUERY` and
-#: `writes.WRITE_COLUMNS_QUERY`.
+#: What the catalog says of the test table ``t``, which has no packaged schema: a key, a
+#: ``c_upper`` column, an ``icu_level1`` one and an integer, for `catalog.COLUMNS_QUERY`
+#: and `writes.WRITE_COLUMNS_QUERY`.
 _T_COLUMNS = [
     ('id', None, True, 'integer', 'b'),
     ('code', None, False, 'character varying(20)', 'b'),
@@ -74,6 +74,20 @@ def _cursor_events(cmd: str, params: Any) -> list[str]:
     return ['open', f'execute {cmd} {params}', 'close', 'commit']
 
 
+#: What the catalog says of some of the packaged ``obs_pds``'s columns: the key, an ASCII
+#: string-search column and one that is not ASCII, both ``c_upper``.
+_OBS_PDS_COLUMNS = [
+    ('obs_general_id', None, True, 'integer', 'b'),
+    ('opus_id', None, True, 'character varying(50)', 'b'),
+    ('note', None, False, 'character varying(255)', 'b'),
+]
+_OBS_PDS_WRITE_COLUMNS = [
+    ('obs_general_id', None, False),
+    ('opus_id', 'C', False),
+    ('note', 'C', False),
+]
+
+
 def _t_conn(**kwargs: Any) -> Connection:
     """Return a stand-in whose catalog describes the table ``t``."""
     answers = {
@@ -82,6 +96,20 @@ def _t_conn(**kwargs: Any) -> Connection:
         **kwargs.pop('answers', {}),
     }
     return Connection(answers, **kwargs)
+
+
+def _obs_pds_conn() -> Connection:
+    """Return a stand-in whose catalog describes some columns of ``obs_pds``."""
+    return Connection(
+        {
+            catalog.COLUMNS_QUERY: _OBS_PDS_COLUMNS,
+            writes.WRITE_COLUMNS_QUERY: _OBS_PDS_WRITE_COLUMNS,
+        }
+    )
+
+
+#: Each stand-in, by the table its catalog describes.
+_TABLE_CONNS = {'t': _t_conn, 'obs_pds': _obs_pds_conn}
 
 
 # The stand-in.
@@ -543,22 +571,30 @@ def test_a_row_lock_skips_a_row_another_session_holds(monkeypatch: pytest.Monkey
             'Row 1 of 1 written to "t": its c_upper column "code" ends in a space: \'A \'',
         ),
         (
-            {'id': 1, 'name': 'Io\u0301'},
-            'Row 1 of 1 written to "t": its icu_level1 column "name" holds a character '
-            "outside ASCII: 'Io\u0301'",
+            {'obs_general_id': 1, 'opus_id': 'co-iss-ñ1'},
+            'Row 1 of 1 written to "obs_pds": its c_upper column "opus_id" holds a '
+            "character outside ASCII: 'co-iss-ñ1'",
         ),
     ],
 )
-def test_text_a_column_class_cannot_hold_is_refused_before_anything_is_sent(
+def test_text_an_ascii_column_cannot_hold_is_refused_before_anything_is_sent(
     monkeypatch: pytest.MonkeyPatch, row: dict[str, Any], message: str
 ) -> None:
-    """The error names the table, the column, its class and the row; nothing is sent."""
+    """The error names the table, the column, its class and the row; nothing is sent.
+
+    A ``c_upper`` column of a table with no packaged schema is held to ASCII, and one a
+    packaged schema limits to ASCII is.
+    """
+    table = 't' if 'id' in row else 'obs_pds'
     logger = Logger()
-    db, conn = open_brand(monkeypatch, _t_conn(), logger=logger)
+    db, conn = open_brand(monkeypatch, _TABLE_CONNS[table](), logger=logger)
     with pytest.raises(ImportDBError) as raised:
-        db.insert_row('t', row)
+        db.insert_row(table, row)
     assert str(raised.value) == message
-    assert conn.events == _T_CATALOG_EVENTS
+    assert conn.events == [
+        *query_events(catalog.COLUMNS_QUERY, [SCHEMA, table]),
+        *query_events(writes.WRITE_COLUMNS_QUERY, [SCHEMA, table]),
+    ]
     assert ('fatal', message) in logger.messages
 
 
@@ -577,13 +613,38 @@ def test_an_update_assigning_text_a_column_class_cannot_hold_is_refused_before_i
     assert ('fatal', message) in logger.messages
 
 
-def test_an_icu_level1_value_may_end_in_a_space(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only a c_upper column's text may not end in one."""
-    db, conn = open_brand(monkeypatch, _t_conn())
-    db.insert_row('t', {'id': 1, 'name': 'Io '})
+#: Free text: a column of each text class that is not ASCII by its schema, and a value
+#: outside ASCII ending in a space, which each is sent as it is.
+_FREE_TEXT = [
+    pytest.param('t', 'id', 'name', 'Io\u0301 ', id='icu_level1'),
+    pytest.param('obs_pds', 'obs_general_id', 'note', 'Sánchez °C ', id='c_upper'),
+]
+
+
+@pytest.mark.parametrize(('table', 'key', 'column', 'value'), _FREE_TEXT)
+def test_free_text_is_inserted_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, table: str, key: str, column: str, value: str
+) -> None:
+    """Neither a character outside ASCII nor a trailing space is refused."""
+    db, conn = open_brand(monkeypatch, _TABLE_CONNS[table]())
+    row = dict(sorted({key: 1, column: value}.items()))
+    db.insert_row(table, row)
+    listed = ','.join(f'"{name}"' for name in row)
     assert conn.events[-4:] == statement_events(
-        'INSERT INTO "t" ("id","name") VALUES (%s,%s)', [1, 'Io ']
+        f'INSERT INTO "{table}" ({listed}) VALUES (%s,%s)', list(row.values())
     )
+
+
+@pytest.mark.parametrize(('table', 'key', 'column', 'value'), _FREE_TEXT)
+def test_free_text_is_copied_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, table: str, key: str, column: str, value: str
+) -> None:
+    """The bulk load sends the value's UTF-8 bytes."""
+    db, conn = open_brand(monkeypatch, _TABLE_CONNS[table]())
+    db.bulk_load_rows(table, [{key: 1, column: value}])
+    fields = [text for _name, text in sorted({key: '1', column: value}.items())]
+    written = ('\t'.join(fields) + '\n').encode()
+    assert f'write_row {written!r}' in conn.events
 
 
 @pytest.mark.parametrize(
@@ -591,7 +652,25 @@ def test_an_icu_level1_value_may_end_in_a_space(monkeypatch: pytest.MonkeyPatch)
 )
 def test_only_text_is_checked(value: Any) -> None:
     """A value that is not text is the column type's to judge."""
-    assert writes.text_problem(ColumnClass.C_UPPER, value) is None
+    assert writes.text_problem(value) is None
+
+
+@pytest.mark.parametrize(
+    ('value', 'problem'),
+    [
+        ('VGISS_6210', None),
+        ('', None),
+        (' VG', None),
+        ('VGÍSS', 'holds a character outside ASCII'),
+        ('VG ', 'ends in a space'),
+        ('VGÍ ', 'holds a character outside ASCII'),
+    ],
+)
+def test_an_ascii_columns_text_is_ascii_without_a_trailing_space(
+    value: str, problem: str | None
+) -> None:
+    """A character outside ASCII is reported before a trailing space."""
+    assert writes.text_problem(value) == problem
 
 
 # The bulk load.

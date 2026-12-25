@@ -48,9 +48,8 @@ _ASCII_LETTERS = {
 }
 
 #: The character a caller's character with no ASCII form becomes in
-#: `PostgreSQLDialect.search_comparable`: the replacement character, which no column
-#: holding ASCII text alone holds, so text with it equals no value and a pattern with it
-#: matches none.
+#: `PostgreSQLDialect.search_comparable`: the replacement character, which no ASCII
+#: value holds, so text with it equals no ASCII value and a pattern with it matches none.
 _UNMATCHED_CHARACTER = '\ufffd'
 
 #: The table that puts ASCII letters, and nothing else, in upper case.

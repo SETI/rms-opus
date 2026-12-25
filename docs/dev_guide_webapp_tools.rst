@@ -608,9 +608,9 @@ letters: ``ø`` for ``o``, ``æ`` for ``ae``, ``ß`` for ``ss``. A ``LIKE`` patt
 compared one character with one character, so in a pattern a character stands only for a
 single ASCII character: ``ü`` for ``u`` and ``ø`` for ``o``, but ``ß`` and ``æ`` for
 none. On MySQL the value is the caller's text unchanged, since the column's
-``utf8mb4_0900_ai_ci`` collation makes these comparisons itself. On PostgreSQL every
-string-search column holds ASCII text alone
-(:ref:`the application layout <dev_guide_import_db_pg_layout>`), so the text is folded
+``utf8mb4_0900_ai_ci`` collation makes these comparisons itself, on the stored value
+too. On PostgreSQL the column is ``COLLATE "C"``
+(:ref:`the application layout <dev_guide_import_db_pg_layout>`), and the text is folded
 to ASCII: for equality a character is decomposed by compatibility and its combining marks
 dropped, and what remains outside ASCII becomes the ASCII letters it is taken for
 (``ø`` as ``o``, ``æ`` as ``ae``) or else its case folding (``ß`` as ``ss``); for a
@@ -621,7 +621,9 @@ such a column, and in any other comparison of a caller's text matches no stored 
 on both brands: on MySQL the column's collation ignores it in that equality and no stored
 value holds one, and on PostgreSQL, whose text cannot hold a NUL, the folding drops it
 from that equality and every other comparison binds it as the replacement character,
-which a cart's session key then holds in its place.
+which a cart's session key then holds in its place. The stored value is not folded on
+PostgreSQL, so a value holding a letter outside ASCII is found only through a part of it
+that is ASCII (:ref:`dev_guide_database_schema_strings`).
 :meth:`PostgreSQLDialect.search_comparable
 <opus_app.apps.tools.sql_dialect.postgresql.PostgreSQLDialect.search_comparable>` states
 the rules in full.
@@ -721,15 +723,18 @@ brands: MySQL sorts it there, and the PostgreSQL dialect's ``ORDER BY`` terms ca
 equality, trailing spaces, and a string-search column that is not ASCII ignores case and
 accents. On MySQL each column's collation gives this: ``ascii_general_ci`` for an ASCII
 column and ``utf8mb4_0900_ai_ci`` for a string-search column that is not ASCII. On
-PostgreSQL every such column is ``COLLATE "C"``, holds ASCII text alone with no trailing
-space, and has its index on ``upper(column)``
+PostgreSQL every such column is ``COLLATE "C"`` and has its index on ``upper(column)``,
+and an ASCII column holds ASCII text alone with no trailing space
 (:ref:`the application layout <dev_guide_import_db_pg_layout>`), so the
 dialect compares through ``upper()`` on both sides, giving the caller's text
 ``COLLATE "C"`` so that the database's default collation plays no part, sorts by
 ``upper(column)`` before the column, runs a regular expression with ``~*`` after
 translating it (:ref:`dev_guide_webapp_tools_icu_regex`), and folds a caller's text for
-a column that is not ASCII (:func:`~opus_app.apps.tools.sql_text.search_comparable`). A
-number, a JSON value or a mult field's column is matched through its text
+a column that is not ASCII (:func:`~opus_app.apps.tools.sql_text.search_comparable`).
+``upper()`` and ``~*`` under ``"C"`` fold the case of ASCII letters alone, and the stored
+value is not folded, so in a string-search column that is not ASCII a stored letter
+outside ASCII keeps its accent and its case on PostgreSQL
+(:ref:`dev_guide_database_schema_strings`). A number, a JSON value or a mult field's column is matched through its text
 (:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.text_form`): on MySQL the column
 itself, which the server converts to text where it compares it with text, and on
 PostgreSQL ``CAST(<column> AS text)``.

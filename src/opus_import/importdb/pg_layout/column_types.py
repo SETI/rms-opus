@@ -106,7 +106,7 @@ class ColumnClass(enum.StrEnum):
     TIMESTAMPTZ = 'timestamptz'
 
 
-#: The classes of text compared as text, whose every value must be ASCII.
+#: The classes of text compared as text.
 TEXT_CLASSES = frozenset({ColumnClass.C_UPPER, ColumnClass.ICU_LEVEL1})
 
 
