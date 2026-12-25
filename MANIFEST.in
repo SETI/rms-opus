@@ -1,0 +1,4 @@
+# The source distribution holds every file git tracks, which setuptools-scm's file
+# finder lists. archive/ is code kept as a record, not part of the software, so it is
+# left out.
+prune archive

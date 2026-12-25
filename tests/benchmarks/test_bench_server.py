@@ -181,16 +181,14 @@ def test_web_commands_share_the_web_runs_lock(tmp_path: Path) -> None:
 
 
 #: What a refusal of the web-runs lock wanted exclusive names as its possible holders.
-_EXCLUSIVE_HOLDERS = (
-    'a brand_copy command, a bench_web command, a generation switch or a brand_probe session'
-)
+_EXCLUSIVE_HOLDERS = 'a brand_copy command, a bench_web command or a generation switch'
 
 
 @pytest.mark.parametrize(
     ('first', 'second', 'holder'),
     [
         (False, True, _EXCLUSIVE_HOLDERS),
-        (True, False, 'a brand_copy command, a generation switch or a brand_probe session'),
+        (True, False, 'a brand_copy command or a generation switch'),
         (True, True, _EXCLUSIVE_HOLDERS),
     ],
     ids=['exclusive-beside-web', 'web-beside-exclusive', 'exclusive-beside-exclusive'],

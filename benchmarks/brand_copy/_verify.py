@@ -34,19 +34,19 @@ from benchmarks.brand_copy._dump import stream_rows
 from benchmarks.brand_copy._pg_layout import copy_layout
 from benchmarks.brand_copy._pg_types import COLLATION_COLUMNS, collation_definition
 from benchmarks.brand_copy._values import TableDigest
-from benchmarks.pg_dialect import quote_identifier as pg_quote
 from opus_import.importdb.pg_layout.column_types import (
     ICU_LEVEL1_COLLATION,
     ICU_LEVEL1_LOCALE,
     ColumnClass,
 )
 from opus_import.importdb.pg_layout.names import qualified
+from opus_import.importdb.pg_layout.names import quote_identifier as pg_quote
 
 if TYPE_CHECKING:
     from benchmarks.bench_server import MysqlServer
     from benchmarks.brand_copy._definition import Column, SchemaDefinition, Table
     from benchmarks.brand_copy._layout import ApplicationLayout
-    from benchmarks.pg_dialect import TextProfile
+    from benchmarks.brand_copy._text_profile import TextProfile
     from benchmarks.pg_server import PostgresServer
 
 #: The rows a PostgreSQL cursor fetches at a time.
@@ -119,7 +119,7 @@ def digest_postgresql(
 
     Parameters:
         server: The owned PostgreSQL server, running.
-        database: The probe's database.
+        database: The copy's database.
         definition: The dump's definition.
         layout: The application layout the copy was loaded in, or None.
 

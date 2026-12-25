@@ -64,6 +64,7 @@ from benchmarks.brand_copy._sizes import (
     postgres_sizes,
     size_metrics,
 )
+from benchmarks.brand_copy._text_profile import TextProfile
 from benchmarks.brand_copy._timings import METRIC_PREFIX, LoadTimings
 from benchmarks.brand_copy._verify import (
     application_layout_problems,
@@ -77,7 +78,6 @@ from benchmarks.brand_copy._verify import (
     postgres_text_collations,
     read_postgres_catalog,
 )
-from benchmarks.pg_dialect import TextProfile
 from benchmarks.pg_server import PostgresServer, load_postgres_config
 from benchmarks.pg_server import server_environment as postgres_environment
 from benchmarks.results import (
@@ -384,7 +384,7 @@ def _load_mysql(args: argparse.Namespace) -> str:
     definition = SchemaDefinition.load(args.dir)
     label = _label(args, 'mysql')
     server = _mysql_server()
-    # Held exclusive, as a probe session holds it, so that none reads the reload meanwhile.
+    # Held exclusive, so that no command that takes the lock reads the reload meanwhile.
     with server.web_runs_held(exclusive=True):
         environment = _environment(label, mysql_environment(server))
         load = load_mysql(

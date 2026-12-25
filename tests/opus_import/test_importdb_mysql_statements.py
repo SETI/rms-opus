@@ -75,7 +75,7 @@ class _Connection:
         self.refusals = refusals or {}
         self.events: list[str] = []
 
-    def cursor(self, cursor_class: Any = None) -> _Cursor:
+    def cursor(self, *_: object) -> _Cursor:
         return _Cursor(self)
 
     def commit(self) -> None:

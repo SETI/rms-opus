@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from benchmarks.pg_compare._model import ColumnDigest, TableData
-from benchmarks.pg_dialect import quote_identifier
+from opus_import.importdb.pg_layout.names import quote_identifier
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence

@@ -264,14 +264,6 @@ def test_a_start_that_was_not_cold_fails_the_run() -> None:
         web.cold_restart('web.db-cold.landing')
 
 
-def test_the_cold_start_limit_is_the_probes() -> None:
-    """``brand_probe.toml``'s ``[cold_start.postgresql]`` sets it."""
-    limits = {'postgresql': {'cached_pages_after_eviction': 256}, 'mysql': {}}
-    assert web_postgresql.cold_start_limit(limits) == 256
-    with pytest.raises(ServerError, match=r'sets no cold_start\.postgresql'):
-        web_postgresql.cold_start_limit({'mysql': {}})
-
-
 def test_the_connection_limit_is_read_with_show() -> None:
     """``max_connections`` is a setting, read as text."""
     connection = connect_rules([('SHOW max_connections', [('100',)])])

@@ -36,8 +36,8 @@ from benchmarks.brand_copy._record import (
     verification_path,
     write_verification,
 )
+from benchmarks.brand_copy._text_profile import TextProfile
 from benchmarks.brand_copy._verify import collation_problems, postgres_structure_problems
-from benchmarks.pg_dialect import TextProfile
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -203,15 +203,11 @@ def test_a_mysql_reload_forgets_every_verification(tmp_path: Path) -> None:
 def test_a_verified_copy_is_returned(tmp_path: Path) -> None:
     """Its fields come from the record and the call."""
     directory = _dump_dir(tmp_path)
-    write_verification(directory, 'opus_probe', _verified(directory, text_collation='en_US'))
+    write_verification(directory, 'opus_probe', _verified(directory))
     assert read_verified_copy(directory, 'opus_probe') == VerifiedCopy(
         directory=directory,
         source_schema='s',
-        reload_schema='s_reload',
         database='opus_probe',
-        text_collation='en_US',
-        profile_path=directory / 'text_profile.json',
-        profile_sha256=file_digest(directory / 'text_profile.json'),
         loads={'reload': {'dump': 'r'}, 'postgresql': {'dump': 'p'}},
         data_directory=Path('/pg/data'),
     )
@@ -547,7 +543,7 @@ def test_a_definition_of_another_name_is_a_difference() -> None:
 
 
 def test_verify_reads_every_copy_and_names_its_database() -> None:
-    """There is no choice of copies; the database defaults to the probe's."""
+    """There is no choice of copies; the database has a default."""
     args = _cli._parse_arguments(['verify', '--dir', 'copy', '--database', 'opus_probe_coll'])
     default = _cli._parse_arguments(['verify', '--dir', 'copy'])
     assert (args.database, default.database, 'copies' in vars(args)) == (

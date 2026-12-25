@@ -1,0 +1,81 @@
+"""Shared test data for the `benchmarks` tests: a small capture and the probe's script of it."""
+
+import json
+
+from benchmarks import query_capture
+from benchmarks.brand_probe import Script, mysql_session_setup, probe_blocks
+from benchmarks.brand_probe._script import DEFAULT_SCRATCH_SCHEMA, MYSQL_DIALECT, POSTGRESQL_DIALECT
+from benchmarks.pg_dialect import TextProfile
+
+#: The schema the capture's rows are in.
+SCHEMA = 'bench_x'
+
+_NOT_TEXT = {'order': 'not_text', 'nullable': False}
+
+#: A text profile of the two tables the capture reads.
+PROFILE_JSON = {
+    'schema': SCHEMA,
+    'tables': {
+        't': {'id': _NOT_TEXT, 'n': {'order': 'not_text', 'nullable': True}, 'code': _NOT_TEXT},
+        'search_results': {
+            'search_id': _NOT_TEXT,
+            'sort_order': _NOT_TEXT,
+            'obs_general_id': _NOT_TEXT,
+        },
+    },
+}
+PROFILE = TextProfile.from_json(json.dumps(PROFILE_JSON))
+
+#: A read carrying an execution-time limit.
+HINTED = 'SELECT /*+ MAX_EXECUTION_TIME(500) */ `t`.`id` FROM `t`'
+
+#: A search build.
+BUILD = (
+    'INSERT INTO `search_results` (`search_id`,`sort_order`,`obs_general_id`) '
+    'SELECT 7,ROW_NUMBER() OVER (ORDER BY `t`.`n` ASC,`t`.`id` ASC),`t`.`id` FROM `t`'
+)
+
+#: One statement of every kind the probe tells apart, in the first block's order.
+STATEMENTS = (
+    'SET NAMES utf8mb4',
+    'SELECT `t`.`id` FROM `t` ORDER BY `t`.`id` LIMIT 5',
+    'SELECT `t`.`id` FROM `t` WHERE `t`.`id` = 1 FOR UPDATE',
+    BUILD,
+    "INSERT INTO `t` (`id`, `code`) VALUES (1, 'a')",
+    'CREATE TEMPORARY TABLE x (id INT)',
+    HINTED,
+    'set autocommit=0',
+    'SET SESSION innodb_lock_wait_timeout = 270',
+)
+
+#: The capture: the block of every kind, then a block that only sets the session back.
+CAPTURE = [
+    query_capture.Block(
+        'search.x/count',
+        '/api/count.json',
+        [query_capture.Statement(1, text) for text in STATEMENTS],
+    ),
+    query_capture.Block(
+        'autocomplete.y/prefix',
+        '/api/choices.json',
+        [
+            query_capture.Statement(2, 'set autocommit=1'),
+            query_capture.Statement(2, 'SET SESSION innodb_lock_wait_timeout = 50'),
+        ],
+    ),
+]
+BLOCKS = probe_blocks(CAPTURE, PROFILE)
+BLOCK = BLOCKS[0]
+
+
+def probe_script(brand: str) -> Script:
+    """Return the script of one brand for the test capture.
+
+    Parameters:
+        brand: ``mysql`` or ``postgresql``.
+
+    Returns:
+        The script, writing builds into the default scratch schema.
+    """
+    dialect = MYSQL_DIALECT if brand == 'mysql' else POSTGRESQL_DIALECT
+    return Script(dialect, SCHEMA, DEFAULT_SCRATCH_SCHEMA, mysql_session_setup(CAPTURE))

@@ -99,7 +99,7 @@ def postgres_sizes(
 
     Parameters:
         server: The owned PostgreSQL server, running.
-        database: The probe's database.
+        database: The copy's database.
         definition: The dump's definition, which names the tables and indexes.
 
     Returns:

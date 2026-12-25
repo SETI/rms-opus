@@ -18,8 +18,8 @@ What differs from a MySQL run, and why:
   data directory evicted from the page cache, and started
   (`benchmarks.pg_server.PostgresServer.cold_restart`), the counterpart of MySQL's clean
   restart onto ``O_DIRECT`` files. A start that leaves more of the directory cached than
-  ``scenarios/brand_probe.toml`` allows fails the run. Each run's details record the
-  figures (``cold_starts``) beside the restarts' times.
+  `benchmarks.web_postgresql.COLD_START_LIMIT` allows fails the run. Each run's details
+  record the figures (``cold_starts``) beside the restarts' times.
 - **Server counters.** A PostgreSQL run records one counter's movement over the run,
   ``import.server.wal_bytes``: how far the server's write-ahead log advanced, which is
   every byte of log the server wrote meanwhile (`WAL_POSITION`). MySQL's status counters
@@ -61,22 +61,21 @@ from benchmarks.bench_server import (
 )
 from benchmarks.bench_server import server_environment as mysql_environment
 from benchmarks.brand_copy._record import read_completion
-from benchmarks.brand_probe import load_cold_start_limits
 from benchmarks.monitor import InvocationMonitor, RunFailedError
 from benchmarks.opus_config_file import DatabaseSection
-from benchmarks.pg_dialect import quote_identifier
 from benchmarks.pg_server import PORT, PostgresServer, load_postgres_config, os_user
 from benchmarks.pg_server import server_environment as postgres_environment
 from benchmarks.web_postgresql import (
     BRAND,
     COLD_FIGURE,
+    COLD_START_LIMIT,
     CONFIG_BRAND,
-    cold_start_limit,
     require_alone,
     require_no_other_postmaster,
 )
 from import_tests.tools import build_run, schema_copy
 from import_tests.tools.golden_io import DatabaseCredentials
+from opus_import.importdb.pg_layout.names import quote_identifier
 
 if TYPE_CHECKING:
     import argparse
@@ -290,7 +289,7 @@ class PostgresTarget:
         if figures[COLD_FIGURE] > self.cold_start_limit:
             raise ServerError(
                 f'the cold start left {COLD_FIGURE} {figures[COLD_FIGURE]}, above the limit '
-                f'of {self.cold_start_limit} that scenarios/brand_probe.toml sets'
+                f'of {self.cold_start_limit}'
             )
         return figures
 
@@ -307,7 +306,7 @@ def postgres_target(server_file: Path, database: str) -> PostgresTarget:
 
     Raises:
         ServerError: If the database's name is longer than `NAME_BYTES` bytes, or the
-            server file cannot be read or used, or names no cold-start limit.
+            server file cannot be read or used.
     """
     require_whole_names('database', [database])
     try:
@@ -317,7 +316,7 @@ def postgres_target(server_file: Path, database: str) -> PostgresTarget:
     return PostgresTarget(
         PostgresServer(config),
         database=database,
-        cold_start_limit=cold_start_limit(load_cold_start_limits()),
+        cold_start_limit=COLD_START_LIMIT,
     )
 
 

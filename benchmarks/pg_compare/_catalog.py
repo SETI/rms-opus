@@ -30,7 +30,7 @@ from benchmarks.pg_compare._model import (
 )
 from benchmarks.pg_compare._objects import read_objects
 from benchmarks.pg_compare._sql_text import unqualified
-from benchmarks.pg_dialect import quote_identifier
+from opus_import.importdb.pg_layout.names import quote_identifier
 
 if TYPE_CHECKING:
     import psycopg

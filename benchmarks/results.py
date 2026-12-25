@@ -54,9 +54,7 @@ SERVER_TOML = SCENARIOS_DIR / 'server.toml'
 FORMAT_VERSION = 1
 
 #: The two sides of an A/B, the scales, and the brands a result can be labeled with.
-#: MySQL, the first, is the brand a result is of unless its label names another;
-#: PostgreSQL's results are the cross-brand probe's (`benchmarks.brand_probe`) and web runs
-#: on a copy (``bench_web --brand postgresql``).
+#: MySQL, the first, is the brand a result is of unless its label names another.
 SIDES = ('before', 'after')
 SCALES = ('fixture', 'test', 'complete')
 BRANDS = ('mysql', 'postgresql')

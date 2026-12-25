@@ -30,8 +30,8 @@ makes; what differs is the server and the schema, and that is here (`PostgresWeb
   (`PostgresWeb.reset_search_tables`).
 - **The cold start.** The server is stopped, its data directory evicted from the page
   cache, and the server started again (`benchmarks.pg_server.PostgresServer.cold_restart`);
-  a start that left more of the data directory cached than ``scenarios/brand_probe.toml``
-  allows a PostgreSQL cold start fails the run (`PostgresWeb.cold_restart`).
+  a start that left more of the data directory cached than `COLD_START_LIMIT` allows fails
+  the run (`PostgresWeb.cold_restart`).
 - **The rows a command writes.** On a copy, the tables the application writes and the
   version row the harness restamps are saved into a schema of the harness's own before
   anything runs and put back when the command ends, so the copy ends the command holding
@@ -98,9 +98,14 @@ CONFIG_BRAND = 'PostgreSQL'
 SEARCH_TABLES = ('user_searches', 'search_results')
 
 #: The figure of a cold start that says whether it was cold: the data directory's pages
-#: still cached once the eviction is done. ``scenarios/brand_probe.toml``'s
-#: ``[cold_start.postgresql]`` table sets its limit under this name.
+#: (of the operating system's page size) still in the page cache once the stopped
+#: server's files are synced and evicted.
 COLD_FIGURE = 'cached_pages_after_eviction'
+
+#: The most `COLD_FIGURE` a cold start may leave: a start above it was not cold, and the
+#: run stops with an error naming the figure rather than time what follows. It allows
+#: 1 MiB of 4 KiB pages.
+COLD_START_LIMIT = 256
 
 #: What a MySQL web run records for each scenario that a PostgreSQL run leaves out, and
 #: why; a result's environment records it as ``not_applicable``, beside the options a
@@ -316,25 +321,6 @@ def require_no_other_postmaster(own: Path | None, proc: Path = PROC) -> None:
         'is running, which a timed session must not compete with (a harness server stops '
         'with `python -m benchmarks.pg_server [--server-file FILE] stop`):\n  ' + '\n  '.join(lines)
     )
-
-
-def cold_start_limit(limits: Mapping[str, Mapping[str, int]]) -> int:
-    """Return the most `COLD_FIGURE` a PostgreSQL cold start may leave.
-
-    Parameters:
-        limits: ``scenarios/brand_probe.toml``'s limits, by brand
-            (`benchmarks.brand_probe.load_cold_start_limits`).
-
-    Returns:
-        Its ``[cold_start.postgresql]`` table's `COLD_FIGURE`.
-
-    Raises:
-        ServerError: If the file sets none.
-    """
-    figures = limits.get(BRAND, {})
-    if COLD_FIGURE not in figures:
-        raise ServerError(f'scenarios/brand_probe.toml sets no cold_start.{BRAND}.{COLD_FIGURE}')
-    return int(figures[COLD_FIGURE])
 
 
 class PostgresWeb:
@@ -720,7 +706,7 @@ class PostgresWeb:
         if figures[COLD_FIGURE] > self.cold_start_limit:
             raise ServerError(
                 f'{prefix}: the cold start left {COLD_FIGURE} {figures[COLD_FIGURE]}, above '
-                f'the limit of {self.cold_start_limit} that scenarios/brand_probe.toml sets'
+                f'the limit of {self.cold_start_limit}'
             )
         return figures
 

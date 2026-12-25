@@ -82,7 +82,7 @@ class _Server:
     def web_runs_held(self, *, exclusive: bool) -> Iterator[None]:
         if self.web_running:
             raise ServerError(
-                'a bench_web command, a generation switch or a brand_probe session holds lock'
+                'a brand_copy command, a bench_web command or a generation switch holds lock'
             )
         self.calls.append(f'lock exclusive={exclusive}')
         try:
@@ -380,7 +380,7 @@ def test_a_switch_is_refused_while_a_bench_web_command_holds_the_lock(tmp_path: 
     stand.server.web_running = True
     with pytest.raises(
         RunFailedError,
-        match=r'a brand_probe session holds lock: .* so let that command finish before it$',
+        match=r'or a generation switch holds lock: .* so let that command finish before it$',
     ):
         _bench(stand, tmp_path).run_switch()
     assert stand.invoked == []

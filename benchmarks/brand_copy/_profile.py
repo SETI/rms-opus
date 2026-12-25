@@ -1,9 +1,9 @@
 """Measure the text profile: how each column's MySQL order is reproduced under ``COLLATE "C"``.
 
-The profile (`benchmarks.pg_dialect.TextProfile`'s JSON form) lists every column of
-every table and view with its order class and nullability. A text column's class is
-measured on the MySQL server: its distinct values are read in MySQL's own order and
-checked, by their UTF-8 bytes, to rise strictly (`OrderCheck`). Strictly, because two
+The profile (`benchmarks.brand_copy._text_profile.TextProfile`'s JSON form) lists every
+column of every table and view with its order class and nullability. A text column's
+class is measured on the MySQL server: its distinct values are read in MySQL's own order
+and checked, by their UTF-8 bytes, to rise strictly (`OrderCheck`). Strictly, because two
 values equal under the collation but different in bytes are a tie MySQL breaks by the
 next sort key and byte order does not, so the count of distinct values under the
 collation must also equal the count of distinct byte strings. Where both hold, byte order
@@ -13,21 +13,21 @@ any other column has no equivalent (``differs``). A text column with no value ot
 than NULL, in an empty table or not, gives nothing to check and is ``unmeasured``. An
 ``enum`` column is ``enum``: the copy makes it a PostgreSQL enum type of the same members
 in the same order, which sorts by member position as MySQL's ``ORDER BY`` does, though
-MySQL compares it by its string elsewhere (`benchmarks.pg_dialect.ColumnOrder`). A JSON
-column is ``differs``: the two servers order JSON values by different rules. Every other
-column is ``not_text``. A view's column takes the class of the column of that name in
-the table the view reads, which the copy carries only as plain columns under their own
-names (`benchmarks.brand_copy._pg_layout.described_view`).
+MySQL compares it by its string elsewhere. A JSON column is ``differs``: the two servers
+order JSON values by different rules. Every other column is ``not_text``. A view's column
+takes the class of the column of that name in the table the view reads, which the copy
+carries only as plain columns under their own names
+(`benchmarks.brand_copy._pg_layout.described_view`).
 
 The order is measured on the source schema, not on the dump's files, so each of the
 source's tables must still hold as many rows as the dump wrote of it
 (`require_dumped_rows`): a source in which any table's row count differs from the dump's
 is refused before anything is measured. A change that keeps every count is not seen.
 
-A second file of facts records what explains each class, and the answers to the plan's
-open questions: per text column its character set and collation and which kinds of
-character its stored values hold; each unsigned integer column's largest value; and
-each unique key on text whose values include two that differ only by case or accents.
+A second file records the facts behind each class: per text column its character set
+and collation and which kinds of character its stored values hold; each unsigned
+integer column's largest value; and each unique key on text whose values include two
+that differ only by case or accents.
 """
 
 from __future__ import annotations
@@ -44,8 +44,8 @@ from benchmarks.bench_server import query, quote_identifier
 from benchmarks.brand_copy._definition import CopyError
 from benchmarks.brand_copy._dump import rows_file
 from benchmarks.brand_copy._pg_layout import described_column
+from benchmarks.brand_copy._text_profile import ColumnOrder
 from benchmarks.brand_copy._values import unescape_field
-from benchmarks.pg_dialect import ColumnOrder
 from opus_import.importdb.pg_layout.column_types import integer_type
 
 if TYPE_CHECKING:
@@ -368,7 +368,7 @@ class Profile:
     """The text profile and its facts.
 
     Attributes:
-        profile: The JSON form `benchmarks.pg_dialect.TextProfile` reads.
+        profile: The JSON form `benchmarks.brand_copy._text_profile.TextProfile` reads.
         facts: What explains each class, and the open questions' answers.
     """
 

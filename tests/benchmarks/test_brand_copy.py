@@ -58,6 +58,7 @@ from benchmarks.brand_copy._profile import (
     fold,
 )
 from benchmarks.brand_copy._sizes import TableSize, format_sizes, size_metrics
+from benchmarks.brand_copy._text_profile import ColumnOrder, TextProfile
 from benchmarks.brand_copy._timings import LoadTimings
 from benchmarks.brand_copy._values import (
     NULL_FIELD,
@@ -69,7 +70,6 @@ from benchmarks.brand_copy._values import (
     value_writer,
 )
 from benchmarks.brand_copy._verify import compare, postgres_select_expression
-from benchmarks.pg_dialect import ColumnOrder, TextProfile
 from opus_import.importdb.pg_layout.statements import (
     column_type_clause,
     create_statements,
