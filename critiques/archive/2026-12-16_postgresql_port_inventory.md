@@ -1,6 +1,6 @@
 # What is MySQL-specific in OPUS: an inventory for a PostgreSQL port
 
-Step S2 of `plans/2026-12-16_postgresql_probe_plan.md`. This is a read-only survey of the
+Step S2 of `plans/archive/2026-12-16_postgresql_probe_plan.md`. This is a read-only survey of the
 tree at the `pg-probe` branch point (`main` plus the plan). It feeds decision D2 (sqlglot
 or hand-written rules for the statement translator) and decision D3 (the type map, and
 how text keeps MySQL's comparison and ordering). It makes no recommendation on whether to

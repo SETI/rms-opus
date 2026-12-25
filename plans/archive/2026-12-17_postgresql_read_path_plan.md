@@ -1,7 +1,7 @@
 # PostgreSQL port, stage 1: the web application's read path
 
 rfrench chose on 2026-12-17, from the three options at the end of
-`critiques/2026-12-16_postgresql_probe_report.md`, the staged port: PostgreSQL as a
+`critiques/archive/2026-12-16_postgresql_probe_report.md`, the staged port: PostgreSQL as a
 second working brand, read path first, with the decision on the import taken only after
 the web application runs end to end on PostgreSQL.
 

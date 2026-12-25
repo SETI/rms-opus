@@ -88,7 +88,7 @@ and the output of `postgres --version` and `pg_config --configure`.
 
 ### S2. Port inventory (Opus, read-only)
 
-Write `critiques/2026-12-16_postgresql_port_inventory.md`: every MySQL-specific
+Write `critiques/archive/2026-12-16_postgresql_port_inventory.md`: every MySQL-specific
 construct in `src/`, `tests/`, `import_tests/`, `integration_tests/`, `benchmarks/`,
 `scripts/` and `docs/`, grouped by kind. For each group: the command that regenerates
 the list, the PostgreSQL equivalent, and a class (mechanical; design decision; risk to
@@ -139,7 +139,7 @@ forms, and whatever else the capture holds), and the result records which rules 
 statement used.
 
 **D2 (decided 2026-12-16): rules of the probe's own, no parsing library.** The
-inventory (`critiques/2026-12-16_postgresql_port_inventory.md`, "What the capture needs
+inventory (`critiques/archive/2026-12-16_postgresql_port_inventory.md`, "What the capture needs
 from a translator") measured the capture's MySQL-only surface, and it is small:
 identifier quoting, one optimizer hint, session statements, `UTC_TIMESTAMP()`, string
 literal escapes, NULL ordering and case-insensitive `LIKE`. A library would bring
@@ -261,7 +261,7 @@ linguistic-collation copy follow.
 
 ### S11. Report (orchestrator)
 
-`critiques/2026-12-16_postgresql_probe_report.md`: the five answers above with their
+`critiques/archive/2026-12-16_postgresql_probe_report.md`: the five answers above with their
 result files, what the probe does not show, and a recommendation on whether a port is
 worth planning. rfrench decides. Nothing is posted to the issue and no pull request is
 opened without their word.

@@ -1,7 +1,7 @@
 # PostgreSQL probe: report
 
 Issue #352 asks whether PostgreSQL would serve OPUS better than MySQL. This is the
-report of the probe planned in `plans/2026-12-16_postgresql_probe_plan.md`: the same
+report of the probe planned in `plans/archive/2026-12-16_postgresql_probe_plan.md`: the same
 rows on both servers, the web scenarios' statements timed on each, the bulk load timed
 on each, and a list of what a port would have to change. It does not port anything.
 The decision on whether to plan a port is rfrench's.
@@ -254,7 +254,7 @@ import-built MySQL schema is 32 GB and its reload 30 GB.
 
 ## 5. Cost of a port
 
-`critiques/2026-12-16_postgresql_port_inventory.md` is the list: every MySQL-specific
+`critiques/archive/2026-12-16_postgresql_port_inventory.md` is the list: every MySQL-specific
 construct, the command that regenerates each set, its PostgreSQL equivalent, and
 whether it is mechanical, a design decision or a risk to how a search is computed. The
 probe changes four things in it.

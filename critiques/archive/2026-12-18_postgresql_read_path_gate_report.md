@@ -1,12 +1,12 @@
 # PostgreSQL port, stage 1: gate report
 
 Issue #352 asks whether PostgreSQL would serve OPUS better than MySQL. The probe
-(`critiques/2026-12-16_postgresql_probe_report.md`) timed the two servers on the same
+(`critiques/archive/2026-12-16_postgresql_probe_report.md`) timed the two servers on the same
 statements. rfrench then chose a staged port, read path first: make the web application
 run on PostgreSQL as a second working brand, load it by copying a MySQL import, and
 decide on the import only after the application runs end to end and its benchmark is
 in. This is the report at that gate. The plan was
-`plans/2026-12-17_postgresql_read_path_plan.md`, which also records every ruling taken
+`plans/archive/2026-12-17_postgresql_read_path_plan.md`, which also records every ruling taken
 on the way.
 
 The decision this report is for is rfrench's: whether to go on to the import.
@@ -350,7 +350,7 @@ no issue has been filed for it.
 
 ## What the import would need
 
-`critiques/2026-12-16_postgresql_port_inventory.md`, sections 1 and 2, lists it
+`critiques/archive/2026-12-16_postgresql_port_inventory.md`, sections 1 and 2, lists it
 construct by construct, with the command that regenerates each set. This stage changes
 that list in three ways.
 
