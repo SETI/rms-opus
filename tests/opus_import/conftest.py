@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pdsfile import Pds3File, Pds4File
 
 from opus_config import OPUS_CONFIG_ENV_VAR
 from opus_config.config import ImportConfig
@@ -146,6 +147,19 @@ def _opus_config(ci_config_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     process-wide cache is cleared around every test by the root conftest.
     """
     monkeypatch.setenv(OPUS_CONFIG_ENV_VAR, str(ci_config_path))
+
+
+@pytest.fixture(autouse=True)
+def _pdsfile_loggers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give pdsfile back the loggers it had, after every test.
+
+    `opus_import.cli` installs the run's logger on pdsfile's classes, which are
+    process-wide, so a test that runs ``main`` with a stand-in logger would otherwise
+    leave that stand-in to receive the pdsfile messages of every later test in the
+    process.
+    """
+    monkeypatch.setattr(Pds3File, 'LOGGER', Pds3File.LOGGER)
+    monkeypatch.setattr(Pds4File, 'LOGGER', Pds4File.LOGGER)
 
 
 def row_selected(row: dict[str, Any], where: str, params: list[Any]) -> bool:
