@@ -690,15 +690,14 @@ def api_create_download(
     mime_type = settings.DOWNLOAD_FORMATS[fmt][0]
     write_mode = settings.DOWNLOAD_FORMATS[fmt][1]
     # `fmt` decides both which class builds the archive and which mode string opens
-    # it, a correlation the type checker cannot follow: `archive_file` is a
-    # `ZipFile | TarFile` from here to the end of the function, and each call on it
-    # below is valid only for the branch it sits in. Two more things it cannot
-    # follow: the mode strings come from a settings dict of plain `str` where the
-    # stubs ask for a `Literal`, and `HttpResponse` is file-like enough for both
-    # libraries at run time without matching the file protocols the stubs ask for
-    # (zipfile wants a `write` that returns a byte count, and tarfile's protocol
-    # also lists `read` and `seek`). Hence the ignores on the archive calls in the
-    # rest of this function.
+    # it. `archive_file` is a `ZipFile | TarFile` from here to the end of the
+    # function, and each call on it below sits in a branch that tests its class. Two
+    # things the type checker cannot follow: the mode strings come from a settings
+    # dict of plain `str` where the stubs ask for a `Literal`, and `HttpResponse` is
+    # file-like enough for both libraries at run time without matching the file
+    # protocols the stubs ask for (zipfile wants a `write` that returns a byte count,
+    # and tarfile's protocol also lists `read` and `seek`). Hence the ignores on the
+    # four calls that open the archive.
     archive_file: zipfile.ZipFile | tarfile.TarFile
     # Add each file to the new archive file and create a manifest too
     if return_directly:
@@ -803,10 +802,10 @@ def api_create_download(
                             filename = logical_path
                         if not url_file_only:
                             try:
-                                if fmt == 'zip':
-                                    archive_file.write(path, arcname=filename)  # type: ignore[union-attr]  # zip branch; see the note above
+                                if isinstance(archive_file, zipfile.ZipFile):
+                                    archive_file.write(path, arcname=filename)
                                 else:
-                                    archive_file.add(path, arcname=filename)  # type: ignore[union-attr]  # tar branch; see the note above
+                                    archive_file.add(path, arcname=filename)
                             except Exception:  # pragma: no cover - internal error
                                 log.exception(
                                     'api_create_download threw exception for '
@@ -829,14 +828,14 @@ def api_create_download(
     # Add manifests and checksum files to tarball and close everything up
     manifest_fp.close()
     url_fp.close()
-    if fmt == 'zip':
-        archive_file.write(manifest_file_name, arcname='manifest.csv')  # type: ignore[union-attr]  # zip branch; see the note above
-        archive_file.write(csv_file_name, arcname='data.csv')  # type: ignore[union-attr]  # zip branch; see the note above
-        archive_file.write(url_file_name, arcname='urls.txt')  # type: ignore[union-attr]  # zip branch; see the note above
+    if isinstance(archive_file, zipfile.ZipFile):
+        archive_file.write(manifest_file_name, arcname='manifest.csv')
+        archive_file.write(csv_file_name, arcname='data.csv')
+        archive_file.write(url_file_name, arcname='urls.txt')
     else:
-        archive_file.add(manifest_file_name, arcname='manifest.csv')  # type: ignore[union-attr]  # tar branch; see the note above
-        archive_file.add(csv_file_name, arcname='data.csv')  # type: ignore[union-attr]  # tar branch; see the note above
-        archive_file.add(url_file_name, arcname='urls.txt')  # type: ignore[union-attr]  # tar branch; see the note above
+        archive_file.add(manifest_file_name, arcname='manifest.csv')
+        archive_file.add(csv_file_name, arcname='data.csv')
+        archive_file.add(url_file_name, arcname='urls.txt')
     archive_file.close()
 
     os.remove(csv_file_name)
