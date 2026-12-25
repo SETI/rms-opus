@@ -1,6 +1,6 @@
 # The import on PostgreSQL: gate report
 
-This is the report the import plan (`plans/2026-12-18_postgresql_import_plan.md`)
+This is the report the import plan (`plans/archive/2026-12-18_postgresql_import_plan.md`)
 calls for: whether an import made on PostgreSQL equals a MySQL import copied there,
 what the import costs on each brand, and what the reviews of the stage found. It
 describes the branch `pg-import` with the web application's branch and every
@@ -603,6 +603,11 @@ P row for row.
 
 - Three sessions a brand, and the ranges overlap for many figures; the tables say which
   are apart.
+- "Apart" is a weak test. Two sets of three sessions of one server come out apart for
+  one figure in ten by chance (2 of the 20 ways to split six sessions in two), so of 78
+  latencies about 8 would be apart with no difference between the servers, and of the
+  24 page fetches about 2. A count near those says nothing; the counts above are 24 to
+  57 of 78 and 11 and 13 of 24.
 - V and p4 were timed a day after M, P and C.
 - One process of another session ran for the first six minutes of the first MySQL
   session. The load average inside a session, 1.0 to 10.8, is the harness's own
