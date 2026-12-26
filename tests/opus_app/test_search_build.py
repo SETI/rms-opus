@@ -417,6 +417,21 @@ def test_a_search_without_a_regex_canceled_is_logged_as_any_failure(
     assert caplog.records[0].exc_info is not None
 
 
+@pytest.mark.usefixtures('postgresql')
+@pytest.mark.parametrize('statement', [_LOCK_ROW, _UPDATE])
+def test_a_regex_search_canceled_outside_its_insert_is_logged_as_any_failure(
+    statement: str, connection: _Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The time limit covers the INSERT alone, so a cancel of the row lock's statement or
+    of the UPDATE is not the regular expression's, and is logged with its trace."""
+    connection.fail(statement, _postgresql_error('57014'))
+    with caplog.at_level(logging.ERROR):
+        assert _build(_REGEX_SEARCH) is None
+    assert 'failed' in caplog.text
+    assert 'regular expression' not in caplog.text
+    assert caplog.records[0].exc_info is not None
+
+
 @pytest.fixture
 def regex_checks() -> Iterator[None]:
     """Start and end with no pattern remembered as accepted."""

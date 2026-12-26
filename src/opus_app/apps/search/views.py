@@ -1177,9 +1177,10 @@ def _build_search_results(
     `opus_app.apps.tools.sql_dialect.SQLDialect.time_limit` of
     ``settings.SEARCH_REGEX_TIME_LIMIT`` milliseconds: on PostgreSQL a savepoint that sets
     ``statement_timeout`` for that statement alone, and on MySQL nothing, where the server
-    stops each match at its ``regexp_time_limit``. A statement that runs out of time is
+    stops each match at its ``regexp_time_limit``. That statement running out of time is
     logged in one line, and leaves the search unbuilt as any failed statement does. Any
-    other search's statements run with no limit of the application's.
+    other statement of the build, and any other search's, runs with no limit of the
+    application's, and one canceled is logged as a failed statement.
 
     Parameters:
         search_id: The search's row.
@@ -1217,6 +1218,8 @@ def _build_search_results(
     # A regular expression is the one part of a search whose time the caller's text
     # decides, and on PostgreSQL nothing but a statement's time limit stops its match.
     carries_regex = _carries_regex(selections, extras)
+    # Whether the statement running is the one that limit covers.
+    limited = False
     with connection.cursor() as cursor:
         # How long this transaction waits for a row lock, for this transaction only.
         lock_wait = dialect.lock_wait_limit(cursor, settings.SEARCH_BUILD_TIMEOUT)
@@ -1234,13 +1237,15 @@ def _build_search_results(
                     # Another worker built the search while this one waited.
                     return built
                 time1 = time.time()
+                limited = carries_regex
                 with (
                     dialect.time_limit(cursor, settings.SEARCH_REGEX_TIME_LIMIT)
                     if carries_regex
                     else contextlib.nullcontext()
                 ):
                     cursor.execute(insert_sql, params)
-                count = int(cursor.rowcount)
+                    count = int(cursor.rowcount)
+                limited = False
                 # Every interpolation is the dialect's expression for the time.
                 cursor.execute(
                     'UPDATE user_searches SET result_count = %s, '  # nosec B608
@@ -1256,7 +1261,7 @@ def _build_search_results(
                     settings.SEARCH_BUILD_TIMEOUT,
                     search_id,
                 )
-            elif carries_regex and dialect.is_time_limit_error(e):
+            elif limited and dialect.is_time_limit_error(e):
                 log.error(
                     '_build_search_results: search %d ran out of its %d ms'
                     + ' for a regular expression',
