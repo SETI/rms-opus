@@ -373,7 +373,7 @@ PostgreSQL's settings
        more.
    * - ``statement_timeout``
      - serve
-     - Set on the account OPUS connects as, not here: :ref:`below
+     - Optional; set on the account OPUS connects as, not here: :ref:`below
        <user_guide_database_server_time_limit>`
      - How long one statement may run before the server ends it. PostgreSQL's
        documentation advises against setting it in ``postgresql.conf``, where it holds
@@ -400,18 +400,29 @@ statement carries a ``MAX_EXECUTION_TIME`` hint, and on PostgreSQL its transacti
 stopped, and the autocomplete falls back to a quicker statement over every stored value,
 or offers no choices when that one runs out of time too.
 
-**A search's regular expression is bounded on each brand by the server's settings.** On
-MySQL each match stops at ``regexp_time_limit``, a count of the match engine's steps,
-and fails the search; leave it at its default. On PostgreSQL a match runs for as long as
-the pattern takes, so deploying OPUS on PostgreSQL includes giving the account the web
-application connects as a statement timeout::
+**A search's regular expression is bounded on each brand.** On MySQL each match stops
+at ``regexp_time_limit``, a count of the match engine's steps, and fails the search;
+leave it at its default. On PostgreSQL a match runs for as long as the pattern takes,
+and compiling a pattern can itself take long, so OPUS limits the statements that carry
+one, to 30 seconds each (``SEARCH_REGEX_TIME_LIMIT`` in the application's settings):
+the statement that stores the results of a search holding a regular expression, and the
+server's check that the pattern compiles, each run under a ``statement_timeout`` set
+with ``SET LOCAL`` for that statement alone. A search that runs out of time is answered
+as any search whose results could not be stored, and is stored by the next request for
+it that finishes in time; a pattern the server cannot compile in time is refused as an
+invalid one.
+
+**A statement timeout on the account is optional.** Giving the account the web
+application connects as one limits every statement the application does not limit
+itself::
 
     ALTER ROLE <user> SET statement_timeout = '<duration>';
 
 The duration is the service's to choose. It has to exceed the longest request the
 service means to answer, and storing a large search's results is the longest statement
-the application sends. The import and the copy to a second server are not held to it:
-:ref:`user_guide_installation_postgresql` says how each sets its own.
+the application sends. For the statements OPUS limits itself, its own ``SET LOCAL``
+takes the account's place. The import and the copy to a second server are not held to
+it: :ref:`user_guide_installation_postgresql` says how each sets its own.
 
 .. _user_guide_database_server_planner_statistics:
 

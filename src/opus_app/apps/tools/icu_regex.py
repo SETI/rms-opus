@@ -73,8 +73,9 @@ case of whole strings, so ``ß`` matches ``ss`` and the Kelvin sign ``k``; Postg
 
 A back reference is refused for the time it can take. PostgreSQL's engine matches one by
 backtracking, and a short pattern with a few of them can hold a search for more than a
-minute over a column of short texts, with nothing to stop it; MySQL stops each match at
-its ``regexp_time_limit`` and fails the search.
+minute over a column of short texts, with nothing to stop it but the statement's time
+limit (``settings.SEARCH_REGEX_TIME_LIMIT``), which fails the search; MySQL stops each
+match at its ``regexp_time_limit`` and fails the search.
 """
 
 import re

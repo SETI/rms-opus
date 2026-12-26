@@ -22,6 +22,7 @@ into ``search_results`` once, which the results, metadata and cart views then jo
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import functools
 import hashlib
@@ -1171,6 +1172,15 @@ def _build_search_results(
     sends nothing on MySQL and never fails the build: a database error getting the
     refresh's cursor is logged and the count returned.
 
+    A search holding a regular expression (`_carries_regex`) runs its ``INSERT ...
+    SELECT`` in the dialect's
+    `opus_app.apps.tools.sql_dialect.SQLDialect.time_limit` of
+    ``settings.SEARCH_REGEX_TIME_LIMIT`` milliseconds: on PostgreSQL a savepoint that sets
+    ``statement_timeout`` for that statement alone, and on MySQL nothing, where the server
+    stops each match at its ``regexp_time_limit``. A statement that runs out of time is
+    logged in one line, and leaves the search unbuilt as any failed statement does. Any
+    other search's statements run with no limit of the application's.
+
     Parameters:
         search_id: The search's row.
         digest: The search's `search_hash`, which the row has to hold.
@@ -1180,7 +1190,7 @@ def _build_search_results(
 
     Returns:
         The search's result count, or None when the search cannot be rendered, the
-        wait for another builder timed out, or a statement failed.
+        wait for another builder timed out, or a statement failed or ran out of time.
 
     Raises:
         _SearchPrunedError: If the search has no row, or the row is another search's.
@@ -1204,6 +1214,9 @@ def _build_search_results(
 
     dialect = sql_dialect.current()
     now = dialect.utc_timestamp()
+    # A regular expression is the one part of a search whose time the caller's text
+    # decides, and on PostgreSQL nothing but a statement's time limit stops its match.
+    carries_regex = _carries_regex(selections, extras)
     with connection.cursor() as cursor:
         # How long this transaction waits for a row lock, for this transaction only.
         lock_wait = dialect.lock_wait_limit(cursor, settings.SEARCH_BUILD_TIMEOUT)
@@ -1221,7 +1234,12 @@ def _build_search_results(
                     # Another worker built the search while this one waited.
                     return built
                 time1 = time.time()
-                cursor.execute(insert_sql, params)
+                with (
+                    dialect.time_limit(cursor, settings.SEARCH_REGEX_TIME_LIMIT)
+                    if carries_regex
+                    else contextlib.nullcontext()
+                ):
+                    cursor.execute(insert_sql, params)
                 count = int(cursor.rowcount)
                 # Every interpolation is the dialect's expression for the time.
                 cursor.execute(
@@ -1237,6 +1255,13 @@ def _build_search_results(
                     + ' of search %d',
                     settings.SEARCH_BUILD_TIMEOUT,
                     search_id,
+                )
+            elif carries_regex and dialect.is_time_limit_error(e):
+                log.error(
+                    '_build_search_results: search %d ran out of its %d ms'
+                    + ' for a regular expression',
+                    search_id,
+                    settings.SEARCH_REGEX_TIME_LIMIT,
                 )
             else:  # pragma: no cover - database error
                 log.exception(
@@ -1282,6 +1307,25 @@ def _restore_lock_wait(lock_wait: sql_dialect.LockWaitLimit) -> None:
     except DatabaseError:  # pragma: no cover - the connection failed during the build
         log.exception('_build_search_results: could not restore the lock wait; reconnecting')
         connection.close()
+
+
+def _carries_regex(selections: dict[str, Any], extras: dict[str, Any]) -> bool:
+    """Return whether a search's WHERE holds a regular-expression match.
+
+    `get_string_query` gives each value whose query type is ``regex`` a match of its own
+    (`sql_text.regex_match`), and only a string field takes that query type
+    (``settings.STRING_QTYPES``), so the query types of the fields the search constrains
+    say it without rendering anything.
+
+    Parameters:
+        selections: The search's constraints.
+        extras: Its query types, units and order.
+
+    Returns:
+        True when a constrained field's query types include ``regex``.
+    """
+    qtypes = extras.get('qtypes', {})
+    return any('regex' in qtypes.get(strip_numeric_suffix(name), ()) for name in selections)
 
 
 def _search_strings(
@@ -1839,11 +1883,14 @@ def _search_select(
 
 @functools.lru_cache(maxsize=_REGEX_CACHE_SIZE)
 def _server_accepts_regex(r: str) -> Literal[True]:
-    """Ask the server to compile a regular expression.
+    """Ask the server to compile a regular expression, within a time limit.
 
-    Only an acceptance is remembered: a refusal raises, and `functools.lru_cache`
-    does not cache a call that raises, so a refusal caused by a lost connection is
-    not taken for the pattern's answer.
+    Compiling a pattern can itself take a long time on PostgreSQL, so the check runs in
+    the dialect's `sql_dialect.SQLDialect.time_limit` of
+    ``settings.SEARCH_REGEX_TIME_LIMIT`` milliseconds, which on MySQL sends nothing. Only
+    an acceptance is remembered: a refusal raises, and `functools.lru_cache` does not
+    cache a call that raises, so a refusal caused by a lost connection is not taken for
+    the pattern's answer.
 
     Parameters:
         r: The regular expression, as the server's engine reads it
@@ -1853,9 +1900,13 @@ def _server_accepts_regex(r: str) -> Literal[True]:
         True, when the server accepted it.
 
     Raises:
-        django.db.DatabaseError: If the server refused it.
+        django.db.DatabaseError: If the server refused it, or ran out of time compiling
+            it.
     """
-    sql_dialect.current().check_regular_expression(connection.cursor(), r)
+    dialect = sql_dialect.current()
+    cursor = connection.cursor()
+    with dialect.time_limit(cursor, settings.SEARCH_REGEX_TIME_LIMIT):
+        dialect.check_regular_expression(cursor, r)
     return True
 
 
@@ -1865,8 +1916,10 @@ def _valid_regex(r: str, *, ascii_column: bool = False) -> str | None:
     The caller writes ICU's syntax. The brand's dialect gives the pattern its server
     reads (`sql_dialect.SQLDialect.regular_expression`), refusing one its engine would
     read differently, and the server is then asked to compile it, since OPUS searches
-    run the expression there rather than in Python. Each process remembers the patterns
-    the server accepted, up to `_REGEX_CACHE_SIZE` of them.
+    run the expression there rather than in Python. A pattern the server takes longer to
+    compile than the regular expression's time limit allows is refused too
+    (`_server_accepts_regex`). Each process remembers the patterns the server accepted, up
+    to `_REGEX_CACHE_SIZE` of them.
 
     Parameters:
         r: The regular expression, as the caller typed it, or folded for an ASCII

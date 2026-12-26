@@ -329,22 +329,24 @@ that account ``USAGE`` on each schema it serves (``GRANT USAGE ON SCHEMA <schema
 tables, and gives it again on every schema that replaces one: a new schema carries
 none of the grants of the one before it.
 
-**Give the account a statement timeout**, with ``ALTER ROLE <user> SET
-statement_timeout = '<duration>'``. It is part of deploying OPUS on PostgreSQL, and
-:ref:`user_guide_database_server_time_limit` describes it beside how a statement's time
-is limited on MySQL. PostgreSQL matches a regular expression for as long
-as the pattern takes, so without a limit a search on a pathological pattern occupies a
-database connection for as long as that is. The duration is the service's to choose. It
-has to exceed the longest request the service means to answer, and storing a large
-search's results is the longest statement the application sends. The limit reaches the
-web application because its connection asks only for its schema as it connects, so its
-sessions take the account's settings. The import connects as the same account when the
-deploy scripts run it, and is not held to the limit: its connection asks for no
-statement timeout as it connects, and a setting asked for there outranks the account's
-and the database's, so an index build or a bulk load that runs longer than a search may
-complete. Copying a schema to a second server is not held to it either: ``pg_dump``
-and the script ``pg_restore`` writes each set ``statement_timeout`` to 0 first, and
-``load_db.sh`` does as well before it gathers the copy's statistics.
+**A statement's time.** PostgreSQL matches a regular expression for as long as the
+pattern takes, so OPUS limits the statements that carry one itself: storing the results
+of a search that holds a regular expression, and the server's check that a pattern
+compiles (:ref:`user_guide_database_server_time_limit`). The account needs no limit of
+its own. A statement timeout on it, ``ALTER ROLE <user> SET statement_timeout =
+'<duration>'``, is a further limit on every other statement, and optional. The duration
+is the service's to choose. It has to exceed the longest request the service means to
+answer, and storing a large search's results is the longest statement the application
+sends; for the statements OPUS limits itself, its own limit takes the account's place.
+The account's limit reaches the web application because its connection asks only for its
+schema as it connects, so its sessions take the account's settings. The import connects
+as the same account when the deploy scripts run it, and is not held to the limit: its
+connection asks for no statement timeout as it connects, and a setting asked for there
+outranks the account's and the database's, so an index build or a bulk load that runs
+longer than a search may complete. Copying a schema to a second server is not held to
+it either: ``pg_dump`` and the script ``pg_restore`` writes each set
+``statement_timeout`` to 0 first, and ``load_db.sh`` does as well before it gathers the
+copy's statistics.
 
 .. _user_guide_installation_postgresql_replace:
 

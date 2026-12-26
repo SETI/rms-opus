@@ -233,11 +233,12 @@ class SQLDialect(ABC):
 
         A statement that runs out of time raises `django.db.DatabaseError`, for which
         `is_time_limit_error` is true, out of the context. The limit ends with the
-        context, inside a `django.db.transaction.atomic` block as outside one. The caller
-        also builds the ``SELECT`` with the same limit as its ``max_execution_time``: a
-        brand that limits the statement through `execution_time_hint` does nothing here.
-        The cursor keeps the result of the caller's last statement in the context after
-        the context ends, so the caller may fetch it then.
+        context, inside a `django.db.transaction.atomic` block as outside one. A brand
+        that limits a ``SELECT`` through `execution_time_hint` does nothing here, so a
+        caller that wants the limit on that brand too also builds the ``SELECT`` with the
+        same limit as its ``max_execution_time``. The cursor keeps the result of the
+        caller's last statement in the context after the context ends, so the caller may
+        fetch it then.
 
         Parameters:
             cursor: The cursor the statements run on.

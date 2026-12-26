@@ -577,6 +577,10 @@ STRINGCHOICE_FULL_SEARCH_COUNT_THRESHOLD = 100000
 STRINGCHOICE_FULL_SEARCH_TIME_THRESHOLD = 500  # ms
 # Timeout for SELECT When not joined with the search's results
 STRINGCHOICE_FULL_SEARCH_TIME_THRESHOLD2 = 500  # ms
+# Timeout, on PostgreSQL, for the statement that stores the results of a search holding a
+# regular expression, and for the server's check that it compiles the pattern. MySQL
+# stops each match at its regexp_time_limit instead, and sends these statements unlimited.
+SEARCH_REGEX_TIME_LIMIT = 30000  # ms
 
 THUMBNAIL_NOT_FOUND = 'https://opus.pds-rings.seti.org/static_media/img/thumbnail_not_found.png'
 

@@ -744,9 +744,12 @@ PostgreSQL ``CAST(<column> AS text)``.
 
 **Time limits and lock waits.**
 :meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.time_limit` is a context that
-limits how long its statements may run: on MySQL it does nothing, since the statement's
-hint carries the limit, and on PostgreSQL it runs them in an atomic block that sets
-``statement_timeout`` with ``SET LOCAL``.
+limits how long its statements may run: on MySQL it does nothing, since a ``SELECT``'s
+hint carries the limit there and the server stops a regular expression's match at its
+``regexp_time_limit``, and on PostgreSQL it runs them in an atomic block that sets
+``statement_timeout`` with ``SET LOCAL``. The string choices' statements run in it, and
+so do the statement that stores a regular-expression search's results and the server's
+check of a pattern (:ref:`dev_guide_webapp_search_cache`).
 :meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.lock_wait_limit` returns a
 :class:`~opus_app.apps.tools.sql_dialect.base.LockWaitLimit`: the caller runs its
 statements in the limit's

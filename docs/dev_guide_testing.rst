@@ -195,6 +195,16 @@ differ. On PostgreSQL it writes PostgreSQL's own, and refuses to write anything 
 other answer differs from the one recorded. Record them again after a change to the
 fixture, or to what a listed request answers, and review the difference.
 
+``import_tests/test_regex_time_limit.py`` serves a copy of the schema the same way, with
+steps of its own and no goldens, to show a regular-expression search answered within its
+time limit on both brands and, on PostgreSQL, one that runs out of it: another session
+locks the searched table, so the search's statement waits until its limit, lowered for
+the step, stops it, as the string choices' statements are made to reach theirs. The
+search is then built by the next request for it, and a search holding no regular
+expression waits on the same lock for the build's lock wait instead. MySQL stops each
+match at its ``regexp_time_limit``, which no request can make run out without a pattern
+written to be slow, so those steps are skipped there.
+
 .. _dev_guide_testing_faults:
 
 ``OPUS_IMPORT_FAULT`` is set by the suite itself, in the environment of an
