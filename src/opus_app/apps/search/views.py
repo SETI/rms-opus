@@ -455,7 +455,9 @@ def _highlighted_choices(choices: list[Any], partial_query: str, qtype: str) -> 
     multiply it. Compiling cannot be stopped once begun, so a pattern that may cost more
     than `_HIGHLIGHT_COMPILE_LIMIT` units to compile (`_compile_units`), or whose cost the
     scan cannot bound, is not compiled at all, and the choices are returned as they were
-    given. No compiled pattern is kept past the call.
+    given. Nothing of the pattern is kept past the call: it is compiled uncached, and the
+    ``regex`` module's cache, which nothing else in the application uses, is purged of
+    its note of the pattern's text.
 
     Parameters:
         choices: The choices the database returned.
@@ -474,13 +476,22 @@ def _highlighted_choices(choices: list[Any], partial_query: str, qtype: str) -> 
         pattern = regex.compile(
             f'({pattern_text})', regex.IGNORECASE | regex.V1, cache_pattern=False
         )
-        # A match given no time left raises TimeoutError, and so does one the time left
-        # cuts short.
-        return [pattern.sub('<b>\\1</b>', x, timeout=deadline - time.monotonic()) for x in choices]
+        highlighted = []
+        for choice in choices:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return choices
+            # A match the time left cuts short raises TimeoutError.
+            highlighted.append(pattern.sub('<b>\\1</b>', choice, timeout=remaining))
+        return highlighted
     except Exception:
         # The database accepted the pattern, which may still be one the regex module
         # refuses or takes too long over; the choices themselves are unaffected.
         return choices
+    finally:
+        # The module notes every pattern text it compiles, kept or not, and drops the
+        # notes only as its cache of kept patterns fills, which it never does here.
+        regex.purge()
 
 
 def _compile_units(pattern_text: str) -> int | None:

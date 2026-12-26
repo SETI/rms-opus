@@ -102,8 +102,10 @@ pattern's text for a bound on that cost: the product of every counted repeat's m
 nested or not, times the text's length plus a weight (``_HIGHLIGHT_ATOM_WEIGHT``) for
 each ``[``, ``\p`` and ``\P``. A pattern over ``_HIGHLIGHT_COMPILE_LIMIT``, or one that
 turns on verbose mode, whose repeats the scan cannot read, leaves every suggestion
-unhighlighted without compiling. The pattern is compiled with ``cache_pattern=False``,
-so it is not kept after the request. An answer left unhighlighted is cached like any
+unhighlighted without compiling. Nothing of the pattern is kept after the request: it is
+compiled with ``cache_pattern=False``, and ``regex.purge()`` then drops the module's note
+of the pattern's text, which it makes for every pattern it compiles; nothing else in the
+application uses the module's cache. An answer left unhighlighted is cached like any
 other.
 
 Results are cached in the Django cache, under a key

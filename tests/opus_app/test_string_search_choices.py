@@ -9,7 +9,7 @@ is a property of the two servers. The last tests pin how the autocomplete highli
 choices the server returned, which is the same on both brands.
 """
 
-import importlib
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -343,7 +343,10 @@ def test__highlighted_choices_a_timed_out_match_leaves_every_choice(
             return repl.replace('\\1', text)
 
     stand_in = SimpleNamespace(
-        compile=lambda *_, **__: TimingOutPattern(), IGNORECASE=regex.IGNORECASE, V1=regex.V1
+        compile=lambda *_, **__: TimingOutPattern(),
+        purge=lambda: None,
+        IGNORECASE=regex.IGNORECASE,
+        V1=regex.V1,
     )
     monkeypatch.setattr(search_views, 'regex', stand_in)
     choices = ['iss', 'iss', 'iss']
@@ -437,6 +440,7 @@ def test__a_pattern_over_the_compile_limit_is_not_compiled(
     compiled: list[str] = []
     stand_in = SimpleNamespace(
         compile=lambda text, *_, **__: compiled.append(text),
+        purge=lambda: None,
         IGNORECASE=regex.IGNORECASE,
         V1=regex.V1,
     )
@@ -468,12 +472,24 @@ def test__a_literal_query_with_braces_is_highlighted() -> None:
     ]
 
 
-def test__highlighting_keeps_no_compiled_pattern() -> None:
-    """The regex module's own cache holds no pattern compiled for highlighting."""
-    pattern_cache = importlib.import_module('regex._main')._cache
+def test__highlighting_keeps_nothing_of_a_pattern() -> None:
+    """The regex module holds neither the compiled pattern nor a note of its text afterwards."""
+    module = sys.modules[regex.compile.__module__]
     pattern_text = 'iss-highlighting-cache-probe'
     choices = [f'co-{pattern_text}']
     assert search_views._highlighted_choices(choices, pattern_text, 'regex') == [
         f'co-<b>{pattern_text}</b>'
     ]
-    assert [key for key in pattern_cache if key[0] == f'({pattern_text})'] == []
+    assert [key for key in module._cache if key[0] == f'({pattern_text})'] == []
+    assert [key for key in module._locale_sensitive if key[1] == f'({pattern_text})'] == []
+
+
+def test__highlighting_out_of_time_or_refused_keeps_nothing_either(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The note of a pattern's text goes when the time runs out, and when it does not compile."""
+    module = sys.modules[regex.compile.__module__]
+    monkeypatch.setattr(settings, 'STRINGCHOICE_HIGHLIGHT_TIME_LIMIT', 0)
+    assert search_views._highlighted_choices(['iss'], 'iss-probe-out-of-time', 'regex') == ['iss']
+    assert search_views._highlighted_choices(['iss'], 'iss-probe-(refused', 'regex') == ['iss']
+    assert [key for key in module._locale_sensitive if 'iss-probe-' in key[1]] == []
