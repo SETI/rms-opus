@@ -110,9 +110,10 @@ _COUNTED_REPEAT = re.compile(r'\{([0-9]*)(?:,[0-9]*)?\}')
 # Where an expensive atom may start: a set, or a property.
 _EXPENSIVE_ATOM = re.compile(r'\[|\\[pP]')
 
-# Inline flags that turn on verbose mode, in which a counted repeat's numbers may hold
-# whitespace and comments that _COUNTED_REPEAT does not read.
-_VERBOSE_FLAGS = re.compile(r'\(\?[0-9A-Za-z^-]*x[0-9A-Za-z^-]*[:)]')
+# Inline flags that name verbose mode, in which a counted repeat's numbers may hold
+# whitespace and comments that _COUNTED_REPEAT does not read: "(?" and flag characters up
+# to an "x". The characters before the "x" exclude it, so the scan is linear in the text.
+_VERBOSE_FLAGS = re.compile(r'\(\?[0-9A-Za-wyz^-]*x')
 
 # How many rows a search's build writes before the planner's statistics of
 # search_results.search_id are refreshed after it

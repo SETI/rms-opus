@@ -372,8 +372,13 @@ def test__highlighted_choices_a_timed_out_match_leaves_every_choice(
         ('[{3}]', 45),
         ('a{ 101 }', 8),
         ('(?<=x)a', 7),
+        ('(?:x)a', 6),
+        ('(?P<n>x)a', 9),
+        ('(?#x)a', 6),
         ('(?x)a', None),
         ('(?ix:a)', None),
+        ('(?i-x)a', None),
+        ('(?V1x', None),
     ],
     ids=[
         'sequential',
@@ -388,8 +393,13 @@ def test__highlighted_choices_a_timed_out_match_leaves_every_choice(
         'brace-in-a-set',
         'not-a-repeat',
         'lookbehind',
+        'group',
+        'named-group',
+        'comment',
         'verbose',
         'scoped-verbose',
+        'verbose-turned-off',
+        'verbose-unclosed',
     ],
 )
 def test__compile_units(
