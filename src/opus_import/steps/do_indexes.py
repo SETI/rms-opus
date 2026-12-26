@@ -5,19 +5,24 @@ A fresh import creates each observation and mult table with only the keys a load
 few indexes as possible. This step, the first of finalization, adds the rest once, in
 three phases:
 
-1. **The plain keys**, grouped per table into ``ALTER TABLE ... ADD KEY ..., ADD KEY
-   ...`` statements, run for different tables at once over ``[import] index_workers``
-   connections (`ImportDBSuper.build_indexes`), each table analyzed first so that its
-   keys' estimates count the rows its loads wrote. Each statement's sort memory is sized
-   to the estimated sort of its largest key, within a share of a quarter of the server's
-   buffer pool divided among the indexes it builds at once, and its sorts go to
-   ``[import] server_tmpdir`` when that is set. When the free space there can be read,
-   the statements running at once must fit it together: a table's keys are split into
-   as many statements as that takes, and a key whose own estimate exceeds the whole of
-   it is refused. Otherwise each table's keys go in one statement, and the estimate is
-   logged.
-2. **The foreign keys**, one at a time with ``foreign_key_checks`` off, after every plain
-   key, since each takes an exclusive lock on the table it references.
+1. **The plain keys**, grouped per table into statements by the brand
+   (`ImportDBIndexBuild.add_keys_statements`), run for different tables at once over
+   ``[import] index_workers`` connections (`ImportDBIndexBuild.build_indexes`), each
+   table analyzed first so that its keys' estimates count the rows its loads wrote. On
+   MySQL a statement is ``ALTER TABLE ... ADD KEY ..., ADD KEY ...``. Each statement's
+   sort memory is sized to the estimated sort of its largest key, within a share of a
+   quarter of the server's buffer pool divided among the indexes it builds at once, and
+   its sorts go to ``[import] server_tmpdir`` when that is set. When the free space there
+   can be read, the statements running at once must fit it together: a table's keys are
+   split into as many statements as that takes, and a key whose own estimate exceeds the
+   whole of it is refused. Otherwise each table's keys go in one statement, and the
+   estimate is logged. On PostgreSQL each key is one statement, which builds its index
+   and its ``upper()`` twin, if it has one, within the server's own
+   ``maintenance_work_mem`` and ``max_parallel_maintenance_workers``; no estimate is
+   made and no space budget holds the builds.
+2. **The foreign keys**, one at a time after every plain key, since each takes an
+   exclusive lock on the table it references: on MySQL with ``foreign_key_checks`` off,
+   and on PostgreSQL each checked against the rows the table holds.
 3. **ANALYZE** of every table that gained a key.
 
 It is idempotent: the keys a table already has, compared by kind and ordered columns
@@ -33,72 +38,12 @@ from typing import TYPE_CHECKING
 
 from opus_config import get_config
 from opus_import import import_util
-from opus_import.importdb.super import ImportDBError, IndexStatement
-from opus_import.table_keys import KEY_FILTERED_TABLE_PREFIXES, TableKey, add_secondary_indexes
+from opus_import.importdb.errors import ImportDBError
+from opus_import.importdb.index_build import IndexStatement
+from opus_import.table_keys import KEY_FILTERED_TABLE_PREFIXES, add_secondary_indexes
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from opus_import.context import ImportContext
-    from opus_import.importdb.super import ImportDBSuper, SchemaColumn
-
-
-def _key_label(keys: Sequence[TableKey]) -> str:
-    """Return what a statement adds, as the timings name it.
-
-    Parameters:
-        keys: The keys the statement adds.
-
-    Returns:
-        The keys' descriptions, joined by ``+``.
-    """
-    return '+'.join(key.describe() for key in keys)
-
-
-def _group_keys(
-    db: ImportDBSuper,
-    table_name: str,
-    schema: Sequence[SchemaColumn],
-    keys: Sequence[TableKey],
-    space_budget: int | None,
-) -> list[IndexStatement]:
-    """Group one table's plain keys into the statements that add them.
-
-    Parameters:
-        db: The open database.
-        table_name: The table.
-        schema: Its schema.
-        keys: The keys to add, none of them a foreign key.
-        space_budget: The temporary space the statements running at once may hold
-            together, or None for none.
-
-    Returns:
-        One statement for all the keys without a budget; with one, as many as keep each
-        statement's estimate within it, keys in order. A key whose own estimate exceeds
-        the budget is a statement of its own, which `ImportDBSuper.build_indexes` refuses.
-    """
-    sized = [(key, db.key_space_bytes(table_name, schema, key)) for key in keys]
-    groups: list[list[tuple[TableKey, int]]] = []
-    for key, space in sized:
-        if (
-            groups
-            and space_budget is not None
-            and sum(s for _, s in groups[-1]) + space > space_budget
-        ):
-            groups.append([])
-        if not groups:
-            groups.append([])
-        groups[-1].append((key, space))
-    return [
-        IndexStatement(
-            sql=db.add_keys_statement(table_name, [key for key, _ in group]),
-            label=_key_label([key for key, _ in group]),
-            space_bytes=sum(space for _, space in group),
-            sort_bytes=max(space for _, space in group),
-            key_count=len(group),
-        )
-        for group in groups
-    ]
 
 
 def create_indexes(ctx: ImportContext) -> bool:
@@ -137,7 +82,7 @@ def create_indexes(ctx: ImportContext) -> bool:
             # The estimates read the server's row count, which can predate the loads
             # until the table is analyzed.
             db.analyze_table(table_name)
-            plain[table_name] = _group_keys(db, table_name, schema, plain_keys, space_budget)
+            plain[table_name] = db.add_keys_statements(table_name, schema, plain_keys, space_budget)
             total_estimate += sum(statement.space_bytes for statement in plain[table_name])
         for key in missing:
             if key.kind == 'foreign':

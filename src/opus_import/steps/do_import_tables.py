@@ -15,7 +15,8 @@ every table in the schema but Django's own: the ones `OPUS_TABLE_PREFIXES` and
 `OPUS_TABLE_NAMES` name.
 
 These are the table-preparation internals of `opus_import.steps.do_import`, not a step of
-their own.
+their own, and `analyze_all_tables`, which settles the same tables for reading for the
+finishing step ``--analyze-tables``.
 """
 
 from __future__ import annotations
@@ -355,15 +356,15 @@ def restore_retired_rows(
     q = db.quote_identifier
     for start in range(0, len(obs_general_ids), db.transaction_rows):
         chunk = list(obs_general_ids[start : start + db.transaction_rows])
-        placeholders = ','.join(['%s'] * len(chunk))
+        among, among_params = db.in_values_condition(q('id'), chunk)
         db.retrying(
             f'Restoring the rows generation {generation} retired',
             functools.partial(
                 db.update_row,
                 'obs_general',
                 {generations.REMOVED_GENERATION_COLUMN: None},
-                f'{q("id")} IN ({placeholders}) AND {q(generations.REMOVED_GENERATION_COLUMN)}=%s',
-                [*chunk, generation],
+                f'{among} AND {q(generations.REMOVED_GENERATION_COLUMN)}=%s',
+                [*among_params, generation],
             ),
         )
 
@@ -388,12 +389,9 @@ def delete_observations(ctx: ImportContext, obs_general_ids: Sequence[int]) -> N
     other_tables = [name for name in sorted(db.table_names(prefix='obs_')) if name != 'obs_general']
     for start in range(0, len(obs_general_ids), db.transaction_rows):
         chunk = list(obs_general_ids[start : start + db.transaction_rows])
-        placeholders = ','.join(['%s'] * len(chunk))
         for table_name in other_tables:
-            db.delete_rows(
-                table_name, f'{q("obs_general_id")} IN ({placeholders})', where_params=chunk
-            )
-        db.delete_rows('obs_general', f'{q("id")} IN ({placeholders})', where_params=chunk)
+            db.delete_rows(table_name, *db.in_values_condition(q('obs_general_id'), chunk))
+        db.delete_rows('obs_general', *db.in_values_condition(q('id'), chunk))
 
 
 def _bundle_id_ranges(
@@ -526,7 +524,11 @@ def create_tables_for_import(
 
 
 def analyze_all_tables(ctx: ImportContext) -> None:
-    """Recompute the key distribution statistics of every ``obs_`` and mult table.
+    """Settle every ``obs_`` and mult table for reading, for ``--analyze-tables``.
+
+    Each table's statistics are recomputed, with whatever housekeeping the brand's reads
+    depend on (`opus_import.importdb.catalog.ImportDBCatalog.settle_table`): on MySQL
+    ``ANALYZE TABLE``, on PostgreSQL ``VACUUM (ANALYZE)``.
 
     Parameters:
         ctx: The import run's context, for the open database.
@@ -535,4 +537,4 @@ def analyze_all_tables(ctx: ImportContext) -> None:
     assert db is not None
     table_names = sorted(db.table_names(prefix=['obs_', *mult_fields.MULT_TABLES]))
     for table_name in table_names:
-        db.analyze_table(table_name)
+        db.settle_table(table_name)

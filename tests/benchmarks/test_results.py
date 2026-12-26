@@ -1,5 +1,6 @@
 """The result-file schema, its labels, and the statistics every comparison rests on."""
 
+import ast
 import json
 import math
 import re
@@ -269,6 +270,69 @@ def test_a_web_measurement_is_refused_beside_web_runs_that_recorded_none(
         results.append_runs(label, {'git_sha': 'abc', 'web_measurement': _SCOPED}, [_run()])
 
 
+@pytest.mark.parametrize('earlier', sorted(results.IMPORT_COMMAND_KINDS))
+def test_an_import_measurement_is_refused_beside_any_import_commands_runs_that_recorded_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, earlier: str
+) -> None:
+    """A scoped finalize-only run is not added to a file whose warm-up, unfinalized or
+    other import command's runs recorded no scope."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-18', 'PR-PG', 'before', 'test', 'mysql', 'a')
+    results.append_runs(label, {'git_sha': 'abc'}, [_run(earlier)])
+    scoped = {'server_scope_memory_max_bytes': 24 << 30}
+    with pytest.raises(ResultError, match='import_measurement was None and is now'):
+        results.append_runs(
+            label, {'git_sha': 'abc', 'import_measurement': scoped}, [_run('finalize')]
+        )
+
+
+def test_an_import_measurement_is_accepted_beside_web_runs_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Web runs record no import measurement, so the first import beside them adds one."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-18', 'PR-PG', 'before', 'test', 'mysql', 'a')
+    results.append_runs(label, {'git_sha': 'abc'}, [_run()])
+    scoped = {'server_scope_memory_max_bytes': 24 << 30}
+    path = results.append_runs(label, {'import_measurement': scoped}, [_run('import')])
+    assert json.loads(path.read_text())['environment']['import_measurement'] == scoped
+
+
+def _recorded_kinds(tree: ast.AST) -> set[str]:
+    """Return every run kind a module's code names: in a ``new_run`` call, assigned to a
+    run's ``kind`` or to a variable ``kind``."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, 'id', None) == 'new_run':
+            named = node.args
+        elif isinstance(node, ast.Assign) and any(
+            (isinstance(target, ast.Name) and target.id == 'kind')
+            or (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.slice, ast.Constant)
+                and target.slice.value == 'kind'
+            )
+            for target in node.targets
+        ):
+            named = [node.value]
+        else:
+            continue
+        found |= {
+            item.value
+            for value in named
+            for item in ast.walk(value)
+            if isinstance(item, ast.Constant) and isinstance(item.value, str)
+        }
+    return found
+
+
+def test_every_kind_the_import_command_records_pins_its_measurement() -> None:
+    """The kinds are read from ``bench_import``'s code, so a new one cannot be left out."""
+    source = Path(results.__file__).with_name('bench_import.py').read_text(encoding='utf-8')
+    assert _recorded_kinds(ast.parse(source)) == results.IMPORT_COMMAND_KINDS
+    assert results.PINNED_BY_RUN_KIND['import_measurement'] == results.IMPORT_COMMAND_KINDS
+
+
 def test_web_runs_that_planted_another_number_of_rows_are_refused_within_a_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -488,3 +552,104 @@ def test_a_label_is_checked_before_the_runs_exist(
     with pytest.raises(ResultError, match='generation_update was'):
         results.require_appendable(label, other)
     assert (tmp_path / label.file_name).read_text() == before
+
+
+#: The import measurement of a MySQL import outside its scope, and of one in it.
+_IMPORT_UNSCOPED = {'server_scope_memory_max_bytes': None}
+_IMPORT_SCOPED = {'server_scope_memory_max_bytes': 24 << 30}
+
+
+@pytest.mark.parametrize(
+    ('first', 'then'), [(_IMPORT_UNSCOPED, _IMPORT_SCOPED), (_IMPORT_SCOPED, _IMPORT_UNSCOPED)]
+)
+def test_scoped_and_unscoped_imports_are_refused_within_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: dict[str, Any], then: dict[str, Any]
+) -> None:
+    """A later import outside the scope cannot leave the earlier scope's limit standing."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-21', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, {'import_measurement': first}, [_run('import')])
+    with pytest.raises(ResultError, match=r'import_measurement was .* and is now'):
+        results.append_runs(label, {'import_measurement': then}, [_run('import')])
+
+
+def test_an_import_measurement_is_refused_beside_imports_that_recorded_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The earlier imports' scope is unknown, so it is not this one."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-21', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, {'git_sha': 'abc'}, [_run('import')])
+    with pytest.raises(ResultError, match='import_measurement was None and is now'):
+        results.append_runs(
+            label, {'git_sha': 'abc', 'import_measurement': _IMPORT_SCOPED}, [_run('import')]
+        )
+
+
+def test_web_runs_share_a_file_with_imports_of_any_measurement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A web run records no import measurement, and leaves the imports' standing."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-21', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, {'import_measurement': _IMPORT_UNSCOPED}, [_run('import')])
+    path = results.append_runs(label, {'web_measurement': _SCOPED}, [_run()])
+    assert json.loads(path.read_text())['environment']['import_measurement'] == _IMPORT_UNSCOPED
+
+
+def _settings(pool: str, infile: str = 'ON') -> dict[str, Any]:
+    """Return the server settings a MySQL command records, with the given buffer pool."""
+    return {'server_settings': {'innodb_buffer_pool_size': pool, 'local_infile': infile}}
+
+
+def test_runs_on_another_buffer_pool_size_are_refused_within_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server started in its scope has a smaller pool than one started without it."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-22', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, _settings('16106127360'), [_run('import')])
+    with pytest.raises(
+        ResultError,
+        match="server setting innodb_buffer_pool_size was '16106127360' and is now '19327352832'",
+    ):
+        results.append_runs(label, _settings('19327352832'), [_run()])
+
+
+def test_other_server_settings_may_change_within_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the settings `PINNED_SERVER_SETTINGS` names hold a file to one value."""
+    monkeypatch.setattr(results, 'RESULTS_DIR', tmp_path)
+    label = Label('2026-12-22', 'PR-PG', 'after', 'test', 'mysql', 'a')
+    results.append_runs(label, _settings('16106127360', 'OFF'), [_run('import')])
+    path = results.append_runs(label, _settings('16106127360', 'ON'), [_run()])
+    recorded = json.loads(path.read_text())['environment']['server_settings']
+    assert recorded['local_infile'] == 'ON'
+
+
+def test_results_of_two_buffer_pool_sizes_are_not_comparable() -> None:
+    """A before and an after on two pool sizes measured two servers."""
+    with pytest.raises(
+        ResultError,
+        match="differ in innodb_buffer_pool_size: '16106127360' and '19327352832'",
+    ):
+        results.check_comparable(
+            {'environment': _settings('16106127360')}, {'environment': _settings('19327352832')}
+        )
+
+
+@pytest.mark.parametrize(
+    'after',
+    [
+        _settings('16106127360', 'OFF'),
+        {'server_settings': {'shared_buffers': '1GB'}},
+        {},
+    ],
+    ids=['one-pool', 'one-records-none', 'no-settings'],
+)
+def test_results_on_one_buffer_pool_size_or_without_one_are_comparable(
+    after: dict[str, Any],
+) -> None:
+    """A pool size only one of them records is no difference."""
+    assert results.differing_settings(_settings('16106127360'), after) == []

@@ -1,4 +1,4 @@
-"""How captured statements are written, read back, classified, and summarized."""
+"""How captured statements are written, classified, and summarized."""
 
 import json
 from pathlib import Path
@@ -57,22 +57,34 @@ def test_a_write_is_planned_by_its_select() -> None:
     assert query_capture.inner_select(text) == 'SELECT id FROM obs_general WHERE time1 > 0'
 
 
-def test_a_capture_reads_back_as_written(tmp_path: Path) -> None:
-    """Tags, URLs, connections and multi-line statements survive the file."""
+def test_a_capture_is_written_as_plain_sql_with_its_tags(tmp_path: Path) -> None:
+    """Tags, URLs, connections and multi-line statements are in the file, each statement
+    ended by one semicolon."""
     blocks = [
         Block(
             tag='pages.empty/page_1',
             url='api/data.json?page=1&limit=100',
             statements=[
                 Statement(7, 'SELECT id\nFROM obs_general\nWHERE x = 1'),
-                Statement(8, 'SET SESSION a = 1'),
+                Statement(8, 'SET SESSION a = 1;'),
             ],
         ),
         Block(tag='search.empty/result_count', url='__api/meta/result_count.json?reqno=1'),
     ]
     path = tmp_path / 'queries.sql'
     query_capture.write_capture(path, blocks)
-    assert query_capture.read_capture(path) == blocks
+    assert path.read_text(encoding='utf-8') == (
+        '-- Captured by benchmarks/bench_db.py --dump-queries from the harness-owned server.\n'
+        '-- Regenerate it; do not edit it.\n'
+        '\n'
+        '-- block: pages.empty/page_1 api/data.json?page=1&limit=100\n'
+        '-- statement: connection 7\n'
+        'SELECT id\nFROM obs_general\nWHERE x = 1;\n'
+        '-- statement: connection 8\n'
+        'SET SESSION a = 1;\n'
+        '\n'
+        '-- block: search.empty/result_count __api/meta/result_count.json?reqno=1\n'
+    )
 
 
 def test_the_analyze_tree_is_summarized_from_its_top_and_its_tables() -> None:

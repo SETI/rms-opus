@@ -13,7 +13,14 @@ from typing import Any
 
 import pytest
 
-from opus_import import bundle_registry, cli, import_processes, import_util, importdb
+from opus_import import (
+    bundle_descriptors,
+    bundle_registry,
+    cli,
+    import_processes,
+    import_util,
+    importdb,
+)
 from opus_import.steps import do_import, do_import_tables, do_recover, do_register
 
 from .conftest import (
@@ -44,7 +51,7 @@ def _join_one_bundle(
     Returns:
         What `do_import.do_import_steps` returned, and the context.
     """
-    monkeypatch.setattr(import_util, 'yield_import_bundle_ids', lambda ctx: iter([]))
+    monkeypatch.setattr(bundle_descriptors, 'yield_import_bundle_ids', lambda ctx: iter([]))
     monkeypatch.setattr(do_import_tables, 'delete_bundle_from_obs_tables', delete)
     monkeypatch.setattr(do_import, 'import_one_bundle', load)
     monkeypatch.setattr(

@@ -7,19 +7,22 @@ Prerequisites
 -------------
 
 * **Python 3.12 or later**. The test matrix runs 3.12 through 3.15.
-* **MySQL 8.0.19 or later**, with a user allowed to create and drop databases. The
-  import pipeline creates every OPUS table itself, and writes its multi-row upserts
-  with the ``AS new`` row alias that 8.0.19 added.
-* **The MySQL client development headers**, because ``mysqlclient`` ships no Linux
-  wheel and is compiled during the install. On Debian or Ubuntu::
+* **A database server, MySQL 8.0.19 or later or PostgreSQL 16 or later**, to import
+  into, run the web application on, or run a suite that needs a database on;
+  ``[database] brand`` names the one in use. MySQL needs a user allowed to create and
+  drop databases: the import pipeline creates every OPUS table itself, and writes its
+  multi-row upserts with the ``AS new`` row alias that 8.0.19 added
+  (:ref:`user_guide_installation_mysql`). PostgreSQL needs a server built with ICU, and
+  the account and the database :ref:`user_guide_installation_postgresql` gives. :ref:`dev_guide_testing` says what
+  the import suite needs on each brand beyond them.
+* **The MySQL client development headers**, because the ``dev`` extra brings both
+  database drivers. MySQL's, ``mysqlclient``, comes with the ``mysql`` extra, ships no
+  Linux wheel and is compiled during the install. On Debian or Ubuntu::
 
       sudo apt-get install pkg-config default-libmysqlclient-dev build-essential
 
-* **A PostgreSQL server**, only to run the web application or the integration suite on
-  PostgreSQL; the ``dev`` extra brings its driver. Its database is a copy of a MySQL
-  import, which the benchmark harness's ``brand_copy`` loads in
-  :ref:`the application layout <dev_guide_benchmarks_application_layout>`; the import
-  pipeline writes MySQL alone.
+  PostgreSQL's, ``psycopg``, comes with the ``postgresql`` extra, and its binary build
+  needs no PostgreSQL headers.
 * **memcached**, if you want the web application's caching to behave the way a server
   does. It is not needed to run the tests.
 * **wkhtmltopdf**, only if you want the help pages' PDF downloads to work, and only a
@@ -29,7 +32,7 @@ Prerequisites
   integration suites that need the database such an import populates. Neither
   holdings-free suite touches them: ``tests/`` needs nothing, and ``import_tests/`` runs
   the import pipeline end to end against its own checked-in fixture, needing a MySQL
-  server but no holdings and no pre-populated database.
+  or PostgreSQL server but no holdings and no pre-populated database.
 
 A development checkout
 ----------------------
@@ -46,7 +49,8 @@ A development checkout
 which ``pip-audit`` checks along with everything else installed. The ``dev`` extra
 installs the test suite's dependencies, every checking tool this repository gates on,
 (through ``rms-opus[docs]``) Sphinx and its extensions, and (through
-``rms-opus[postgresql]``) the PostgreSQL driver, so one install covers everything below.
+``rms-opus[mysql]`` and ``rms-opus[postgresql]``) the MySQL and PostgreSQL drivers, so
+one install covers everything below.
 
 This chapter is the **development** installation. Bringing up a server -- installing the
 released distribution from PyPI, writing a configuration file, creating a database and
@@ -99,12 +103,16 @@ Environment variables
      - The live-database suites, whose coverage gate has its own configuration.
      - Set to ``integration_tests/.coveragerc`` by
        ``scripts/automated_tests/opus_run_unittests_coverage.sh``.
-   * - ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``, ``OPUS_TEST_DB_PASSWORD``
-     - ``pytest import_tests`` and the golden generator beside it
-       (``python -m import_tests.tools.make_mini_goldens``), to name a MySQL server for
-       the import suite alone. No OPUS program reads them.
-     - None of the three. Read as a set: with none of them set, both take the host,
-       user and password out of the ``OPUS_CONFIG`` file instead.
+   * - ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``, ``OPUS_TEST_DB_PASSWORD``,
+       ``OPUS_TEST_DB_BRAND``, ``OPUS_TEST_DB_DATABASE``
+     - ``pytest import_tests`` and the golden generators beside it
+       (``python -m import_tests.tools.make_mini_goldens`` and
+       ``python -m import_tests.tools.make_web_goldens``), to name a database server for
+       the import suite alone; the brand and database are what
+       ``import_tests/test_session_layer.py`` runs on (:ref:`dev_guide_testing`). No OPUS
+       program reads them.
+     - None of them. Read as a set: with none of them set, both take the host, user,
+       password, brand and database out of the ``OPUS_CONFIG`` file instead.
 
 ``tests/fixtures/opus_ci.toml`` is a checked-in configuration holding dummy
 credentials and paths under ``/tmp``. No job connects to the database it names and no
@@ -242,21 +250,34 @@ Both trigger the same way: on a push or a pull request against the branches thei
 
 ``run-tests.yml`` runs on GitHub-hosted runners. Its jobs are **Run Lint** (ruff,
 bandit, vulture, mypy, codespell, PyMarkdown), **Unit Tests** on Python 3.12 through 3.15, **Import
-Tests**, **Docs** (the same ``-W -n`` Sphinx build as above), and **Package**. None of
-them needs holdings; **Import Tests** is the only one that needs a database, and it
-brings its own as a MySQL service container.
+Tests**, **Import Tests (PostgreSQL 16)**, **Import Coverage**, **Docs** (the same
+``-W -n`` Sphinx build as above), and **Package**. None of them needs holdings; the two
+import jobs are the only ones that need a database, and each brings its own as a service
+container: MySQL 8.0 for **Import Tests**, and the ``postgres:16`` image for the other,
+whose server is the PostgreSQL project's Debian package and is built with ICU.
 
 **Import Tests** runs the whole import pipeline against the checked-in mini-holdings
-fixture -- see :ref:`dev_guide_import_fixture` -- and is the only job that measures unit
-coverage. It runs the suite twice on purpose: once for the assertions and the coverage
-report, and once for the module that reads that report to prove every ``obs`` function
-was executed rather than merely imported, which cannot see the report until the session
-that writes it has ended.
+fixture -- see :ref:`dev_guide_import_fixture` -- and measures the unit coverage the
+suite reaches on MySQL. It runs the suite twice on purpose: once for the assertions and
+the coverage report, and once for the module that reads that report to prove every
+``obs`` function was executed rather than merely imported, which cannot see the report
+until the session that writes it has ended.
+
+**Import Tests (PostgreSQL 16)** runs the same suite once, on PostgreSQL, through the
+``OPUS_TEST_DB_*`` variables (:ref:`dev_guide_testing`), as the image's superuser, since
+the suite sets ``session_replication_role``. It measures the coverage the suite reaches
+on PostgreSQL; the module that reads the MySQL job's report is left out here.
+
+**Import Coverage** runs after both. Neither import job reaches the other brand's
+statements, so neither holds the ``fail_under`` floor: this job combines the two
+measurements, uploads the result to codecov, and then holds the floor on the combined
+report.
 
 **Package** is the release path minus the upload: it builds the source distribution and
 the wheel, validates them with ``twine check --strict`` and ``pyroma``, then installs
-the wheel into a fresh virtual environment outside the checkout and runs its console
-scripts and checks the package data they read. Running it on every push is what keeps
+the wheel, with the ``mysql`` extra of ``tests/fixtures/opus_ci.toml``'s brand, into a
+fresh virtual environment outside the checkout and runs its console scripts and checks
+the package data they read. Running it on every push is what keeps
 the release from being the first thing to discover a packaging change. What it cannot
 cover is the upload itself, the API tokens, and what PyPI makes of the metadata on
 receipt; only a real publish exercises those.
@@ -271,8 +292,9 @@ refactor did not change what OPUS answers.
 
 The unit, import and integration jobs all install the same thing a developer does,
 ``pip install -e ".[dev]"`` -- **Run Lint** adds the ``benchmarks`` extra, so that the
-checkers see the harness as it runs, **Docs** installs ``".[docs]"`` and **Package**
-deliberately installs the built wheel instead of the project. No job installs from a
+checkers see the harness as it runs, **Docs** installs ``".[docs,mysql]"``, because the
+build sets Django up against ``tests/fixtures/opus_ci.toml``, whose brand is MySQL, and
+**Package** deliberately installs the built wheel instead of the project. No job installs from a
 lock file, so the integration job logs ``pip freeze``, which is where to look when a
 check that passed yesterday fails today.
 

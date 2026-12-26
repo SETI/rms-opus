@@ -47,7 +47,7 @@ Options:
 - `-d, --docs`: only the Sphinx build and the text checks (codespell, PyMarkdown).
 - `-m, --markdown`: only the text checks; `--codespell` or `--pymarkdown` for one of them.
 - `--ruff-check`, `--ruff-format`, `--mypy`, `--pytest`, `--pyroma`, `--bandit`, `--vulture`, `--pip-audit`, `--sphinx`: one check each; they combine.
-- `--import-tests`: also run the import suite, which needs a reachable MySQL server. It is never part of a default run; on its own it is added to the full run, and with another selection flag it is added to that selection.
+- `--import-tests`: also run the import suite, which needs a reachable MySQL or PostgreSQL server: the `OPUS_TEST_DB_*` variables name it, or, with none of them set, the `OPUS_CONFIG` file. It is never part of a default run; on its own it is added to the full run, and with another selection flag it is added to that selection.
 - `-w, --pytest-workers N`: pytest workers (`auto`, `1`, or a number).
 - `-s, --sequential` / `-p, --parallel`: run the lanes one after another (easier to read) or together (the default).
 - `-h, --help`: show usage.
@@ -77,8 +77,9 @@ there rather than from this skill. Each tool's settings are in `pyproject.toml`.
 | PyMarkdown | `pymarkdown scan` over the Markdown files, and `pymarkdown scan -r .claude` | `[tool.pymarkdown]` |
 
 The unit run measures no coverage. The coverage floor, `fail_under` in
-`[tool.coverage.report]`, belongs to the Import Tests CI job's
-`pytest import_tests --cov`, which needs MySQL; see `docs/dev_guide_testing.rst`.
+`[tool.coverage.report]`, belongs to the Import Coverage CI job, which combines what
+`pytest import_tests --cov` reaches on MySQL and on PostgreSQL; see
+`docs/dev_guide_testing.rst`.
 
 ## Execution Workflow
 
@@ -94,7 +95,7 @@ Check Progress:
 - [ ] codespell
 - [ ] PyMarkdown
 - [ ] Sphinx build with -W -n
-- [ ] Import suite, when the change touches the import pipeline and MySQL is available
+- [ ] Import suite, when the change touches the import pipeline and a MySQL or PostgreSQL server is available
 - [ ] All errors fixed
 - [ ] Re-verify all checks pass
 ```

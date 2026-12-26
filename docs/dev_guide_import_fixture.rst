@@ -9,8 +9,8 @@ tested without them: a few megabytes of real, subsetted archive metadata checked
 ``tests/fixtures/mini_holdings/``, which the ``import_tests`` suite assembles into a
 temporary holdings tree and runs the real ``opus_import`` command line against.
 
-The suite is not part of a bare ``pytest`` run. It needs a MySQL server, and it is asked
-for by name::
+The suite is not part of a bare ``pytest`` run. It needs a MySQL or PostgreSQL server,
+and it is asked for by name::
 
     pytest import_tests
 
@@ -335,13 +335,14 @@ keeps. It reports the sibling volumes whose primary index carries a column, or a
 class in a shared column, that the chosen representative's does not -- which is the
 evidence for giving a type a second representative.
 
-**Then the goldens.** They need a MySQL server and no holdings::
+**Then the goldens.** They need a MySQL or PostgreSQL server and no holdings::
 
     python -m import_tests.tools.make_mini_goldens
 
-It finds that server the way the suite does: the ``OPUS_TEST_DB_*`` variables when any of
-them is set, and the ``[database]`` table of the ``OPUS_CONFIG`` file otherwise, with
-``--host``, ``--user`` and ``--password`` overriding both. Sharing the rule is what keeps a
+It finds that server, its brand and the database a PostgreSQL connection opens the way the
+suite does: the ``OPUS_TEST_DB_*`` variables when any of them is set, and the
+``[database]`` table of the ``OPUS_CONFIG`` file otherwise, with ``--host``, ``--user``
+and ``--password`` overriding both for those three. Sharing the rule is what keeps a
 golden recorded against the server it will later be checked against.
 
 It builds the tree, runs the whole pipeline, and refuses to write anything unless the run
@@ -350,6 +351,10 @@ the expected-products assertion satisfied. A broken run can never be blessed. It
 ``--seed-whitelist`` option prints every distinct warning the run logged instead, which is
 how ``warning_whitelist.txt`` is first written -- each message reviewed, given its
 why-benign comment, and admitted one at a time.
+
+A change to the fixture can change what the web application answers too. Those answers are
+recorded by ``python -m import_tests.tools.make_web_goldens``, run as
+:ref:`the testing guide <dev_guide_testing_web_answers>` describes.
 
 Reading the diffs
 -----------------

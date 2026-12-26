@@ -27,8 +27,8 @@ joins the served observations (`sql_builder.served_observations_join`).
 
 `text_equal_filter`, `text_in_filter` and `text_order` are the ORM's forms of
 `opus_app.apps.tools.sql_text.text_equals`, `opus_app.apps.tools.sql_text.text_in` and
-`opus_app.apps.tools.sql_text.text_sort_keys`: they compare and sort an ASCII column as
-MySQL's collation does, which ignores case, on either brand.
+`opus_app.apps.tools.sql_text.text_sort_keys`: they compare and sort an ASCII column
+without regard to case on either brand.
 """
 
 from __future__ import annotations
@@ -148,7 +148,7 @@ def text_in_filter(field: str, texts: Sequence[str]) -> Q | Lookup[Any]:
 
 
 def text_order(field: str) -> list[str | OrderBy]:
-    """Return the ``QuerySet.order_by`` terms that sort an ASCII column as MySQL does.
+    """Return the ``QuerySet.order_by`` terms that sort an ASCII column without regard to case.
 
     Parameters:
         field: The field.
@@ -160,13 +160,14 @@ def text_order(field: str) -> list[str | OrderBy]:
 
 
 def is_text_search_column(table_name: str, column_name: str, form_type: str | None) -> bool:
-    """Return whether a column compares and sorts as MySQL's case-insensitive collations do.
+    """Return whether a column compares and sorts without regard to case.
 
-    Such a column is an ASCII column or a string-search column. MySQL's collations make
-    them ignore case; PostgreSQL holds them under ``COLLATE "C"``, so a statement reaches
-    the same rows, and sorts them as MySQL does, through
-    `opus_app.apps.tools.sql_text.text_equals`, `opus_app.apps.tools.sql_text.text_like` and
-    `opus_app.apps.tools.sql_text.text_sort_keys`.
+    Such a column is an ASCII column or a string-search column, which a statement compares
+    and sorts through `opus_app.apps.tools.sql_text.text_equals`,
+    `opus_app.apps.tools.sql_text.text_like` and
+    `opus_app.apps.tools.sql_text.text_sort_keys`. On MySQL the column's collation ignores
+    case; on PostgreSQL the column is ``COLLATE "C"``, and those compare and sort it
+    through ``upper()``.
 
     Parameters:
         table_name: The table, such as a `ResolvedCategory.table`.

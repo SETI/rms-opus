@@ -165,8 +165,8 @@ def get_session_id(request: HttpRequest) -> str | None:
     ASCII column of a fixed width, so a value that is not ASCII or is longer than that
     is refused before any query compares it. An accepted value is returned in the
     spelling the cart stores and compares
-    (`opus_app.apps.tools.sql_dialect.SQLDialect.session_key`): on PostgreSQL without
-    trailing spaces and with its letters in lower case, and on MySQL as given.
+    (`opus_app.apps.tools.sql_dialect.SQLDialect.session_key`): on MySQL as given, and on
+    PostgreSQL without trailing spaces and with its letters in lower case.
 
     Parameters:
         request: The request whose session is wanted.

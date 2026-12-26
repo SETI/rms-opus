@@ -22,9 +22,10 @@
 
 [database]
 
-# The brand of the back-end SQL database: "MySQL" or "PostgreSQL". The web
-# application runs on both; the import pipeline writes MySQL alone and refuses
-# PostgreSQL. Optional; the default is "MySQL".
+# The brand of the back-end SQL database: "MySQL" or "PostgreSQL". The import
+# pipeline and the web application both run on either. Each brand's driver comes
+# with its extra of the distribution: an installation on MySQL needs rms-opus[mysql],
+# and one on PostgreSQL rms-opus[postgresql]. Optional; the default is "MySQL".
 brand = "MySQL"
 
 # The host the OPUS and dictionary schemas live on. Usually "localhost".
@@ -42,8 +43,9 @@ database = ""
 # bytes of UTF-8.
 schema = "<SCHEMA_NAME>"
 
-# The database user and password. This user needs most privileges, including
-# table creation and deletion.
+# The database user and password. The import creates the OPUS tables as this user:
+# on MySQL it needs to create and drop databases, tables and views, and on PostgreSQL
+# to create schemas in `database`.
 user = "<DB_USER>"
 password = "<DB_PASSWORD>"
 
@@ -167,16 +169,17 @@ fake_error500_probability = 0.0
 log_file = "<IMPORT_LOG_DIR>/opus_import.log"
 debug_log_file = "<IMPORT_LOG_DIR>/opus_import_debug.log"
 
-# Whether observation rows are written with LOAD DATA LOCAL INFILE from a scratch
-# file, much the faster way, rather than with INSERT statements. The import falls back
-# to INSERT statements on its own, and says so in its log, when the server refuses
-# local files. Optional; the default is the value below.
+# Whether observation rows are bulk loaded, much the faster way, rather than written
+# with INSERT statements: on MySQL with LOAD DATA LOCAL INFILE from a scratch file, on
+# PostgreSQL with COPY ... FROM STDIN. On MySQL the import falls back to INSERT
+# statements on its own, and says so in its log, when the server refuses local files.
+# Optional; the default is the value below.
 bulk_load = true
 
-# The directory the bulk load writes its scratch files in. A load of a large table
+# The directory MySQL's bulk load writes its scratch files in. A load of a large table
 # writes gigabytes, so point this at disk if the system temporary directory is
-# memory-backed (a tmpfs). Optional; leaving it out uses the system temporary
-# directory.
+# memory-backed (a tmpfs). PostgreSQL's load writes no file and does not read this.
+# Optional; leaving it out uses the system temporary directory.
 # scratch_dir = "/var/tmp/opus_import"
 
 # The most rows one bulk load writes in one transaction. Lower it for shorter
@@ -227,6 +230,7 @@ status_interval_minutes = 5
 # A directory on the database server's host, writable by mysqld, where the server
 # sorts the indexes finalization builds, when its own temporary directory is too
 # small. It names a path on the server, not on the computer running the import.
-# Setting it needs an account that may set restricted session variables. Optional;
-# leaving it out keeps the server's own setting.
+# Setting it needs an account that may set restricted session variables. MySQL alone
+# reads it: PostgreSQL sorts within its own maintenance_work_mem. Optional; leaving it
+# out keeps the server's own setting.
 # server_tmpdir = "/var/tmp/mysql_ddl"

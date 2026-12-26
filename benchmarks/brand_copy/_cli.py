@@ -31,12 +31,11 @@ from benchmarks.brand_copy._mysql_load import (
     reload_schema,
     schema_exists,
 )
+from benchmarks.brand_copy._pg_layout import copy_layout
 from benchmarks.brand_copy._pg_types import (
     C_COLLATION,
     DEFAULT_TEXT_COLLATION,
     TextCollation,
-    column_type,
-    mult_id_types,
 )
 from benchmarks.brand_copy._postgres import (
     DEFAULT_DATABASE,
@@ -65,6 +64,7 @@ from benchmarks.brand_copy._sizes import (
     postgres_sizes,
     size_metrics,
 )
+from benchmarks.brand_copy._text_profile import TextProfile
 from benchmarks.brand_copy._timings import METRIC_PREFIX, LoadTimings
 from benchmarks.brand_copy._verify import (
     application_layout_problems,
@@ -78,7 +78,6 @@ from benchmarks.brand_copy._verify import (
     postgres_text_collations,
     read_postgres_catalog,
 )
-from benchmarks.pg_dialect import TextProfile
 from benchmarks.pg_server import PostgresServer, load_postgres_config
 from benchmarks.pg_server import server_environment as postgres_environment
 from benchmarks.results import (
@@ -92,6 +91,7 @@ from benchmarks.results import (
     new_run,
     require_appendable,
 )
+from opus_import.importdb.pg_layout.statements import column_type_clause
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -271,7 +271,7 @@ def _layout_details(layout: ApplicationLayout, collations: dict[str, Any]) -> di
         **layout.to_record(),
         'column_class_counts': layout.counts(),
         'collations': collations,
-        'mult_id_types': mult_id_types(layout),
+        'mult_id_types': layout.mult_id_types(),
     }
 
 
@@ -314,10 +314,13 @@ def _load_postgresql(args: argparse.Namespace) -> str:
         'wal_skip_threshold': load.wal_skip_threshold,
         'upper_twins': load.upper_twins,
         'postgresql_types': {
-            f'{table.name}.{column.name}': column_type(
-                definition.schema, table, column, collation=collation, layout=layout
-            )
-            for table in definition.tables
+            f'{table.name}.{column.name}': column_type_clause(definition.schema, column)
+            for table in copy_layout(
+                definition,
+                roles=None if layout is None else layout.search_roles(),
+                profile=profile,
+                text_collation=collation,
+            ).tables
             for column in table.columns
         },
     }
@@ -381,7 +384,7 @@ def _load_mysql(args: argparse.Namespace) -> str:
     definition = SchemaDefinition.load(args.dir)
     label = _label(args, 'mysql')
     server = _mysql_server()
-    # Held exclusive, as a probe session holds it, so that none reads the reload meanwhile.
+    # Held exclusive, so that no command that takes the lock reads the reload meanwhile.
     with server.web_runs_held(exclusive=True):
         environment = _environment(label, mysql_environment(server))
         load = load_mysql(

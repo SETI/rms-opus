@@ -34,7 +34,8 @@ by inspection:
   ``isinstance(..., int)`` before being rendered literally: ``LIMIT``/``OFFSET``
   (see :meth:`Select.limit`) and the statement time limit (given to the
   :class:`Select` constructor), which MySQL's ``MAX_EXECUTION_TIME`` optimizer hint
-  carries.
+  carries. PostgreSQL has no such hint; there the caller sets ``statement_timeout``
+  through the dialect.
 
   ``LIMIT`` is literal although MySQL and mysqlclient both take an ``int`` placeholder
   there: mysqlclient interpolates client-side and quotes anything that is not a number,
@@ -46,12 +47,12 @@ by inspection:
   parameter to the wrong list.
 
 Every construct whose text depends on the database brand -- identifier quoting, the
-join and index hints, the time limit, ``IN`` with a sequence parameter, ``REPLACE
-INTO``, the multi-table ``DELETE``, JSON, longitude arithmetic and the place of NULL in a
-sort -- is rendered by the dialect of the connection's brand
-(`opus_app.apps.tools.sql_dialect`). The statement's structure, and so the order of its
-parameters, is the same on every brand. How text compares, and the listing of a
-column's distinct values, are built from these expressions by
+join and index hints, the time limit, ``IN`` with a sequence parameter, the write that
+replaces rows holding a unique key, the ``DELETE`` through a join, JSON, longitude
+arithmetic and the place of NULL in a sort -- is rendered by the dialect of the
+connection's brand (`opus_app.apps.tools.sql_dialect`). The statement's structure, and
+so the order of its parameters, is the same on every brand. How text compares, and the
+listing of a column's distinct values, are built from these expressions by
 `opus_app.apps.tools.sql_text`.
 
 The rendering conventions (a comma with no following space between list items,
@@ -146,12 +147,12 @@ def value(val: Any) -> Expr:
 def ascii_comparable(text: str, *, compatibility: bool = True) -> str:
     """Return text as it may be compared with a column in the ASCII character set.
 
-    MySQL refuses to compare an ASCII column with text holding any other character
-    ("illegal mix of collations"). The text is folded toward ASCII as the accent-blind
-    ``utf8mb4_0900_ai_ci`` compares it: decomposed (NFKD), with the combining marks
-    dropped, so ``Müller`` compares as ``Muller``, the ligature U+FB01 as ``fi`` and the
-    full-width U+FF21 as ``A``, and the ASCII column's own collation ignores the case. A
-    character that still has no ASCII form becomes
+    An ASCII column holds ASCII text alone on both brands, and MySQL refuses to compare
+    one with text holding any other character ("illegal mix of collations"). The text is
+    folded toward ASCII as the accent-blind ``utf8mb4_0900_ai_ci`` compares it: decomposed
+    (NFKD), with the combining marks dropped, so ``Müller`` compares as ``Muller``, the
+    ligature U+FB01 as ``fi`` and the full-width U+FF21 as ``A``; the comparison ignores
+    the case. A character that still has no ASCII form becomes
     `opus_support.UNSTORED_ASCII_CHARACTER`, which the import refuses in an ASCII column
     and ``LIKE`` and a regular expression read as itself, so it matches nothing and the
     comparison finds what it finds for any value the column does not hold: ``=`` and
@@ -164,10 +165,10 @@ def ascii_comparable(text: str, *, compatibility: bool = True) -> str:
     `opus_support.UNSTORED_ASCII_CHARACTER` and matches only itself, which no stored
     value holds.
 
-    The folding is the same on both brands (`opus_app.apps.tools.sql_dialect`): a
-    PostgreSQL ASCII column holds the same ASCII text, compared through
-    `opus_app.apps.tools.sql_text.text_equals`, `opus_app.apps.tools.sql_text.text_in` and
-    `opus_app.apps.tools.sql_text.text_like`, which ignore case as MySQL's collation does.
+    The folding is the same on both brands (`opus_app.apps.tools.sql_dialect`), and the
+    folded text is compared through `opus_app.apps.tools.sql_text.text_equals`,
+    `opus_app.apps.tools.sql_text.text_in` and `opus_app.apps.tools.sql_text.text_like`,
+    which ignore case on both.
 
     Parameters:
         text: A value the caller gave, to be bound as a parameter.
@@ -916,7 +917,7 @@ def replace_into_values(
     One placeholder per column, so the statement is what `cursor.executemany` wants:
     the caller supplies one tuple of values per row.
 
-    REPLACE INTO, rather than a delete followed by an insert, is what makes adding
+    A replacing write, rather than a delete followed by an insert, is what makes adding
     an observation that is already in the cart safe against a concurrent request:
     the cart table's (session_id, obs_general_id) unique key turns the second write
     into a replacement instead of a duplicate.

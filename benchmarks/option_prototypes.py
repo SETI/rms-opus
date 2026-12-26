@@ -36,7 +36,9 @@ cost in bytes is read after ``ANALYZE TABLE`` with the statistics cache off: for
 ``default_rank``, the new key's own size, and the change in the base table's data and
 index bytes; for ``facet``, the table's data and index bytes. Last, the server is
 restarted once with ``innodb_fast_shutdown = 0``, so InnoDB merges its change buffer and
-writes every page before anything is timed on the copy (`settle_server`). The run (kind
+writes every page before anything is timed on the copy (`settle_server`); a running server
+whose buffer pool that restart would change is refused before anything is built, since the
+environment records the pool found (`benchmarks.bench_server.require_sized_pool`). The run (kind
 ``prototype``) goes into the label's result file, whose environment then names the copy
 as the label's schema, so ``bench_db`` and ``bench_web`` given the same label measure the
 copy.
@@ -63,6 +65,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from benchmarks.app_servers import ServerError
 from benchmarks.bench_server import (
     DB_HOST,
     DB_PASSWORD,
@@ -76,6 +79,7 @@ from benchmarks.bench_server import (
     query,
     quote_identifier,
     reexec_with_socket,
+    require_sized_pool,
     server_environment,
 )
 from benchmarks.resort_probe import top_level
@@ -90,8 +94,10 @@ from benchmarks.results import (
 )
 from benchmarks.schema_copy import clone_schema
 from benchmarks.sides import measured_side, require_no_pythonpath
-from opus_import import generations, import_util, mult_fields, table_keys
+from opus_import import generations, mult_fields, table_keys
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 from opus_import.importdb.mysql import MYSQL_FIELD_TYPE_SQL, STATS_SAMPLE_PAGES, ImportDBMySQL
+from opus_import.importdb.settings import ConnectionSettings
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -162,7 +168,7 @@ def _table_schema(table: str) -> list[dict[str, Any]]:
     Returns:
         The schema's entries.
     """
-    path = import_util.TABLE_SCHEMA_DIR / f'{table}.json'
+    path = TABLE_SCHEMA_DIR / f'{table}.json'
     entries: list[dict[str, Any]] = json.loads(path.read_text(encoding='utf-8'))
     return entries
 
@@ -304,7 +310,9 @@ def recreate_view(schema: str) -> None:
     Parameters:
         schema: The copy, whose ``obs_general_rows`` has the rank column.
     """
-    db = ImportDBMySQL(DB_HOST, '', schema, DB_USER, DB_PASSWORD, bulk_load=False)
+    db = ImportDBMySQL(
+        ConnectionSettings(DB_HOST, '', schema, DB_USER, DB_PASSWORD), bulk_load=False
+    )
     try:
         db.create_obs_general_view(view_schema_with_rank())
     finally:
@@ -688,6 +696,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     environment: dict[str, Any] = {**host_environment(), **side.environment()}
     with server.running():
+        # The settle restarts the server after its environment is read.
+        try:
+            require_sized_pool(server)
+        except ServerError as err:
+            raise SystemExit(str(err)) from err
         environment.update(server_environment(server))
         run = build_prototype(
             server,

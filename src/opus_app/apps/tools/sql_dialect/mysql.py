@@ -197,7 +197,7 @@ class MySQLDialect(SQLDialect):
         return session_id
 
     def text_sort_keys(self, column_sql: str) -> list[str]:
-        """Return the column alone: its collation sorts as MySQL sorts."""
+        """Return the column alone: its collation sorts it without regard to case."""
         return [column_sql]
 
     def orm_text_equal(self, field: str, text: str | None) -> Q | Lookup[Any]:
@@ -209,7 +209,7 @@ class MySQLDialect(SQLDialect):
         return Q(**{f'{field}__in': texts})
 
     def orm_text_order(self, field: str) -> list[str | OrderBy]:
-        """Return the field's name: the column's collation sorts as MySQL sorts."""
+        """Return the field's name: the column's collation sorts it without regard to case."""
         return [field]
 
     groups_every_selected_column = False

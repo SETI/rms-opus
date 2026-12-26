@@ -54,6 +54,7 @@ import traceback
 from typing import TYPE_CHECKING
 
 from opus_import import (
+    bundle_descriptors,
     bundle_registry,
     import_processes,
     import_util,
@@ -379,7 +380,14 @@ def do_import_steps(ctx: ImportContext) -> bool:
     db = ctx.db
     assert db is not None
 
-    named_bundles = list(import_util.yield_import_bundle_ids(ctx))
+    named_bundles = list(bundle_descriptors.yield_import_bundle_ids(ctx))
+    # Only an invocation that acts on bundles applies the exclusion; opus_import.cli has
+    # validated it in every invocation.
+    excluded = (
+        bundle_descriptors.excluded_bundle_ids(ctx)
+        if bundle_descriptors.uses_bundles(ctx.args)
+        else set()
+    )
 
     # Before anything else, so that there are no vestigial mult rows and the ids start
     # again.
@@ -433,9 +441,9 @@ def do_import_steps(ctx: ImportContext) -> bool:
 
     if ctx.args.join:
         among = set(named_bundles) if ctx.args.bundles else None
-        return import_from_queue(ctx, among, _excluded_bundles(ctx))
+        return import_from_queue(ctx, among, excluded)
 
-    bundle_id_list = _bundles_to_import(ctx, named_bundles)
+    bundle_id_list = _bundles_to_import(ctx, named_bundles, excluded)
     registration = _register(ctx, bundle_id_list, make_pending=True)
     if registration is None:
         return False
@@ -515,12 +523,6 @@ def _none_importing(ctx: ImportContext, bundle_ids: list[str], option: str) -> b
     return False
 
 
-def _excluded_bundles(ctx: ImportContext) -> set[str]:
-    """Return the bundles ``--exclude-bundles`` names."""
-    text = ctx.args.exclude_bundles
-    return set(text.split(',')) if text else set()
-
-
 def _register(
     ctx: ImportContext, bundle_ids: list[str], *, make_pending: bool
 ) -> do_register.Registration | None:
@@ -589,7 +591,8 @@ def import_from_queue(
     Parameters:
         ctx: The import run's context, with its path chosen.
         among: The only bundles the importer claims, or None for any.
-        excluding: Bundles it never claims, from ``--exclude-bundles``, or None.
+        excluding: Bundles it never claims, the ids ``--exclude-bundles`` names
+            (`opus_import.bundle_descriptors.excluded_bundle_ids`), or None.
 
     Returns:
         True when the queue was emptied and every bundle the importer imported is
@@ -935,31 +938,45 @@ def _queue_holders(ctx: ImportContext, bundle_ids: list[str]) -> list[tuple[str,
     return [(bundle_id, held[bundle_id]) for bundle_id in bundle_ids if bundle_id in held]
 
 
-def _bundles_to_import(ctx: ImportContext, named_bundles: list[str]) -> list[str]:
+def _bundles_to_import(
+    ctx: ImportContext, named_bundles: list[str], excluded: set[str]
+) -> list[str]:
     """Return the bundles an invocation imports, in order.
 
     Parameters:
         ctx: The import run's context, for the open database and the chosen path.
-        named_bundles: The bundles the command line's descriptors expand to.
+        named_bundles: The bundles the command line's descriptors expand to, less the
+            excluded ones.
+        excluded: The bundles ``--exclude-bundles`` names
+            (`opus_import.bundle_descriptors.excluded_bundle_ids`).
 
     Returns:
         On the append and generation paths, every bundle the registry holds that is
-        ``pending`` or ``failed`` and is not named, in registration order, then the named
-        bundles in the order named; on a fresh import, the named bundles. A bundle left
-        ``importing`` is not resumed: ``--requeue`` returns it, once the process holding
-        it is known to have stopped.
+        ``pending`` or ``failed`` and is neither named nor excluded, in registration
+        order, then the named bundles in the order named; on a fresh import, the named
+        bundles. The bundles resumed are logged, and so are the unfinished ones left as
+        they are because they are excluded. A bundle left ``importing`` is not resumed:
+        ``--requeue`` returns it, once the process holding it is known to have stopped.
     """
     if ctx.import_path not in (IMPORT_PATH_APPEND, IMPORT_PATH_GENERATION):
         return named_bundles
     resumable = (bundle_registry.BUNDLE_PENDING, bundle_registry.BUNDLE_FAILED)
-    resumed = [
-        bundle for bundle, state in bundle_registry.unfinished_bundles(ctx) if state in resumable
+    unfinished = [
+        bundle
+        for bundle, state in bundle_registry.unfinished_bundles(ctx)
+        if state in resumable and bundle not in named_bundles
     ]
+    resumed = [bundle for bundle in unfinished if bundle not in excluded]
+    kept = [bundle for bundle in unfinished if bundle in excluded]
     if resumed:
         import_util.log_info(
             ctx, f'Resuming the unfinished bundles of an earlier append: {", ".join(resumed)}'
         )
-    return [*(bundle for bundle in resumed if bundle not in named_bundles), *named_bundles]
+    if kept:
+        import_util.log_info(
+            ctx, f'Leaving the unfinished bundles --exclude-bundles names: {", ".join(kept)}'
+        )
+    return [*resumed, *named_bundles]
 
 
 def _not_revertible(ctx: ImportContext, option: str) -> bool:

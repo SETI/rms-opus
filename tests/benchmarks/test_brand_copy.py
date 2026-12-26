@@ -39,22 +39,15 @@ from benchmarks.brand_copy._mysql_load import (
     load_data_statement,
     reload_schema,
 )
-from benchmarks.brand_copy._pg_schema import (
-    foreign_key_statement,
-    index_statement,
-    sequence_statement,
-    upper_columns,
-    upper_twins,
-    view_select,
+from benchmarks.brand_copy._pg_layout import (
+    copy_layout,
+    described_view,
+    index_labels,
+    integer_problems,
+    profile_upper_columns,
+    restart_value,
 )
-from benchmarks.brand_copy._pg_types import (
-    PG_NAME_BYTES,
-    TextCollation,
-    column_type,
-    create_statements,
-    integer_type,
-    pg_name,
-)
+from benchmarks.brand_copy._pg_types import C_COLLATION, TextCollation
 from benchmarks.brand_copy._postgres import WalMeter, launched_workers
 from benchmarks.brand_copy._profile import (
     OrderCheck,
@@ -65,6 +58,7 @@ from benchmarks.brand_copy._profile import (
     fold,
 )
 from benchmarks.brand_copy._sizes import TableSize, format_sizes, size_metrics
+from benchmarks.brand_copy._text_profile import ColumnOrder, TextProfile
 from benchmarks.brand_copy._timings import LoadTimings
 from benchmarks.brand_copy._values import (
     NULL_FIELD,
@@ -76,10 +70,19 @@ from benchmarks.brand_copy._values import (
     value_writer,
 )
 from benchmarks.brand_copy._verify import compare, postgres_select_expression
-from benchmarks.pg_dialect import ColumnOrder, TextProfile
+from opus_import.importdb.pg_layout.statements import (
+    column_type_clause,
+    create_statements,
+    foreign_keys_statement,
+    index_statement,
+    restart_statement,
+    view_statement,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from opus_import.importdb.pg_layout.layout import TableLayout
 
 
 def _column(name: str, column_type: str, **fields: Any) -> Column:
@@ -395,43 +398,90 @@ def test_postgresql_gets_the_same_bytes_and_sorting_processes() -> None:
 # The PostgreSQL schema.
 
 
+def _profile(orders: dict[str, str]) -> TextProfile:
+    """Build a profile of ``obs_child`` giving each named column its order."""
+    return TextProfile.from_json(
+        json.dumps(
+            {
+                'schema': 's',
+                'tables': {
+                    'obs_child': {
+                        name: {'order': order, 'nullable': False} for name, order in orders.items()
+                    }
+                },
+            }
+        )
+    )
+
+
+def _definition(*tables: Table, views: tuple[View, ...] = ()) -> SchemaDefinition:
+    """Build a definition of schema ``s`` holding the tables and views."""
+    return SchemaDefinition('s', 'utf8mb4', 'utf8mb4_0900_ai_ci', '8.0', tables, views)
+
+
+def _laid_out(
+    table: Table,
+    *,
+    collation: TextCollation = C_COLLATION,
+    profile: TextProfile | None = None,
+) -> TableLayout:
+    """Lay out one table without the application layout."""
+    definition = _definition(table)
+    layout = copy_layout(
+        definition, roles=None, profile=profile or _profile({}), text_collation=collation
+    )
+    return layout.table(table.name)
+
+
 @pytest.mark.parametrize(
-    ('column_type_', 'largest', 'expected'),
+    ('column_type_', 'expected'),
     [
-        ('tinyint unsigned', 255, 'smallint'),
-        ('smallint unsigned', 32767, 'smallint'),
-        ('smallint unsigned', 32768, 'integer'),
-        ('int unsigned', 2**31 - 1, 'integer'),
-        ('int unsigned', 2**31, 'bigint'),
-        ('int unsigned', None, 'integer'),
-        ('bigint unsigned', 2**63, 'numeric(20,0)'),
-        ('int', None, 'integer'),
+        ('tinyint unsigned', 'smallint'),
+        ('smallint unsigned', 'smallint'),
+        ('mediumint unsigned', 'integer'),
+        ('int unsigned', 'integer'),
+        ('bigint unsigned', 'bigint'),
+        ('int', 'integer'),
     ],
-    ids=[
-        'tinyint',
-        'small-fits',
-        'small-widens',
-        'int-fits',
-        'int-widens',
-        'empty',
-        'bigint',
-        'signed',
-    ],
+    ids=['tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'signed'],
 )
-def test_an_integer_keeps_its_width_unless_its_values_need_more(
-    column_type_: str, largest: int | None, expected: str
-) -> None:
-    """An unsigned column widens only when its stored maximum passes the signed range."""
+def test_an_integer_takes_the_type_of_its_width(column_type_: str, expected: str) -> None:
+    """The type is the column's declared width's, signed, whatever the column holds."""
     column = _column('n', column_type_)
-    table = _table((column,), integer_maxima={'n': largest})
-    assert integer_type(table, column) == expected
+    table = _table((column,), integer_maxima={'n': 5})
+    assert _laid_out(table).column('n').type == expected
 
 
-def test_an_identitys_next_value_counts_toward_its_width() -> None:
-    """A counter past the signed range widens the column even if no row is there yet."""
+@pytest.mark.parametrize(
+    ('column_type_', 'largest', 'problems'),
+    [
+        ('smallint unsigned', 32767, []),
+        ('smallint unsigned', 32768, ['obs_child.n: needs 32768, past the largest smallint']),
+        ('int unsigned', 2**31, ['obs_child.n: needs 2147483648, past the largest integer']),
+        ('bigint unsigned', 2**63, ['obs_child.n: needs 9223372036854775808, past the largest']),
+        ('int unsigned', None, []),
+    ],
+    ids=['fits', 'small-past', 'int-past', 'bigint-past', 'empty'],
+)
+def test_a_value_past_its_integer_type_is_refused(
+    column_type_: str, largest: int | None, problems: list[str]
+) -> None:
+    """An unsigned column's value above the signed type's largest is named, not widened."""
+    column = _column('n', column_type_)
+    definition = _definition(_table((column,), integer_maxima={'n': largest}))
+    layout = copy_layout(definition, roles=None, profile=_profile({}))
+    found = integer_problems(definition, layout)
+    assert [line[: len(problem)] for line, problem in zip(found, problems, strict=True)] == problems
+
+
+def test_an_identitys_restart_counts_toward_its_type() -> None:
+    """A counter past the signed range is refused even if no row is there yet."""
     column = _column('id', 'int unsigned', auto_increment=True)
-    table = _table((column,), auto_increment=2**31, integer_maxima={'id': 5})
-    assert integer_type(table, column) == 'bigint'
+    definition = _definition(_table((column,), auto_increment=2**31, integer_maxima={'id': 5}))
+    layout = copy_layout(definition, roles=None, profile=_profile({}))
+    assert integer_problems(definition, layout) == [
+        'obs_child.id: needs 2147483648, past the largest integer (2147483647)'
+    ]
 
 
 @pytest.mark.parametrize(
@@ -463,13 +513,15 @@ def test_an_identitys_next_value_counts_toward_its_width() -> None:
 )
 def test_each_type_has_its_counterpart(column: Column, expected: str) -> None:
     """The type map, column by column."""
-    assert column_type('s', _table((_ID, column)), column) == expected
+    laid_out = _laid_out(_table((_ID, column)))
+    assert column_type_clause('s', laid_out.column(column.name)) == expected
 
 
 def test_every_text_column_takes_the_named_collation() -> None:
     """A linguistic collation replaces ``C`` in each text column's definition."""
     table = _table((_ID, _OPUS_ID, _NOTE))
-    statement = create_statements('s', table, collation=TextCollation('en_US.utf8'))[-1]
+    laid_out = _laid_out(table, collation=TextCollation('en_US.utf8'))
+    statement = create_statements('s', laid_out)[-1]
     assert statement.splitlines()[2:4] == [
         '  "opus_id" varchar(40) COLLATE "en_US.utf8" NOT NULL,',
         '  "note" text COLLATE "en_US.utf8",',
@@ -480,7 +532,7 @@ def test_a_created_collation_is_named_in_the_schema_of_the_copy() -> None:
     """A collation the load creates lives in the copy's schema, and the columns say so."""
     table = _table((_ID, _OPUS_ID))
     collation = TextCollation('ci_ai', icu_locale='und-u-ks-level1', deterministic=False)
-    statement = create_statements('s', table, collation=collation)[-1]
+    statement = create_statements('s', _laid_out(table, collation=collation))[-1]
     assert statement.splitlines()[2] == '  "opus_id" varchar(40) COLLATE "s"."ci_ai" NOT NULL,'
 
 
@@ -523,92 +575,83 @@ def test_a_table_is_created_with_its_primary_key_alone() -> None:
     display = _column('display', "enum('Y','N')", enum_values=('Y', 'N'), default='Y')
     ident = _column('id', 'int unsigned', auto_increment=True)
     table = _table((ident, display), keys=(Key('display', False, (KeyPart('display'),)),))
-    assert create_statements('s', table) == [
+    assert create_statements('s', _laid_out(table), autovacuum=False) == [
         'CREATE TYPE "s"."obs_child__display" AS ENUM (\'Y\', \'N\')',
         'CREATE TABLE "s"."obs_child" (\n'
-        '  "id" integer GENERATED BY DEFAULT AS IDENTITY NOT NULL,\n'
+        '  "id" integer GENERATED BY DEFAULT AS IDENTITY '
+        '(SEQUENCE NAME "s"."obs_child__id__seq") NOT NULL,\n'
         '  "display" "s"."obs_child__display" DEFAULT \'Y\' NOT NULL,\n'
-        '  CONSTRAINT "obs_child__PRIMARY" PRIMARY KEY ("id")\n'
+        '  CONSTRAINT "obs_child__pkey" PRIMARY KEY ("id")\n'
         ') WITH (autovacuum_enabled = false)',
     ]
 
 
 def test_only_a_nullable_key_part_puts_nulls_first() -> None:
     """MySQL's NULL order is declared where NULLs can be; elsewhere the default stays."""
-    table = _table((_ID, _OPUS_ID, _NOTE))
     key = Key('opus_id', False, (KeyPart('opus_id'), KeyPart('note', descending=True)))
-    assert index_statement('s', table, key) == (
-        'CREATE INDEX "obs_child__opus_id" ON "s"."obs_child" '
+    laid_out = _laid_out(_table((_ID, _OPUS_ID, _NOTE), keys=(key,)))
+    assert index_statement('s', laid_out.name, laid_out.indexes[0]) == (
+        'CREATE INDEX "obs_child__opus_id__note__idx" ON "s"."obs_child" '
         '("opus_id" ASC, "note" DESC NULLS LAST)'
     )
 
 
 def test_a_prefix_part_indexes_the_leading_characters() -> None:
     """A prefix key part becomes ``left()``."""
-    table = _table((_ID, _NOTE))
     key = Key('note', True, (KeyPart('note', prefix=20),))
-    assert index_statement('s', table, key) == (
-        'CREATE UNIQUE INDEX "obs_child__note" ON "s"."obs_child" '
+    laid_out = _laid_out(_table((_ID, _NOTE), keys=(key,)))
+    assert index_statement('s', laid_out.name, laid_out.indexes[0]) == (
+        'CREATE UNIQUE INDEX "obs_child__note__key" ON "s"."obs_child" '
         '((left("note", 20)) ASC NULLS FIRST)'
     )
 
 
 def test_an_upper_twin_is_a_plain_index_on_upper() -> None:
     """The twin is named apart, sorts by ``upper()``, and does not enforce uniqueness."""
-    table = _table((_ID, _OPUS_ID))
     key = Key('opus_id', True, (KeyPart('opus_id'), KeyPart('id')))
-    assert index_statement('s', table, key, upper_columns=frozenset({'opus_id'})) == (
-        'CREATE INDEX "obs_child__opus_id__upper" ON "s"."obs_child" '
+    profile = _profile({'id': 'not_text', 'opus_id': 'upper'})
+    laid_out = _laid_out(_table((_ID, _OPUS_ID), keys=(key,)), profile=profile)
+    assert index_statement('s', laid_out.name, laid_out.upper_twins[0]) == (
+        'CREATE INDEX "obs_child__opus_id__id__key__upper" ON "s"."obs_child" '
         '((upper("opus_id")) ASC, "id" ASC)'
     )
 
 
 def test_the_profile_picks_the_columns_that_get_a_twin() -> None:
-    """Only a column the profile sorts by ``upper()`` is twinned."""
-    profile = TextProfile.from_json(
-        json.dumps(
-            {
-                'schema': 's',
-                'tables': {
-                    'obs_child': {
-                        'id': {'order': 'not_text', 'nullable': False},
-                        'opus_id': {'order': 'upper', 'nullable': False},
-                    }
-                },
-            }
-        )
-    )
-    table = _table((_ID, _OPUS_ID))
+    """Only a column the profile sorts by ``upper()`` is twinned, however a key spells it."""
+    profile = _profile({'id': 'not_text', 'opus_id': 'upper'})
     key = Key('k', False, (KeyPart('OPUS_ID'), KeyPart('id')))
-    assert upper_columns(profile, table, key) == frozenset({'opus_id'})
+    table = _table((_ID, _OPUS_ID), keys=(key,))
+    assert profile_upper_columns(profile, table) == frozenset({'opus_id'})
+    twin = _laid_out(table, profile=profile).upper_twins[0]
+    assert [(part.column, part.upper) for part in twin.parts] == [('opus_id', True), ('id', False)]
 
 
 def test_a_primary_key_on_an_upper_column_gets_a_twin_first() -> None:
-    """The primary key is twinned like any other key, under the name ``PRIMARY``."""
-    profile = TextProfile.from_json(
-        json.dumps(
-            {
-                'schema': 's',
-                'tables': {
-                    'obs_child': {
-                        'id': {'order': 'not_text', 'nullable': False},
-                        'opus_id': {'order': 'upper', 'nullable': False},
-                    }
-                },
-            }
-        )
-    )
+    """The primary key is twinned like any other key, and its twin comes first."""
+    profile = _profile({'id': 'not_text', 'opus_id': 'upper'})
     secondary = Key('k', False, (KeyPart('opus_id'),))
     plain = Key('j', False, (KeyPart('id'),))
     table = _table((_OPUS_ID, _ID), keys=(plain, secondary))
-    twins = upper_twins(profile, table)
-    assert [(key.name, columns) for key, columns in twins] == [
-        ('PRIMARY', frozenset({'opus_id'})),
-        ('k', frozenset({'opus_id'})),
-    ]
-    assert index_statement('s', table, twins[0][0], upper_columns=twins[0][1]) == (
-        'CREATE INDEX "obs_child__PRIMARY__upper" ON "s"."obs_child" ((upper("opus_id")) ASC)'
+    laid_out = _laid_out(table, profile=profile)
+    labels = index_labels(_definition(table))
+    assert [labels[twin.name] for twin in laid_out.upper_twins] == [('PRIMARY', True), ('k', True)]
+    assert index_statement('s', laid_out.name, laid_out.upper_twins[0]) == (
+        'CREATE INDEX "obs_child__pkey__upper" ON "s"."obs_child" ((upper("opus_id")) ASC)'
     )
+
+
+def test_each_index_is_labeled_by_its_mysql_key() -> None:
+    """The primary key's index is ``PRIMARY``, each other index its key's name."""
+    keys = (Key('by_note', True, (KeyPart('note', prefix=20),)), Key('k', False, (KeyPart('id'),)))
+    table = _table((_ID, _NOTE), keys=keys)
+    laid_out = _laid_out(table)
+    labels = index_labels(_definition(table))
+    assert [labels[name] for name in (laid_out.primary_key_name, laid_out.indexes[0].name)] == [
+        ('PRIMARY', False),
+        ('by_note', False),
+    ]
+    assert labels[laid_out.indexes[1].name] == ('k', False)
 
 
 def test_foreign_keys_are_added_unchecked() -> None:
@@ -616,34 +659,41 @@ def test_foreign_keys_are_added_unchecked() -> None:
     table = _table(
         (_ID,), foreign_keys=(ForeignKey('fk', ('id',), 'parent', ('id',), 'CASCADE', 'RESTRICT'),)
     )
-    assert foreign_key_statement('s', table) == (
-        'ALTER TABLE "s"."obs_child" ADD CONSTRAINT "fk" FOREIGN KEY ("id") REFERENCES '
-        '"s"."parent" ("id") ON UPDATE CASCADE ON DELETE RESTRICT NOT VALID'
+    assert foreign_keys_statement('s', _laid_out(table), validated=False) == (
+        'ALTER TABLE "s"."obs_child" ADD CONSTRAINT "obs_child__id__fkey" FOREIGN KEY ("id") '
+        'REFERENCES "s"."parent" ("id") ON UPDATE CASCADE ON DELETE RESTRICT NOT VALID'
     )
 
 
-def test_a_long_name_is_cut_and_kept_unique() -> None:
-    """Two long names sharing their start stay distinct and within the limit."""
-    first = pg_name('t' * 40, 'k' * 40 + '1')
-    second = pg_name('t' * 40, 'k' * 40 + '2')
-    assert (len(first.encode()), first != second) == (PG_NAME_BYTES, True)
-
-
 @pytest.mark.parametrize(
-    ('select', 'expected'),
+    ('select', 'columns'),
     [
-        (
-            'select `s`.`t`.`a``b` AS `a``b`,`s`.`t`.`c` AS `c` from `s`.`t`',
-            'select "s"."t"."a`b" AS "a`b", "s"."t"."c" AS "c" from "s"."t"',
-        ),
-        ('select `t`.`a` AS `a` from `s`.`t`', 'select "t"."a" AS "a" from "s"."t"'),
-        ('SELECT `a` AS `a` FROM `t`', 'select "a" AS "a" from "s"."t"'),
+        ('select `s`.`t`.`a``b` AS `a``b`,`s`.`t`.`c` AS `c` from `s`.`t`', ('a`b', 'c')),
+        ('select `t`.`a` AS `a` from `s`.`t`', ('a',)),
+        ('SELECT `a` AS `a` FROM `t`', ('a',)),
     ],
     ids=['schema-qualified', 'table-qualified', 'bare'],
 )
-def test_a_view_of_plain_columns_is_requoted(select: str, expected: str) -> None:
-    """Backquotes become double quotes, a doubled backquote one; the table is the schema's."""
-    assert view_select(View('v', (), select, True, '', ()), 's') == expected
+def test_a_view_of_plain_columns_is_its_tables_columns(
+    select: str, columns: tuple[str, ...]
+) -> None:
+    """Each spelling MySQL prints is the same description: a table and its columns."""
+    view = described_view(View('v', (), select, True, '', ()), 's')
+    assert (view.table, view.columns, view.security_invoker) == ('t', columns, True)
+
+
+def test_a_view_is_created_over_its_tables_columns() -> None:
+    """Every column is qualified by the schema and the table, under its own name."""
+    view = View('v', (), 'select `t`.`a``b` AS `a``b` from `t`', True, '', ('t',))
+    laid_out = copy_layout(
+        _definition(_table((_column('a`b', 'int'),), name='t'), views=(view,)),
+        roles=None,
+        profile=_profile({}),
+    )
+    assert view_statement('s', laid_out.views[0]) == (
+        'CREATE VIEW "s"."v" WITH (security_invoker = true) AS '
+        'select "s"."t"."a`b" AS "a`b" from "s"."t"'
+    )
 
 
 @pytest.mark.parametrize(
@@ -672,14 +722,14 @@ def test_a_view_of_plain_columns_is_requoted(select: str, expected: str) -> None
 def test_a_view_of_anything_else_is_refused(select: str, found: str) -> None:
     """Only plain columns of one table under their own names mean the same on both."""
     with pytest.raises(CopyError, match=f'view v: its SELECT is not plain columns.*\\({found}\\)'):
-        view_select(View('v', (), select, True, '', ()), 's')
+        described_view(View('v', (), select, True, '', ()), 's')
 
 
 def test_an_identity_restarts_past_its_counter_and_its_ids() -> None:
     """MySQL's next value, or the largest id plus one if that is larger."""
     column = _column('id', 'int unsigned', auto_increment=True)
     table = _table((column,), auto_increment=10, integer_maxima={'id': 20})
-    assert sequence_statement('s', table) == (
+    assert restart_statement('s', _laid_out(table), restart_value(table)) == (
         'ALTER TABLE "s"."obs_child" ALTER COLUMN "id" RESTART WITH 21'
     )
 

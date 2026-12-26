@@ -8,7 +8,8 @@ it how many reported metrics it left out. A row holds each side's median, spread
 maximum, the change, the floor (as a fraction and
 in the metric's units at the before median), the metric's role, and the verdict. A metric's p95 over its runs is its maximum, since a session has
 fewer than twenty runs, so the maximum column is its p95 too. It refuses two results whose ``server_model``, server ownership, cache backend,
-brand or concurrent users differ, because their numbers are not comparable.
+brand, concurrent users or MySQL buffer pool size differ, because their numbers are not
+comparable (`benchmarks.results.check_comparable`).
 
 A metric's **role** decides whether it is judged. A **target** (``--target``) is judged
 on improving beyond its floor. A **guard** -- the metrics `GUARD_PATTERNS` matches: the
@@ -42,9 +43,9 @@ prints the results of a thread sweep side by side, one column per thread count
 worker.
 
 ``python -m benchmarks.compare --brands RESULT.json RESULT.json [RESULT.json ...]``
-prints web sessions of two servers side by side -- MySQL and one PostgreSQL version, or
-two PostgreSQL versions -- each server's figure for every web metric both hold beside the
-other's (`benchmarks.web_brands`), refusing sessions that differ in anything but the
+prints web or import sessions of two servers side by side -- MySQL and one PostgreSQL
+version, or two -- each server's figure for every metric both hold beside the other's
+(`benchmarks.import_brands`), refusing sessions that differ in anything but the
 server.
 
 ``python -m benchmarks.compare --floors SESSION.json SESSION.json [SESSION.json]``
@@ -98,12 +99,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from benchmarks.import_brands import render_brands
 from benchmarks.query_capture import normalize_numbers
 from benchmarks.results import (
     GENERATION_SWITCH_KIND,
     GENERATION_UPDATE_KIND,
     RESULTS_DIR,
     ResultError,
+    check_comparable,
     higher_is_better,
     load_result,
     median,
@@ -114,7 +117,6 @@ from benchmarks.results import (
     without_outliers,
 )
 from benchmarks.sweep import render_sweep
-from benchmarks.web_brands import render_brands
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -157,15 +159,6 @@ GUARD_PATTERNS = tuple(
 #: The share of the before side's full import that the after side's finalization of a
 #: copy may add.
 CEILING_FRACTION = 0.10
-
-#: Environment entries two compared results must share.
-MATCHING_ENVIRONMENT_KEYS = (
-    'server_model',
-    'server_owned',
-    'cache_backend',
-    'brand',
-    'concurrency_users',
-)
 
 #: The metric families whose time metrics share a jitter: each family's is the median of
 #: its time metrics' absolute floors (`family_jitter`). A metric's family is its name's
@@ -342,22 +335,6 @@ def plan_changes(content: Mapping[str, Any]) -> list[PlanChange]:
         (change for change in changes if change.shapes > 1),
         key=lambda change: (change.tag, change.position),
     )
-
-
-def check_comparable(before: Mapping[str, Any], after: Mapping[str, Any]) -> None:
-    """Refuse two results that were not measured the same way.
-
-    Parameters:
-        before: The before result.
-        after: The after result.
-
-    Raises:
-        ResultError: Naming the first `MATCHING_ENVIRONMENT_KEYS` entry that differs.
-    """
-    for key in MATCHING_ENVIRONMENT_KEYS:
-        mine, theirs = before['environment'].get(key), after['environment'].get(key)
-        if mine is not None and theirs is not None and mine != theirs:
-            raise ResultError(f'the two results differ in {key}: {mine!r} and {theirs!r}')
 
 
 def change(before: float, after: float) -> float | None:
@@ -928,8 +905,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         '--brands',
         action='store_true',
-        help='print web sessions of two servers side by side: MySQL and one PostgreSQL '
-        'version, or two PostgreSQL versions',
+        help='print web or import sessions of two servers side by side: MySQL and one '
+        'PostgreSQL version, two PostgreSQL versions, or (web) one PostgreSQL server serving a '
+        'schema an import built and a copy',
     )
     parser.add_argument('--floors-file', type=Path, default=None, help='judge against these floors')
     parser.add_argument(

@@ -14,8 +14,8 @@ itself:
 
 ``import_tests/``
     The import pipeline, end to end, against a few megabytes of real archive metadata
-    checked into the repository. It needs a MySQL server, but no PDS holdings and no
-    database anyone prepared. :ref:`dev_guide_import_fixture` describes the fixture it
+    checked into the repository. It needs a MySQL or PostgreSQL server, but no PDS
+    holdings and no database anyone prepared. :ref:`dev_guide_import_fixture` describes the fixture it
     runs against.
 
 ``integration_tests/``
@@ -78,24 +78,22 @@ says which run measures what, and why ``pytest --cov`` on its own needs
 Running the import suite
 ------------------------
 
-``pytest import_tests`` needs a MySQL server and nothing else -- no holdings, no import,
-no prepared database.
+``pytest import_tests`` needs a MySQL or PostgreSQL server and nothing else -- no
+holdings, no import, no prepared database.
 
-It looks for that server in two places. ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER`` and
-``OPUS_TEST_DB_PASSWORD`` name one for the suite alone, and are read as a set: if any of
-the three is set, the environment is what describes the server, and the other two default
-to ``root`` with no password on ``127.0.0.1``. If none of them is set, the host, user and
-password come from the ``[database]`` table of the ``OPUS_CONFIG`` file -- which every run
-of the suite already has, since ``pytest-django`` configures Django from it at collection
--- so a configuration that already names your own MySQL server needs no second set of
-variables.
+It looks for that server in two places. ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``,
+``OPUS_TEST_DB_PASSWORD``, ``OPUS_TEST_DB_BRAND`` and ``OPUS_TEST_DB_DATABASE`` name one
+for the suite alone, and are read as a set: if any of them is set, the environment is
+what describes the server, and the others default to ``root`` with no password on
+``127.0.0.1``, the ``MySQL`` brand and no database. If none of them is set, the host,
+user, password, brand and database come from the ``[database]`` table of the
+``OPUS_CONFIG`` file -- which every run of the suite already has, since ``pytest-django``
+configures Django from it at collection -- so a configuration that already names your
+own database server needs no second set of variables.
 
-Only the host, user and password are taken from that file; the schema it names is never
-touched. Each run creates schemas named ``opus_import_test_<pid>`` and drops every one of
+Only those are taken from that file; the schema it names is never touched. Each run creates schemas named ``opus_import_test_<pid>`` and drops every one of
 them when the session ends, pass or fail, so nothing is left on the server to clean up.
-The account therefore needs every privilege on the schemas named
-``opus_import_test_%``: it creates and drops them, and in them creates, alters and drops
-tables and views (``obs_general`` is a view), and reads and writes their rows.
+The privileges the account needs for that are each brand's own, and are given below.
 
 There is no third source, and no guessing between the two. With ``OPUS_CONFIG`` pointing
 at ``tests/fixtures/opus_ci.toml`` -- which is what ``scripts/run-all-checks.sh`` sets
@@ -103,6 +101,45 @@ when you have not exported one -- the suite tries to connect as that dummy confi
 ``opus_ci_user`` and fails rather than falling back to ``root``, and a file that cannot be
 read at all stops the session outright. Export a real configuration, or the three
 variables, to run against something else.
+
+**The brand** is what the whole suite runs on: the import runs it starts, the schemas it
+creates, copies and drops, and every statement a test sends to read or plant rows. The
+goldens are the same on both. Where the two servers ask a question differently -- a
+catalog read, a named lock, a JSON array, a statement that drops a key -- the test asks
+it through ``import_tests/tools/brand_sql.py``, which gives each brand's form, and
+``import_tests/tools/schema_copy.py`` copies a schema either way. A test of something
+one brand alone has skips on the other. MySQL has no level above the schema, and
+ignores the database. On PostgreSQL the variables also name the database to
+create the schemas in, which must exist::
+
+    OPUS_TEST_DB_BRAND=PostgreSQL OPUS_TEST_DB_HOST=<host or socket directory> \
+    OPUS_TEST_DB_USER=<user> OPUS_TEST_DB_DATABASE=<database> \
+    pytest import_tests
+
+On PostgreSQL, give the suite a database of its own, one nothing else uses while the
+suite runs. Beside its schemas, a few tests reach the database itself. The test that
+kills an import waits until no session of the database names itself ``opus_import``
+(the import's ``application_name``), since one session cannot see another's schema, so
+any other import connected to the database keeps it waiting until it fails. One test
+gives the database a ``statement_timeout`` for a moment, which every session that
+connects meanwhile takes, and then puts back the setting the database had, or none.
+The schema comparer's tests make a publication, a foreign-data wrapper with its server,
+and the extension ``citext``, and remove what they made; a test that would make one the
+database already has skips and leaves it as it is.
+
+On MySQL the account needs every privilege on the schemas named
+``opus_import_test_%``: it creates and drops them, and in them creates, alters and drops
+tables and views (``obs_general`` is a view), and reads and writes their rows.
+
+On PostgreSQL the account needs ``CREATE`` on that database, to create its schemas (and
+the comparer's publication and ``citext``), and to set ``session_replication_role``, which
+the tests that plant a row its foreign keys would refuse set to ``replica``: a superuser
+may, as may an account granted ``SET`` on that parameter. A few tests need more, and an
+account without it skips them, the reason naming what it lacks. The test that gives the
+database a ``statement_timeout`` needs the database's owner or a superuser. The schema
+comparer's test of an object of every kind, and its planted foreign table and operator
+family, need a superuser, since only a superuser may make a foreign-data wrapper, an
+operator family or a publication of a whole schema.
 
 It runs serially: the run is one long import followed by fast assertions, so ``-n`` buys
 nothing, and a session-scoped fixture under xdist would run the import once per worker
@@ -116,6 +153,57 @@ runner. The main run computes its observations in a pool at that ceiling, in tas
 index rows so that the fixture's small indexes split across several workers, and builds
 its keys over as many connections; a session that sets no ``workers`` of its own, as the
 negative cases do not, computes in one process (:ref:`dev_guide_import_fixture`).
+
+.. _dev_guide_testing_web_answers:
+
+**The web application's statements run on the server here too.** The unit suite checks
+the text of each statement the dialect layer (``opus_app/apps/tools/sql_dialect/``)
+renders, with no server behind it; ``import_tests/test_web_answers.py`` sends them. It
+copies the main run's schema and makes the requests that
+``import_tests/tools/web_requests.py`` lists of the web application serving the copy, in
+one ``opus_manage shell`` process under the copy's configuration, through Django's test
+client and with the cache that configuration gives it. The requests are the public API's
+and the ``prune`` command's: string searches of each query type on ASCII and non-ASCII
+columns, in mixed case, with accents, fullwidth letters and trailing spaces; regular
+expressions with look-ahead, look-behind and a back reference; numeric, time and
+longitude ranges of each query type; multiple-choice and surface-geometry constraints;
+sorting, paging and counts; multiple-choice counts, range endpoints and string-search
+choices, including choices whose statements reach their time limit; metadata,
+categories, files and images; the cart from adding to downloading; and the search cache
+built, reused, waited on and pruned. They are chosen to reach every dialect method the
+application calls on either brand, but for the one that recognizes a deadlock, which no
+request can make happen on demand.
+
+Each answer -- the status, the body, and every message the application logged at
+``ERROR`` or above while making it -- is compared with the one recorded for it in
+``import_tests/goldens/web_answers.json``, and a mismatch prints the difference and the
+statements the request sent. **Both brands must give the recorded answer.** A request
+that legitimately answers differently on one brand says why in its ``brands_differ``, and
+then has each brand's own answer recorded; the module checks that every such reason is
+given and that the two recorded answers do differ, so an excuse cannot outlive the
+difference it was written for. A request whose answer depends on what the steps before it
+stored comes after them, and a request with a brand-specific answer whose effects would
+change a later one comes last.
+
+The answers are recorded from a clean run of the fixture, on MySQL first and then on
+PostgreSQL, against the server the suite would use::
+
+    python -m import_tests.tools.make_web_goldens
+
+On MySQL it writes the answers both brands must give, and MySQL's own where the brands
+differ. On PostgreSQL it writes PostgreSQL's own, and refuses to write anything if any
+other answer differs from the one recorded. Record them again after a change to the
+fixture, or to what a listed request answers, and review the difference.
+
+``import_tests/test_regex_time_limit.py`` serves a copy of the schema the same way, with
+steps of its own and no goldens, to show a regular-expression search answered within its
+time limit on both brands and, on PostgreSQL, one that runs out of it: another session
+locks the searched table, so the search's statement waits until its limit, lowered for
+the step, stops it, as the string choices' statements are made to reach theirs. The
+search is then built by the next request for it, and a search holding no regular
+expression waits on the same lock for the build's lock wait instead. MySQL stops each
+match at its ``regexp_time_limit``, which no request can make run out without a pattern
+written to be slow, so those steps are skipped there.
 
 .. _dev_guide_testing_faults:
 
@@ -201,9 +289,8 @@ It runs **serially**, deliberately: every test shares one database, and some of 
 empty ``user_searches`` and ``search_results`` between tests, so ``-n`` would have workers
 pulling the ground out from under each other.
 
-**It runs on either brand**, whichever the configuration names; on PostgreSQL the
-database is a copy of an import in
-:ref:`the application layout <dev_guide_benchmarks_application_layout>`. The
+**It runs on either brand**, whichever the configuration names, against a schema an
+import made on that brand. The
 application asks its dialect for what differs, and the suite's own brand-specific
 plumbing -- the raw SQL a test arranges or reads state with, and the stand-in for a
 statement that runs out of time -- is in ``integration_tests/brand.py``. A test that
@@ -230,8 +317,9 @@ Populating a database to run it against
 
 Two ways, and they do the same work: **by hand**, which is what to use while developing
 and what shows what each step does, and **in one command**, which is what the self-hosted
-CI job runs. Both need the holdings, a MySQL server, and a checkout with the distribution
-installed.
+CI job runs. Both need the holdings and a checkout with the distribution installed. By
+hand needs a database server of the brand the configuration names, MySQL or PostgreSQL;
+the one command needs a MySQL server, since it writes a MySQL configuration of its own.
 
 The scripts divide along the same line, which is why they are in two directories:
 ``scripts/import/`` holds the wrappers a person runs and answers prompts from, and
@@ -308,10 +396,15 @@ Two coverage configurations
 
 * ``[tool.coverage]`` in ``pyproject.toml`` measures :mod:`opus_support`,
   :mod:`opus_config`, :mod:`opus_import` and :mod:`opus_log_analyzer` -- the Django
-  application is not in it. The ``Import Tests`` job runs ``pytest import_tests --cov``,
-  and ``fail_under`` is the floor that one run has to stay at or above. Any other suite
-  measured against this configuration reaches far less of those four packages, which is
-  why a plain ``pytest --cov`` has to pass ``--cov-fail-under=0`` to mean anything.
+  application is not in it. The ``Import Tests`` job runs ``pytest import_tests --cov``
+  on MySQL and the ``Import Tests (PostgreSQL 16)`` job runs it on PostgreSQL. Neither
+  run reaches the other brand's statements, so neither holds a floor: the ``Import
+  Coverage`` job combines the two measurements, and ``fail_under`` is the floor its
+  ``coverage report`` has to stay at or above. The executed-functions check runs in the
+  MySQL job alone, since it reads the JSON report that job writes and the PostgreSQL job
+  writes none. Any one suite measured against this
+  configuration reaches less of those four packages, which is why a plain
+  ``pytest --cov`` has to pass ``--cov-fail-under=0`` to mean anything.
 
 * ``integration_tests/.coveragerc`` measures ``src/opus_app/apps``,
   ``integration_tests/test_api`` and ``src/opus_support``, and is gated at **100%**. That
@@ -393,10 +486,10 @@ it is.
 
 ``--import-tests`` adds the import suite to whatever else is running -- on its own, to the
 full run; alongside another ``--*`` flag, to that selection. It is opt-in because it is the
-one check that needs a reachable MySQL server, and because it is the slowest check by
-far. It uses the bare form, without
-coverage, and finds its server itself, from ``OPUS_TEST_DB_HOST``, ``OPUS_TEST_DB_USER``
-and ``OPUS_TEST_DB_PASSWORD`` or, with none of those set, from the ``OPUS_CONFIG`` file --
+one check that needs a reachable MySQL or PostgreSQL server, and because it is the
+slowest check by far. It uses the bare form, without
+coverage, and finds its server itself, from the ``OPUS_TEST_DB_*`` variables or, with
+none of those set, from the ``OPUS_CONFIG`` file --
 which this script points at ``tests/fixtures/opus_ci.toml`` unless you exported one, and
 that file's credentials are dummies. A failure fails the script, like any other check.
 

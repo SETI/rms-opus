@@ -209,6 +209,18 @@ the worker is killed partway through, the transaction rolls back and nothing is 
 so the next request starts over. That is why ``search_build_timeout`` has to be shorter
 than the web server's worker timeout (:ref:`user_guide_installation_configuring`).
 
+**How long the INSERT may run** is limited only for a search holding a regular
+expression, the one part of a search whose time the caller's text decides. Its ``INSERT``
+runs in the dialect's
+:meth:`~opus_app.apps.tools.sql_dialect.base.SQLDialect.time_limit` of
+``SEARCH_REGEX_TIME_LIMIT`` milliseconds: on PostgreSQL a savepoint inside the build's
+transaction that sets ``statement_timeout`` and sets it back, so the row lock taken
+before it and the ``UPDATE`` after it run under the transaction's own settings; on MySQL
+nothing, since the server stops each match at its ``regexp_time_limit``. By default
+PostgreSQL does not notice that the client of a running statement has gone, so this
+limit, not the worker timeout, is what ends such a statement. A statement that runs out
+of time fails as any other does.
+
 Django's MySQL connections use ``READ COMMITTED``, so the ``INSERT ... SELECT`` does not
 lock the ``obs_`` rows it reads; on PostgreSQL the ``SELECT`` of an ``INSERT ... SELECT``
 is an ordinary read, which takes no row locks at any isolation level. Only a locking
@@ -240,17 +252,17 @@ Each of those queries joins the search's rows as a derived table,
     (SELECT obs_general_id AS id, sort_order FROM search_results WHERE search_id = %s)
         AS results
 
-MySQL merges a derived table this simple into the query around it, so the join uses
-``search_results``'s own keys.
+The database server merges a derived table this simple into the query around it, so the
+join uses ``search_results``'s own keys.
 :func:`~opus_app.apps.search.views.search_results_join_condition` writes the join
 condition: ``obs_general`` joins on its primary key, and every other ``obs_`` table on
 its ``obs_general_id``.
 
 A page of results is a range of ``sort_order``
 (:func:`~opus_app.apps.results.views.get_search_results_chunk`). The positions run from 1
-with no gaps, so rows *offset* + 1 to *offset* + *limit* are exactly one page. MySQL reads
-just those rows through the ``(search_id, sort_order)`` primary key before it joins
-anything, so the last page costs no more than the first.
+with no gaps, so rows *offset* + 1 to *offset* + *limit* are exactly one page, and the
+``(search_id, sort_order)`` primary key reads just those rows, so the last page costs no
+more than the first.
 
 .. _dev_guide_webapp_errors:
 

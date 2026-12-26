@@ -1,8 +1,9 @@
 """Copy one MySQL import into PostgreSQL value for value, and time both servers' loads alike.
 
-Nothing in OPUS runs on PostgreSQL; the copy gives a probe the same rows on both
-servers, so that it can time the same statements on each and compare those that return
-the same rows. Its actions, each ``python -m benchmarks.brand_copy ACTION --dir DIR``:
+The copy puts the rows of one MySQL import on both servers: the web benchmark runs the
+application on the copy, and an import made directly on PostgreSQL is compared with the
+copy of a MySQL import of the same holdings. Its actions, each ``python -m
+benchmarks.brand_copy ACTION --dir DIR``:
 
 ``dump --schema S``
     With MySQL running: record every base table's definition (columns, types,
@@ -11,12 +12,14 @@ the same rows. Its actions, each ``python -m benchmarks.brand_copy ACTION --dir 
     write each table's rows in primary-key order to a row file in the text form both
     servers' bulk loaders read (`benchmarks.brand_copy._values`). The source is only read.
 ``profile``
-    With MySQL running: measure the text profile the translator
-    (`benchmarks.pg_dialect`) reads, and a second file of the facts behind it
-    (`benchmarks.brand_copy._profile`).
+    With MySQL running: measure the text profile, each column's order class
+    (`benchmarks.brand_copy._text_profile`), which a PostgreSQL load and ``verify``
+    read, and a second file of the facts behind it (`benchmarks.brand_copy._profile`).
 ``load-postgresql``
     With PostgreSQL running: load the dump into a schema of the source's name in the
-    probe's database (`benchmarks.brand_copy._postgres`), its text columns in the
+    copy's database (`benchmarks.brand_copy._postgres`), laid out by the import's
+    PostgreSQL table layout (`opus_import.importdb.pg_layout`, read from the dump's
+    catalog by `benchmarks.brand_copy._pg_layout`), its text columns in the
     collation ``--text-collation`` names (``C`` unless given), which the load creates in
     the copy's schema from ``--icu-locale``, nondeterministic with
     ``--nondeterministic``, when that is given; or, with ``--application-layout``, in the
@@ -43,28 +46,24 @@ import's rule, MySQL's for a statement building all of a table's keys and Postgr
 for each index alone (`benchmarks.brand_copy._index_rule`). Each step is timed per
 table and summed by phase (`benchmarks.brand_copy._timings`).
 
-A probe run that uses a copy calls `read_verified_copy`, which returns the
-`VerifiedCopy` only when ``verify`` found it exact and neither the dump nor the text
-profile has changed since, and raises `CopyError` otherwise. It reads files alone and
-connects to no server, so the run then checks that each live copy it reads is still the
-load that was verified, by comparing that copy's completion record
-(`read_postgres_completion`, `read_mysql_completion`) with the one the verification
-recorded (`completion_problems`). A web run that serves the application from a copy
-does the same, and also requires the completion record the copy's load left
-(`read_postgres_completion`) to name `APPLICATION_LAYOUT` as its ``layout``. A probe
-run refuses a copy that holds rows a web run saved and did not put back
-(`pending_saved_rows`); the next web run puts them back.
+A web run that serves the application from a copy calls `read_verified_copy`, which
+returns the `VerifiedCopy` only when ``verify`` found it exact and neither the dump nor
+the text profile has changed since, and raises `CopyError` otherwise. It reads files
+alone and connects to no server, so the run then checks that the PostgreSQL copy it
+serves is still the load that was verified, by comparing that copy's completion record
+(`read_postgres_completion`) with the one the verification recorded
+(`completion_problems`), and requires the record to name `APPLICATION_LAYOUT` as its
+``layout``. A PostgreSQL load with ``--replace``, and ``verify``, refuse a copy that holds
+rows a web run saved and did not put back; the next web run puts them back.
 """
 
 from benchmarks.brand_copy._cli import main
 from benchmarks.brand_copy._definition import CopyError
 from benchmarks.brand_copy._layout import APPLICATION_LAYOUT
-from benchmarks.brand_copy._mysql_load import read_mysql_completion
 from benchmarks.brand_copy._postgres import (
     DEFAULT_DATABASE,
     SAVED_MARK,
     SAVED_SUFFIX,
-    pending_saved_rows,
     read_postgres_completion,
 )
 from benchmarks.brand_copy._record import VerifiedCopy, completion_problems, read_verified_copy
@@ -78,8 +77,6 @@ __all__ = [
     'VerifiedCopy',
     'completion_problems',
     'main',
-    'pending_saved_rows',
-    'read_mysql_completion',
     'read_postgres_completion',
     'read_verified_copy',
 ]

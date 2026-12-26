@@ -28,7 +28,7 @@ import pdslogger
 from pdsfile import Pds3File, Pds4File
 
 from opus_config import MAX_WORKERS, get_config, resolve_parallelism
-from opus_import import bundle_registry, import_util, importdb, schema_version
+from opus_import import bundle_descriptors, bundle_registry, import_util, importdb, schema_version
 from opus_import.config_data import GROUP_FORM_TYPES
 from opus_import.context import ImportContext
 from opus_import.generations import PENDING_FINALIZED, PENDING_VALIDATED, PENDING_WRITING
@@ -59,7 +59,8 @@ if TYPE_CHECKING:
 
     from opus_config import OpusConfig
     from opus_import.generations import GenerationState
-    from opus_import.importdb.super import ImportDBSuper, WarningHandler
+    from opus_import.importdb.connection import WarningHandler
+    from opus_import.importdb.super import ImportDBSuper
 
 LOGNAME = 'opus_import.main'
 
@@ -395,7 +396,9 @@ def _create_argument_parser() -> argparse.ArgumentParser:
         '--analyze-tables',
         action='store_true',
         default=False,
-        help='Analyze every observation and mult table (recompute its key distribution)',
+        help='Settle every observation and mult table for reading: recompute its '
+        'statistics with ANALYZE TABLE on MySQL, and vacuum and analyze it with '
+        'VACUUM (ANALYZE) on PostgreSQL',
     )
 
     # Import-related auxiliary functions
@@ -485,7 +488,7 @@ def _create_argument_parser() -> argparse.ArgumentParser:
         action='store_true',
         default=False,
         help='After a switch, end its revertibility and delete the rows no served generation '
-        'shows, then delete unused mult values and analyze the tables; runs alone',
+        'shows, then delete unused mult values and settle the tables; runs alone',
     )
     parser.add_argument(
         '--abandon-generation',
@@ -561,9 +564,12 @@ def _create_argument_parser() -> argparse.ArgumentParser:
         '--exclude-bundles',
         type=str,
         default=None,
-        metavar='VOL_NAME,VOL_NAME...',
-        help="""Comma-separated list of bundle names (COVIMS_0089,COISS_2111)
-                to exclude from importing""",
+        metavar='VOL_DESC,VOL_DESC...',
+        help="""Comma-separated bundle descriptors (COVIMS_0089,coiss_2xxx,VGPPS)
+                whose bundles are left out of importing, resuming, deleting,
+                requeueing, registering and a --join importer's claims; resolved as
+                the positional descriptors are, and each must name a bundle or
+                bundleset that exists, even in an invocation acting on no bundle""",
     )
 
     # Arguments about logging
@@ -668,8 +674,9 @@ GENERATION_COMMANDS = (
 )
 
 #: The options ``--carry-over-sessions-from`` is refused with: every step, since it runs
-#: while the web service is stopped and so runs alone, without reading the holdings; and
-#: ``--read-only``, under which it would copy nothing.
+#: while the web service is stopped and so runs alone, without reading the holdings; the
+#: bundle descriptors, ``--exclude-bundles`` among them, which only the holdings resolve;
+#: and ``--read-only``, under which it would copy nothing.
 CARRY_OVER_CONFLICTS = (
     *_JOIN_CONFLICTS,
     ('join', '--join'),
@@ -683,6 +690,7 @@ CARRY_OVER_CONFLICTS = (
     ('validate', '--validate'),
     ('import_dictionary', '--import-dictionary'),
     ('bundles', 'bundle descriptors'),
+    ('exclude_bundles', '--exclude-bundles'),
     *GENERATION_COMMANDS,
 )
 
@@ -1236,9 +1244,13 @@ def main() -> None:
         )
 
         # The carry-over and the generation commands read no holdings, and the carry-over
-        # and the switch run while the web service is stopped.
+        # and the switch run while the web service is stopped; both refuse every bundle
+        # descriptor. Every other invocation validates the descriptors it is given, the
+        # exclusion included, as soon as the holdings are prepared and before the database
+        # is opened, so that a bad one changes nothing.
         if carry_over_from is None and generation_command is None:
             _prepare_holdings(args, config, logger)
+            bundle_descriptors.validate_descriptors(ctx)
 
         try:
             ctx.db = importdb.get_db(
@@ -1352,10 +1364,10 @@ def main() -> None:
 
         # The finalization group's sequence, which later steps extend in place: the keys,
         # then the duplicate step, then the mult step, then the auxiliary tables, the cart
-        # and the cache tables, then ANALYZE. With a pending generation the mult step, the
-        # cart and the search tables' reset wait for the switch or the purge, and the
-        # auxiliary tables are left for the switch; a step added here says which it does:
-        # works on the pending generation, or runs at the switch
+        # and the cache tables, then the settling of the tables. With a pending generation
+        # the mult step, the cart and the search tables' reset wait for the switch or the
+        # purge, and the auxiliary tables are left for the switch; a step added here says
+        # which it does: works on the pending generation, or runs at the switch
         # (opus_import.steps.do_generation).
         if args.create_indexes:
             logger.open(
@@ -1474,7 +1486,7 @@ def main() -> None:
 
         # After the auxiliary tables, so that the statistics count every table's rows.
         if args.analyze_tables:
-            import_util.log_info(ctx, 'Analyzing all tables')
+            import_util.log_info(ctx, 'Settling all tables')
             with ctx.timed('analyze_tables'):
                 _run_finishing_step(
                     logger,

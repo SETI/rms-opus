@@ -10,7 +10,7 @@ Two threads that miss at once each build a copy, and one of the two equal copies
 kept.
 
 A lookup by a string goes through `collation_key`, which folds case and accents the way
-the server's ``utf8mb4_0900_ai_ci`` collation does, so ``saturn`` finds the row labeled
+the server's collation does (`opus_support.collation`), so ``saturn`` finds the row labeled
 ``Saturn`` here as it does in a query. The key is not the server's collation in full: it
 does not ignore what the collation ignores, such as a soft hyphen or an ASCII control
 character, and it maps some characters onto others the collation keeps apart (``¨``

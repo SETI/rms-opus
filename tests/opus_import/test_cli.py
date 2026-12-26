@@ -13,7 +13,6 @@ import signal
 import socket
 import subprocess
 import sys
-import types
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -24,7 +23,7 @@ import pytest
 import opus_config.config
 import opus_import.__main__
 from opus_config import OPUS_CONFIG_ENV_VAR
-from opus_import import cli, importdb, schema_version
+from opus_import import bundle_descriptors, cli, importdb, schema_version
 from opus_import.context import ImportContext
 from opus_import.generations import PENDING_READY, GenerationState
 from opus_import.schema_version import SCHEMA_VERSION
@@ -43,11 +42,13 @@ from opus_import.steps import (
     do_table_names,
 )
 
-from .conftest import RecordingLogger, make_context
-
-#: What the stubbed log handler factories return: a handler naming a log file, which the
-#: run records as its log's path.
-_FILE_HANDLER = types.SimpleNamespace(baseFilename='opus_import.log')
+from .conftest import (
+    FILE_HANDLER,
+    HandlerlessLogger,
+    RecordingLogger,
+    main_until_refused,
+    make_context,
+)
 
 
 def test_parser_defaults_to_doing_nothing() -> None:
@@ -166,10 +167,10 @@ def test_a_refused_combination_of_options_exits_before_the_database_opens(
 ) -> None:
     """Each refusal exits non-zero, logged, and none connects."""
     monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
-    logger = _HandlerlessLogger()
+    logger = HandlerlessLogger()
     monkeypatch.setattr(pdslogger, 'PdsLogger', lambda *args, **kwargs: logger)
     for factory in ('file_handler', 'warning_handler', 'error_handler'):
-        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: _FILE_HANDLER)
+        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: FILE_HANDLER)
     opened: list[object] = []
     monkeypatch.setattr(importdb, 'get_db', lambda *args, **kwargs: opened.append(args))
     monkeypatch.setattr(sys, 'argv', ['opus_import', *arguments])
@@ -178,29 +179,6 @@ def test_a_refused_combination_of_options_exits_before_the_database_opens(
     assert excinfo.value.code != 0
     assert opened == []
     assert logger.messages_at('fatal') == [message]
-
-
-def _main_until_refused(
-    arguments: list[str], monkeypatch: pytest.MonkeyPatch
-) -> tuple[RecordingLogger, list[object]]:
-    """Run `cli.main` with handlerless logging and eight detected cores until it exits.
-
-    Returns:
-        The logger, and the connections it would have opened.
-    """
-    monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
-    logger = _HandlerlessLogger()
-    monkeypatch.setattr(pdslogger, 'PdsLogger', lambda *args, **kwargs: logger)
-    for factory in ('file_handler', 'warning_handler', 'error_handler'):
-        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: _FILE_HANDLER)
-    monkeypatch.setattr(opus_config.config, 'detected_cores', lambda: 8)
-    opened: list[object] = []
-    monkeypatch.setattr(importdb, 'get_db', lambda *args, **kwargs: opened.append(args))
-    monkeypatch.setattr(sys, 'argv', ['opus_import', *arguments])
-    with pytest.raises(SystemExit) as excinfo:
-        cli.main()
-    assert excinfo.value.code != 0
-    return logger, opened
 
 
 class _LockedSchema:
@@ -227,10 +205,10 @@ def test_a_refused_generation_command_exits_with_its_own_status(
 ) -> None:
     """The deploy chain tells a refusal, which changed nothing, from a failure by it."""
     monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
-    logger = _HandlerlessLogger()
+    logger = HandlerlessLogger()
     monkeypatch.setattr(pdslogger, 'PdsLogger', lambda *args, **kwargs: logger)
     for factory in ('file_handler', 'warning_handler', 'error_handler'):
-        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: _FILE_HANDLER)
+        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: FILE_HANDLER)
     monkeypatch.setattr(importdb, 'get_db', lambda *args, **kwargs: _LockedSchema())
     monkeypatch.setattr(sys, 'argv', ['opus_import', '--switch-generation'])
     with pytest.raises(SystemExit) as excinfo:
@@ -271,10 +249,10 @@ def _run_check(
         the connection.
     """
     monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
-    logger = _HandlerlessLogger()
+    logger = HandlerlessLogger()
     monkeypatch.setattr(pdslogger, 'PdsLogger', lambda *args, **kwargs: logger)
     for factory in ('file_handler', 'warning_handler', 'error_handler'):
-        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: _FILE_HANDLER)
+        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: FILE_HANDLER)
     schema = _CheckedSchema()
     opened: list[dict[str, object]] = []
 
@@ -371,7 +349,7 @@ def test_the_first_line_logged_says_how_much_of_the_computer_the_run_may_use(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The cores detected, the fraction, the ceiling, and both counts, first."""
-    logger, _opened = _main_until_refused(['--workers', 'max', '--scorched-earth'], monkeypatch)
+    logger, _opened = main_until_refused(['--workers', 'max', '--scorched-earth'], monkeypatch)
     assert logger.messages[0] == (
         'info',
         'Parallelism: 8 cores detected, cpu_fraction 0.75, ceiling 6; workers 6, index_workers 1',
@@ -382,7 +360,7 @@ def test_a_worker_count_above_the_ceiling_is_lowered_and_logged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The run goes on at the ceiling, and its first line names what was asked for."""
-    logger, _opened = _main_until_refused(['--workers', '7', '--scorched-earth'], monkeypatch)
+    logger, _opened = main_until_refused(['--workers', '7', '--scorched-earth'], monkeypatch)
     assert logger.messages[0] == (
         'info',
         'Parallelism: 8 cores detected, cpu_fraction 0.75, ceiling 6; workers 6, '
@@ -405,7 +383,7 @@ def test_the_carry_over_refuses_the_schema_it_would_write_into(
     """Its target is emptied first, so the source being the target would empty both; the
     refusal names the schema and comes before the database opens, so no statement runs.
     A server with ``lower_case_table_names`` set treats names differing in case as one."""
-    logger, opened = _main_until_refused(arguments, monkeypatch)
+    logger, opened = main_until_refused(arguments, monkeypatch)
     assert opened == []
     assert logger.messages_at('fatal') == [
         f'--carry-over-sessions-from {arguments[-1]} names the schema it would write into; '
@@ -415,7 +393,7 @@ def test_the_carry_over_refuses_the_schema_it_would_write_into(
 
 def test_the_carry_over_runs_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     """It runs while the web service is stopped, so no other step shares the invocation."""
-    logger, opened = _main_until_refused(
+    logger, opened = main_until_refused(
         ['--carry-over-sessions-from', 'opus_old', '--finalize', 'COISS_2002'], monkeypatch
     )
     assert opened == []
@@ -479,17 +457,6 @@ def test_parser_rejects_a_worker_count_that_is_neither(
         cli._create_argument_parser().parse_args(['--workers', given])
     assert excinfo.value.code == 2
     assert 'must be a whole number of at least 1 or "max"' in capsys.readouterr().err
-
-
-class _HandlerlessLogger(RecordingLogger):
-    """A recording logger that accepts the handlers `cli.main` adds, and keeps none."""
-
-    def add_handler(self, handler: object) -> None:
-        """Ignore a handler.
-
-        Parameters:
-            handler: The handler.
-        """
 
 
 def test_parser_names_the_import_option_do_import() -> None:
@@ -633,15 +600,15 @@ def test_a_queue_importer_names_its_logs_after_its_computer_and_process(
 
     def file_handler(*args: object, **kwargs: object) -> object:
         suffixes.append(str(kwargs.get('suffix', '')))
-        return _FILE_HANDLER
+        return FILE_HANDLER
 
     for arguments in (['--join'], ['--import', 'COISS_2002']):
         monkeypatch.setattr(sys, 'argv', ['opus_import', '--workers', '7', *arguments])
         monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
-        monkeypatch.setattr(pdslogger, 'PdsLogger', lambda *args, **kwargs: _HandlerlessLogger())
+        monkeypatch.setattr(pdslogger, 'PdsLogger', lambda *args, **kwargs: HandlerlessLogger())
         monkeypatch.setattr(pdslogger, 'file_handler', file_handler)
         for factory in ('warning_handler', 'error_handler'):
-            monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: _FILE_HANDLER)
+            monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: FILE_HANDLER)
         monkeypatch.setattr(opus_config.config, 'detected_cores', lambda: 8)
         with pytest.raises(SystemExit):
             cli.main()
@@ -695,10 +662,10 @@ def test_a_finishing_step_that_logs_an_error_keeps_the_schema_unmarked(
     """The cart step logs its failure and returns nothing; --write-schema-version refuses,
     naming it, and the invocation exits with failure."""
     monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
-    logger = _HandlerlessLogger()
+    logger = HandlerlessLogger()
     monkeypatch.setattr(pdslogger, 'PdsLogger', lambda *args, **kwargs: logger)
     for factory in ('file_handler', 'warning_handler', 'error_handler'):
-        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: _FILE_HANDLER)
+        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: FILE_HANDLER)
     monkeypatch.setattr(opus_config.config, 'detected_cores', lambda: 8)
     monkeypatch.setattr(importdb, 'get_db', lambda *args, **kwargs: _ErasedSchema())
     monkeypatch.setattr(cli, '_prepare_holdings', lambda *args: None)
@@ -735,10 +702,10 @@ def test_an_erase_forgets_the_pending_generation_it_dropped(
     the cart and the search tables' reset -- and records no pending generation's state,
     since the erase dropped the version row that named one."""
     monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
-    logger = _HandlerlessLogger()
+    logger = HandlerlessLogger()
     monkeypatch.setattr(pdslogger, 'PdsLogger', lambda *args, **kwargs: logger)
     for factory in ('file_handler', 'warning_handler', 'error_handler'):
-        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: _FILE_HANDLER)
+        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: FILE_HANDLER)
     monkeypatch.setattr(opus_config.config, 'detected_cores', lambda: 8)
     monkeypatch.setattr(importdb, 'get_db', lambda *args, **kwargs: _ErasedSchema())
     monkeypatch.setattr(cli, '_prepare_holdings', lambda *args: None)
@@ -840,13 +807,14 @@ def test_an_invocation_requiring_a_pending_generation_writes_only_into_one(
     when an abandon ran before it started. An invocation that registers no writer has
     only the row it read as it started, so it is refused even with a generation pending."""
     monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
-    logger = _HandlerlessLogger()
+    logger = HandlerlessLogger()
     monkeypatch.setattr(pdslogger, 'PdsLogger', lambda *args, **kwargs: logger)
     for factory in ('file_handler', 'warning_handler', 'error_handler'):
-        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: _FILE_HANDLER)
+        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: FILE_HANDLER)
     monkeypatch.setattr(opus_config.config, 'detected_cores', lambda: 8)
     monkeypatch.setattr(importdb, 'get_db', lambda *args, **kwargs: _ErasedSchema())
     monkeypatch.setattr(cli, '_prepare_holdings', lambda *args: None)
+    monkeypatch.setattr(bundle_descriptors, 'validate_descriptors', lambda ctx: None)
     monkeypatch.setattr(atexit, 'register', lambda function: None)
 
     def state(pending: int | None) -> GenerationState:

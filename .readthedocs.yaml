@@ -12,9 +12,11 @@ build:
     python: "3.12"
   apt_packages:
     # The documentation build imports every OPUS module to generate the API
-    # reference, so it installs the whole distribution -- and mysqlclient, a
-    # runtime dependency, ships no Linux wheel. Without these the pip install
-    # below fails while compiling it.
+    # reference, and docs/conf.py sets Django up against
+    # tests/fixtures/opus_ci.toml, whose brand is MySQL; Django loads that brand's
+    # driver as it sets up. So the install below takes the mysql extra, whose
+    # mysqlclient ships no Linux wheel. Without these the pip install fails while
+    # compiling it.
     - pkg-config
     - default-libmysqlclient-dev
   jobs:
@@ -40,10 +42,12 @@ sphinx:
 #    - pdf
 #    - epub
 
-# Install package with docs extra (dependencies from pyproject.toml)
+# Install package with the docs extra and, for Django's setup, the mysql extra
+# (dependencies from pyproject.toml)
 python:
   install:
     - method: pip
       path: .
       extra_requirements:
         - docs
+        - mysql

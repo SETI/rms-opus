@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from import_tests.tools import build_run, fixture_layout, golden_io
+from import_tests.tools import brand_sql, build_run, fixture_layout, golden_io
 from opus_import import import_fault, import_processes
 from opus_import.steps import do_import
 
@@ -38,6 +38,16 @@ if TYPE_CHECKING:
 #: observations computed by a pool of small tasks, as the main run's are. A ceiling of
 #: every core lets four workers divide among three importers on a four-core runner.
 _KEYS = {'transaction_rows': 7, 'worker_rows': 5, 'cpu_fraction': 1.0}
+
+#: The table a bundle's first committed chunk writes, and its observation's id column, by
+#: brand. A table's rows are loaded once they fill a chunk: on MySQL ``obs_files``, several
+#: rows to an observation, fills first; PostgreSQL, whose foreign keys stay checked,
+#: first loads the rows waiting for each table the full one references, so its first
+#: chunk is ``obs_general``'s.
+_FIRST_CHUNK = {
+    'MySQL': ('obs_files', 'obs_general_id'),
+    'PostgreSQL': ('obs_general_rows', 'id'),
+}
 
 #: How long a case waits for any one thing before it fails.
 _TIMEOUT = 240.0
@@ -150,7 +160,9 @@ class Case:
     def lock_holder(self, process_id: int) -> int | None:
         """Return the connection holding an importer's lock, or None when it is free."""
         name = import_processes.importer_lock_name(self.schema, process_id)
-        ((holder,),) = golden_io.query(self.credentials, None, 'SELECT IS_USED_LOCK(%s)', (name,))
+        statement, parameters = brand_sql.named_lock_holder_query(self.credentials, name)
+        found = golden_io.query(self.credentials, None, statement, parameters)
+        holder = found[0][0] if found else None
         return None if holder is None else int(holder)
 
     def bundle(self, bundle_id: str) -> tuple[str, int | None, int]:
@@ -246,7 +258,7 @@ def case(
     paths.log_dir.mkdir(parents=True, exist_ok=True)
     build_run.write_opus_config(paths, schema, db_credentials, extra_import=_KEYS)
     # Created here, so the case can read it before the first invocation would create it.
-    golden_io.execute(db_credentials, None, f'CREATE DATABASE `{schema}`')
+    golden_io.execute(db_credentials, None, brand_sql.create_schema(db_credentials, schema))
     found = Case(schema, paths, db_credentials, [])
     try:
         yield found
@@ -278,12 +290,7 @@ def _uncommitted_insert(case: Case) -> bool:
     """Return whether a transaction on the case's schema has written a row and not
     committed it, as an importer waiting between its row and its lock has."""
     found = golden_io.query(
-        case.credentials,
-        None,
-        'SELECT COUNT(*) FROM information_schema.innodb_trx t JOIN '
-        'information_schema.processlist p ON p.id = t.trx_mysql_thread_id '
-        'WHERE p.db = %s AND t.trx_rows_modified > 0',
-        (case.schema,),
+        case.credentials, None, *brand_sql.uncommitted_writes_query(case.credentials, case.schema)
     )
     return bool(found[0][0])
 
@@ -301,7 +308,7 @@ def _compare_with_main_run(case: Case, main_run: build_run.ImportRun) -> None:
 
 def _no_version_table(case: Case) -> bool:
     """Return whether a case's schema has no version table, which nothing finalized."""
-    return not case.rows("SHOW TABLES LIKE 'schema_version'")
+    return not case.rows(brand_sql.table_named_query(case.credentials, 'schema_version'))
 
 
 def test_a_killed_importer_frees_its_lock_and_its_bundle_is_imported_again(
@@ -328,15 +335,16 @@ def test_a_killed_importer_frees_its_lock_and_its_bundle_is_imported_again(
                 "WHERE state = 'importing' AND process_id = %s",
                 (process_id,),
             )
+            table, column = _FIRST_CHUNK[case.credentials.brand]
             for bundle_id, first, end in held:
                 committed = (
                     case.rows(
                         'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '
-                        "DATABASE() AND table_name = 'obs_files'"
+                        f"{brand_sql.current_schema(case.credentials)} AND table_name = '{table}'"
                     )[0][0]
                     and case.rows(
-                        'SELECT COUNT(*) FROM obs_files WHERE obs_general_id >= %s AND '
-                        'obs_general_id < %s',
+                        f'SELECT COUNT(*) FROM {table} WHERE {column} >= %s AND '  # nosec B608
+                        f'{column} < %s',
                         (first, end),
                     )[0][0]
                 )
@@ -455,18 +463,19 @@ def test_an_importer_whose_lock_connection_is_killed_aborts_its_bundle(case: Cas
         found = case.importers()
         if not found:
             return None
+        table, _column = _FIRST_CHUNK[case.credentials.brand]
         rows = (
             case.rows(
-                'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() '
-                "AND table_name = 'obs_files'"
+                'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '
+                f"{brand_sql.current_schema(case.credentials)} AND table_name = '{table}'"
             )[0][0]
-            and case.rows('SELECT COUNT(*) FROM obs_files')[0][0]
+            and case.rows(f'SELECT COUNT(*) FROM {table}')[0][0]  # nosec B608
         )
         return case.lock_holder(found[0][0]) if rows else None
 
     holder = _wait(in_the_hold, "the bundle's first chunk")
     lock = import_processes.importer_lock_name(case.schema, case.importers()[0][0])
-    golden_io.execute(case.credentials, None, f'KILL {int(holder)}')
+    golden_io.execute(case.credentials, None, *brand_sql.kill_connection(case.credentials, holder))
     case.release()
 
     status, output = _finish(importer)
@@ -509,8 +518,9 @@ def test_a_recovery_deletes_rows_in_tables_created_after_it_connected(case: Case
         """The running importer's ``process_id``, once a chunk of the bundle is committed;
         the coordinator's own importer's row is not yet committed."""
         running = [p for p, _pid, state in case.importers() if state == 'running']
+        table, _column = _FIRST_CHUNK[case.credentials.brand]
         rows = (
-            running and case.has('obs_files') and case.rows('SELECT COUNT(*) FROM obs_files')[0][0]
+            running and case.has(table) and case.rows(f'SELECT COUNT(*) FROM {table}')[0][0]  # nosec B608
         )
         return running[0] if rows else None
 
@@ -591,7 +601,7 @@ def _read_committed(case: Case, statement: str) -> list[tuple[Any, ...]]:
     connection = golden_io.connect(case.credentials, case.schema)
     try:
         cursor = connection.cursor()
-        cursor.execute('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED')
+        cursor.execute(brand_sql.read_committed(case.credentials))
         cursor.execute(statement)
         return list(cursor.fetchall())
     finally:

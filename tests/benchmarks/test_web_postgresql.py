@@ -6,7 +6,7 @@ import contextlib
 import os
 import sys
 import types
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,64 +20,10 @@ from benchmarks.page_cache import CacheResidency
 from benchmarks.pg_server import ColdStart, PostgresServer
 from benchmarks.sides import SideError
 from benchmarks.web_postgresql import PostgresWeb
-from tests.benchmarks.conftest import verified_copy
+from tests.benchmarks.conftest import connect_rules, verified_copy
 
-#: The schema of the copy the tests serve, and the one its rows are saved into.
+#: The schema of the copy the tests serve.
 SCHEMA = 'bench_test_before_a_1'
-SAVED = f'{SCHEMA}_bench_web_saved'
-
-
-class _Cursor:
-    """The answer to one statement: its rows, or none for a statement returning none."""
-
-    def __init__(self, rows: list[tuple[Any, ...]] | None) -> None:
-        self.description = None if rows is None else [('column',)]
-        self.rows = rows or []
-
-    def fetchall(self) -> list[tuple[Any, ...]]:
-        return self.rows
-
-
-class _Connection:
-    """Records each statement, answering from rules; ``BEGIN`` and ``COMMIT`` mark a transaction.
-
-    Attributes:
-        rules: Each rule's text, found in a statement, and the rows it answers; the first
-            rule a statement holds answers it, and a statement none holds returns no rows.
-        failing: Text whose statement raises `psycopg.Error` once recorded, or None.
-        statements: Each statement as executed, with ``BEGIN``, ``COMMIT`` and
-            ``ROLLBACK`` around a transaction's.
-    """
-
-    def __init__(
-        self,
-        rules: Sequence[tuple[str, list[tuple[Any, ...]]]] = (),
-        failing: str | None = None,
-    ) -> None:
-        self.rules = list(rules)
-        self.failing = failing
-        self.statements: list[str] = []
-        self.parameters: list[Sequence[Any]] = []
-
-    def execute(self, statement: str, parameters: Sequence[Any] = ()) -> _Cursor:
-        self.statements.append(statement)
-        self.parameters.append(parameters)
-        if self.failing is not None and self.failing in statement:
-            raise psycopg.Error(f'failed: {statement}')
-        for text, rows in self.rules:
-            if text in statement:
-                return _Cursor(rows)
-        return _Cursor(None)
-
-    @contextlib.contextmanager
-    def transaction(self) -> Iterator[None]:
-        self.statements.append('BEGIN')
-        try:
-            yield
-        except BaseException:
-            self.statements.append('ROLLBACK')
-            raise
-        self.statements.append('COMMIT')
 
 
 #: The completion record of the copy the tests serve, as its verification recorded it.
@@ -98,22 +44,6 @@ def _web(server: Any = None, limit: int = 256) -> PostgresWeb:
         cold_start_limit=limit,
         verified=verified_copy(SCHEMA, {'reload': None, 'postgresql': _LOAD}),
     )
-
-
-def _connect(rules: Sequence[tuple[str, list[tuple[Any, ...]]]], **kwargs: Any) -> Any:
-    """Return a `_Connection`, typed as anything, so it stands in for psycopg's."""
-    return _Connection(rules, **kwargs)
-
-
-def test_the_saved_schema_is_named_after_the_copy() -> None:
-    """One saved schema per copy, so two copies of one database never share one."""
-    assert _web().saved_schema == SAVED
-
-
-def test_a_copy_whose_saved_schema_would_be_cut_short_is_refused() -> None:
-    """PostgreSQL would truncate the name, and two copies could then share it."""
-    with pytest.raises(ServerError, match='longer than PostgreSQL keeps'):
-        web_postgresql.saved_schema_name('x' * 50)
 
 
 def test_the_configuration_names_the_socket_directory_and_the_copy(
@@ -150,7 +80,7 @@ def test_a_schema_no_load_finished_is_refused(monkeypatch: pytest.MonkeyPatch) -
     """The message names the load command."""
     monkeypatch.setattr(web_postgresql, 'read_postgres_completion', lambda _c, _s: None)
     with pytest.raises(ServerError, match='load-postgresql --application-layout'):
-        _web().require_copy(_connect([]))
+        _web().require_served_schema(connect_rules([]))
 
 
 def test_a_copy_in_one_text_collation_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -159,14 +89,14 @@ def test_a_copy_in_one_text_collation_is_refused(monkeypatch: pytest.MonkeyPatch
         web_postgresql, 'read_postgres_completion', lambda _c, _s: {'dump': 'd', 'layout': None}
     )
     with pytest.raises(ServerError, match='not in the application layout'):
-        _web().require_copy(_connect([]))
+        _web().require_served_schema(connect_rules([]))
 
 
 def test_a_copy_in_the_application_layout_is_described(monkeypatch: pytest.MonkeyPatch) -> None:
     """The environment records which copy, of which dump, the runs served."""
     monkeypatch.setattr(web_postgresql, 'read_postgres_completion', lambda _c, _s: dict(_LOAD))
     web = _web()
-    copy = web.require_copy(_connect([]))
+    copy = web.require_served_schema(connect_rules([]))
     assert copy == {
         'database': 'opus_probe',
         'schema': SCHEMA,
@@ -176,8 +106,27 @@ def test_a_copy_in_the_application_layout_is_described(monkeypatch: pytest.Monke
     }
     environment = web.environment(copy)
     assert environment['served_schema'] == SCHEMA
+    assert environment['served_origin'] == 'copy'
+    assert environment['served_database'] == 'opus_probe'
     assert set(environment['not_applicable']) >= {'server_counters', 'statements'}
     assert set(environment['replaced_steps']) == {'reset_search_tables', 'database_restart'}
+    assert environment['replaced_steps']['reset_search_tables'].endswith(
+        "a run on a copy runs no step of the side's opus_import"
+    )
+
+
+def test_a_promotion_is_not_run_since_its_steps_are_mysqls() -> None:
+    """Its reason says so, as the result records it and the refused option names it."""
+    assert web_postgresql.NOT_APPLICABLE['promotion_carts'].endswith(
+        'with statements of MySQL alone'
+    )
+
+
+def test_an_app_cold_only_run_is_not_made_since_no_update_runs_beside_it() -> None:
+    """The reason holds for a schema an import built as for a copy."""
+    reason = web_postgresql.NOT_APPLICABLE['app_cold_only']
+    assert 'bench_generation makes on MySQL alone' in reason
+    assert 'copy' not in reason
 
 
 @pytest.mark.parametrize(
@@ -200,14 +149,14 @@ def test_a_copy_that_is_not_the_load_verified_is_refused(
     monkeypatch.setattr(web_postgresql, 'read_postgres_completion', lambda _c, _s: dict(live))
     web = _web(SimpleNamespace(config=SimpleNamespace(datadir=Path(datadir))))
     with pytest.raises(ServerError, match=refused) as found:
-        web.require_copy(_connect([]))
+        web.require_served_schema(connect_rules([]))
     if 'load' in refused:
         assert 'python -m benchmarks.brand_copy verify --dir /dump' in str(found.value)
 
 
 def test_the_search_tables_are_emptied_in_one_statement() -> None:
     """``TRUNCATE`` keeps each identity where it was, so new ids are above the old."""
-    connection = _connect([])
+    connection = connect_rules([])
     _web().reset_search_tables(connection)
     assert connection.statements == [
         f'TRUNCATE "{SCHEMA}"."user_searches", "{SCHEMA}"."search_results"'
@@ -216,7 +165,9 @@ def test_the_search_tables_are_emptied_in_one_statement() -> None:
 
 def test_a_ready_version_row_is_restamped() -> None:
     """The side's version is written and committed before the call returns."""
-    connection = _connect([('information_schema.tables', [(1,)]), ('SELECT state', [('ready',)])])
+    connection = connect_rules(
+        [('information_schema.tables', [(1,)]), ('SELECT state', [('ready',)])]
+    )
     assert _web().restamp_version(connection, 7) == 'ready'
     assert connection.statements[-3:] == [
         'BEGIN',
@@ -249,7 +200,7 @@ def test_the_harness_connection_commits_each_statement(monkeypatch: pytest.Monke
 
 def test_a_version_row_that_is_not_ready_is_left_alone() -> None:
     """Its state is returned for the bench to refuse."""
-    connection = _connect(
+    connection = connect_rules(
         [('information_schema.tables', [(1,)]), ('SELECT state', [('importing',)])]
     )
     assert _web().restamp_version(connection, 7) == 'importing'
@@ -265,14 +216,14 @@ def test_a_copy_without_a_version_row_has_no_state(
     rules: list[tuple[str, list[tuple[Any, ...]]]],
 ) -> None:
     """Nothing is written."""
-    connection = _connect(rules)
+    connection = connect_rules(rules)
     assert _web().restamp_version(connection, 7) is None
     assert not any(statement.startswith('UPDATE') for statement in connection.statements)
 
 
 def test_a_copy_with_two_version_rows_is_refused() -> None:
     """No side would serve it."""
-    connection = _connect(
+    connection = connect_rules(
         [('information_schema.tables', [(1,)]), ('SELECT state', [('ready',), ('ready',)])]
     )
     with pytest.raises(ServerError, match='2 schema_version rows'):
@@ -313,17 +264,9 @@ def test_a_start_that_was_not_cold_fails_the_run() -> None:
         web.cold_restart('web.db-cold.landing')
 
 
-def test_the_cold_start_limit_is_the_probes() -> None:
-    """``brand_probe.toml``'s ``[cold_start.postgresql]`` sets it."""
-    limits = {'postgresql': {'cached_pages_after_eviction': 256}, 'mysql': {}}
-    assert web_postgresql.cold_start_limit(limits) == 256
-    with pytest.raises(ServerError, match=r'sets no cold_start\.postgresql'):
-        web_postgresql.cold_start_limit({'mysql': {}})
-
-
 def test_the_connection_limit_is_read_with_show() -> None:
     """``max_connections`` is a setting, read as text."""
-    connection = _connect([('SHOW max_connections', [('100',)])])
+    connection = connect_rules([('SHOW max_connections', [('100',)])])
     assert PostgresWeb.connection_limit(connection) == 100
 
 
@@ -497,151 +440,6 @@ def test_a_running_server_outside_its_budget_is_refused_before_anything_is_saved
     assert calls == ['held', 'running', 'scope', 'released running', 'released held']
 
 
-#: What the copy holds: every saved table but the cart, with one identity sequence.
-_COPY_RULES: list[tuple[str, list[tuple[Any, ...]]]] = [
-    (
-        "table_type = 'BASE TABLE'",
-        [('user_searches',), ('search_results',), ('django_session',), ('schema_version',)],
-    ),
-    ('pg_get_serial_sequence', [(f'"{SCHEMA}".user_searches_id_seq',), (None,)]),
-]
-
-
-def test_the_rows_are_saved_in_one_transaction_after_the_tables_are_made() -> None:
-    """The mark's row is the transaction's last statement, so a mark means a whole save."""
-    connection = _connect(_COPY_RULES)
-    web = _web()
-    assert web.save_rows(connection) == [
-        'user_searches',
-        'search_results',
-        'django_session',
-        'schema_version',
-    ]
-    statements = connection.statements
-    made_at = statements.index(f'CREATE SCHEMA "{SAVED}"')
-    assert statements[made_at - 1 : made_at + 3] == [
-        'BEGIN',
-        f'CREATE SCHEMA "{SAVED}"',
-        f'CREATE TABLE "{SAVED}"."bench_web_saved_mark" (id integer)',
-        'COMMIT',
-    ]
-    begin = statements.index('BEGIN', made_at + 3)
-    made = [statement for statement in statements[:begin] if statement.startswith('CREATE')]
-    assert f'CREATE TABLE "{SAVED}"."cart" (LIKE "{SCHEMA}"."cart")' not in made
-    assert f'CREATE TABLE "{SAVED}"."user_searches" (LIKE "{SCHEMA}"."user_searches")' in made
-    saved = statements[begin + 1 : statements.index('COMMIT', begin)]
-    assert (
-        saved[0]
-        == f'INSERT INTO "{SAVED}"."user_searches" SELECT * FROM "{SCHEMA}"."user_searches"'
-    )
-    assert saved[-1] == f'INSERT INTO "{SAVED}"."bench_web_saved_mark" VALUES (1)'
-    assert any(f'FROM "{SCHEMA}".user_searches_id_seq' in statement for statement in saved)
-    assert web.restore_pending
-
-
-def test_the_rows_are_put_back_atomically_then_the_saved_schema_is_dropped() -> None:
-    """Emptied, refilled with their own ids, sequences set back, the mark emptied."""
-    web = _web()
-    web.save_rows(_connect(_COPY_RULES))
-    connection = _connect(_COPY_RULES)
-    web.restore_rows(connection)
-    statements = connection.statements
-    put_back = statements[statements.index('BEGIN') + 1 : statements.index('COMMIT')]
-    assert put_back[0].startswith(f'TRUNCATE "{SCHEMA}"."user_searches", ')
-    assert (
-        f'INSERT INTO "{SCHEMA}"."django_session" OVERRIDING SYSTEM VALUE '
-        f'SELECT * FROM "{SAVED}"."django_session"'
-    ) in put_back
-    assert put_back[-2].startswith('SELECT setval(')
-    assert put_back[-1] == f'DELETE FROM "{SAVED}"."bench_web_saved_mark"'
-    after = statements[statements.index('COMMIT') + 1 :]
-    assert f'ANALYZE "{SCHEMA}"."user_searches"' in after
-    assert after[-1] == f'DROP SCHEMA "{SAVED}" CASCADE'
-    assert not web.restore_pending
-
-
-def test_a_saved_schema_without_its_mark_is_never_left() -> None:
-    """The schema and its mark are made in one transaction, so a failure leaves neither."""
-    web = _web()
-    connection = _connect(_COPY_RULES, failing='bench_web_saved_mark" (id integer)')
-    with pytest.raises(psycopg.Error):
-        web.save_rows(connection)
-    assert connection.statements[-1] == 'ROLLBACK'
-    nothing = _connect([])
-    web.restore_rows(nothing)
-    assert nothing.statements == []
-
-
-def test_a_failed_analyze_is_not_reported_as_rows_left_unrestored() -> None:
-    """The rows are back once the transaction commits; only the statistics are missing."""
-    web = _web()
-    web.save_rows(_connect(_COPY_RULES))
-    connection = _connect(_COPY_RULES, failing='ANALYZE')
-    with pytest.raises(ServerError) as failed:
-        web.restore_rows(connection)
-    assert str(failed.value).startswith(f'the rows of schema {SCHEMA} were put back from schema')
-    assert 'nothing left to put back' in str(failed.value)
-    assert not web.restore_pending
-
-
-def test_rows_that_cannot_be_put_back_keep_the_saved_schema() -> None:
-    """It holds the only copy of them; the message names it."""
-    web = _web()
-    web.save_rows(_connect(_COPY_RULES))
-    connection = _connect(_COPY_RULES, failing='OVERRIDING SYSTEM VALUE')
-    with pytest.raises(ServerError, match=f'schema {SAVED} of database opus_probe is kept'):
-        web.restore_rows(connection)
-    assert 'ROLLBACK' in connection.statements
-    assert not any(statement.startswith('DROP') for statement in connection.statements)
-
-
-def test_nothing_is_put_back_when_nothing_was_saved() -> None:
-    """A command that failed before its save has no schema to drop."""
-    connection = _connect([])
-    _web().restore_rows(connection)
-    assert connection.statements == []
-
-
-def test_no_saved_schema_is_nothing_to_drop() -> None:
-    """The usual case: the last command on the copy finished."""
-    connection = _connect([('pg_namespace', [(0,)])])
-    assert not _web().drop_leftover(connection)
-    assert len(connection.statements) == 1
-
-
-def test_a_schema_of_the_saved_name_the_harness_did_not_make_is_kept() -> None:
-    """It is refused rather than dropped."""
-    connection = _connect([('pg_namespace', [(1,)]), ('information_schema.tables', [(0,)])])
-    with pytest.raises(ServerError, match='the harness did not make it'):
-        _web().drop_leftover(connection)
-    assert not any(statement.startswith('DROP') for statement in connection.statements)
-
-
-def test_rows_an_unfinished_command_saved_are_put_back_before_the_drop() -> None:
-    """A mark row means the copy still holds that command's runs' rows."""
-    connection = _connect(
-        [
-            ('pg_namespace', [(1,)]),
-            ('table_name = %s', [(1,)]),
-            ('bench_web_saved_mark"', [(1,)]),
-            *_COPY_RULES,
-        ]
-    )
-    assert _web().drop_leftover(connection)
-    statements = connection.statements
-    assert statements.index('COMMIT') < statements.index(f'DROP SCHEMA "{SAVED}" CASCADE')
-
-
-def test_a_saved_schema_with_an_empty_mark_is_dropped() -> None:
-    """Its rows were put back; only the drop did not happen."""
-    connection = _connect(
-        [('pg_namespace', [(1,)]), ('table_name = %s', [(1,)]), ('bench_web_saved_mark"', [(0,)])]
-    )
-    assert not _web().drop_leftover(connection)
-    assert connection.statements[-1] == f'DROP SCHEMA "{SAVED}" CASCADE'
-    assert 'BEGIN' not in connection.statements
-
-
 def _served(**connected: Any) -> dict[str, Any]:
     """Return what ``side_probe database`` answers for an application serving the copy."""
     return {
@@ -660,7 +458,7 @@ _IDENTITY = ('7720114243455488188', '1797630133.271334')
 
 def _harness() -> Any:
     """Return a stand-in harness connection reporting `_IDENTITY`."""
-    return _connect([('pg_control_system', [_IDENTITY])])
+    return connect_rules([('pg_control_system', [_IDENTITY])])
 
 
 def test_an_application_serving_the_copy_is_accepted() -> None:
@@ -673,7 +471,7 @@ def test_an_application_on_another_server_is_refused() -> None:
     with pytest.raises(ServerError) as refused:
         _web().require_served(lambda: _served(server=['1', '2']), _harness())
     assert str(refused.value) == (
-        f"the measured side's application does not serve the copy, schema {SCHEMA} of "
+        f"the measured side's application does not serve schema {SCHEMA} of "
         f'PostgreSQL database opus_probe: it connected to PostgreSQL database opus_probe on '
         f"a server identified as ['1', '2'], not the harness's, identified as "
         f'{list(_IDENTITY)} (system identifier, postmaster start) instead'
@@ -711,7 +509,7 @@ def test_an_application_connecting_elsewhere_is_refused(
     with pytest.raises(ServerError) as refused:
         _web().require_served(lambda: _served(**connected), _harness())
     assert str(refused.value) == (
-        f"the measured side's application does not serve the copy, schema {SCHEMA} of "
+        f"the measured side's application does not serve schema {SCHEMA} of "
         f'PostgreSQL database opus_probe: it connected to {instead} instead'
     )
 

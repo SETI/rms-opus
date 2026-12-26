@@ -53,10 +53,11 @@ all come from the configuration file, and the keys it uses are:
    * - ``[import] log_file``, ``debug_log_file``
      - The run's own info and debug logs.
    * - ``[import] bulk_load``, ``scratch_dir``, ``transaction_rows``
-     - How the observation rows are written: whether with ``LOAD DATA LOCAL INFILE``
-       (true by default), where its scratch files go (the system temporary directory by
-       default), and the most rows to a transaction (100,000 by default). See
-       :ref:`dev_guide_import_db_bulk_load`.
+     - How the observation rows are written: whether bulk loaded (true by default),
+       with ``LOAD DATA LOCAL INFILE`` on MySQL and ``COPY ... FROM STDIN`` on
+       PostgreSQL; where MySQL's scratch files go (the system temporary directory by
+       default; PostgreSQL writes none); and the most rows to a transaction (100,000 by
+       default). See :ref:`dev_guide_import_db_bulk_load`.
    * - ``[import] workers``, ``worker_rows``
      - How the observations of an index are computed: in how many processes (1 by
        default, the import's own process with no pool), and how many index rows one
@@ -64,8 +65,8 @@ all come from the configuration file, and the keys it uses are:
        :ref:`dev_guide_import_running_parallelism`.
    * - ``[import] index_workers``, ``server_tmpdir``
      - How finalization builds the secondary indexes: on how many tables at once (1 by
-       default), and in which directory on the database server's host the server sorts
-       them (the server's own setting by default). See
+       default), and in which directory on the MySQL server's host the server sorts
+       them (the server's own setting by default; PostgreSQL does not read it). See
        :ref:`dev_guide_import_steps_create_indexes`.
    * - ``[import] cpu_fraction``
      - The ceiling neither ``workers`` nor ``index_workers`` may exceed: the share of the
@@ -215,8 +216,10 @@ loaded, then ``done``, or ``failed`` when its import failed or logged an error. 
 whose import fails stops the invocation, leaving the ones after it ``pending``; one that
 only logged an error is recorded ``failed`` and the invocation goes on to the next,
 exiting with failure after the last. An append first resumes every bundle the registry
-holds that is ``pending`` or ``failed`` and that it does not name, in registration
-order, then imports the ones it names, in the order named. A bundle left ``importing``
+holds that is ``pending`` or ``failed`` and that it neither names nor excludes
+(``--exclude-bundles``), in registration order, then imports the ones it names, in the
+order named; it logs the bundles it resumes, and apart from them the unfinished ones it
+leaves as they are because they are excluded. A bundle left ``importing``
 by a process that stopped is not resumed: ``--requeue`` returns it once that process is
 known to have stopped. An append with nothing to import leaves a finished schema
 ``ready``.
@@ -230,7 +233,7 @@ logged at debug level as ``Ignoring registration of <bundle>`` and never registe
 bundle OPUS imports whose primary index file is missing, or whose label declares no row
 count, refuses the whole registration, naming the bundle and the label, and nothing is
 registered. A PDS4 index OPUS reads has no label, so its own rows are counted instead.
-Registration holds a server-wide lock, so two registrations never hand out overlapping
+Registration holds a named lock on the schema, so two registrations never hand out overlapping
 ranges.
 
 **An unfinished registry is never finalized or marked ready.** While any bundle in the
@@ -243,24 +246,62 @@ how a debugging run reaches ``ready`` with them.
 
 :ref:`dev_guide_import_steps_do_import` gives the detail.
 
+.. _dev_guide_import_running_selecting_bundles:
+
 Selecting bundles
 ~~~~~~~~~~~~~~~~~
 
 Bundles are named as positional arguments, comma-separated or space-separated or both.
 A *descriptor* is a bundle id (``COISS_2002``), a bundleset name (``COISS_2xxx``), or
-one of the shorthands :func:`~opus_import.import_util.yield_import_bundle_ids`
-recognizes -- ``ALL``, ``CASSINI``, ``COISS``, ``COCIRS``, ``COUVIS``, ``COVIMS``,
-``CORSS``, ``VOYAGER``, ``VGISS``, ``VGPPS``, ``VGUVS``, ``VGRSS``, ``GALILEO``,
-``GOSSI``, ``HST``, ``HUBBLE``, ``NH``, ``NEWHORIZONS``, ``NHLORRI``, ``NHMVIC`` and
-``EBROCC``, matched without regard to case -- each of which stands for a fixed list of
-bundlesets.
+one of the shorthands :mod:`~opus_import.bundle_descriptors` recognizes -- ``ALL``,
+``CASSINI``, ``COISS``, ``COCIRS``, ``COUVIS``, ``COVIMS``, ``CORSS``, ``VOYAGER``,
+``VGISS``, ``VGPPS``, ``VGUVS``, ``VGRSS``, ``GALILEO``, ``GOSSI``, ``HST``,
+``HUBBLE``, ``NH``, ``NEWHORIZONS``, ``NHLORRI``, ``NHMVIC`` and ``EBROCC``, matched
+without regard to case -- each of which stands for a fixed list of bundlesets and
+bundles. A bundle id or bundleset name is matched without regard to case too, and so is
+a holdings path to either (``volumes/COISS_2xxx/COISS_2002``). A bundleset stands for
+its bundles. Every bundle is carried on as the holdings spell its id, which is how the
+bundle registry and the observation tables hold it: ``coiss_2002`` and
+``volumes/COISS_2xxx/COISS_2002`` both name ``COISS_2002``, for ``--delete-bundles``,
+``--requeue`` and every other option that takes bundles, on either database brand. A
+bundle named twice, directly or through a bundleset or shorthand, is acted on once, in
+the place it is first named.
 
-``--exclude-bundles`` takes a comma-separated list of bundle ids to drop from whatever
-the descriptors expanded to.
+``--exclude-bundles`` takes a comma-separated list of descriptors, anything a positional
+argument may hold, and leaves out every bundle they name. They are resolved the same
+way: ``coiss_2xxx``, ``volumes/COISS_2xxx`` and ``COISS_2xxx/`` each leave out every
+bundle of ``COISS_2xxx``, and ``vgpps`` leaves out ``VG_2801``. The exclusion applies
+wherever the bundles are used: to importing, to ``--delete-bundles``, ``--requeue`` and
+``--register-bundles``, and to the bundles a ``--join`` importer claims
+(`Several import processes`_).
 
-Every descriptor is validated as a PDS3 path and then as a PDS4 one, and **every** bad
-descriptor is logged before the run exits, so one invocation reports all of them rather
-than the first.
+Every descriptor, selected or excluded, is resolved as a PDS3 path and then as a PDS4
+one, and has to name a bundle or bundleset that exists. **What ``rms-pdsfile`` answers
+must be named in the descriptor**: the bundle's name when it answers with a bundle, or
+the bundleset's when it answers with a bundleset, has to occur in the descriptor's last
+path component, or in the component before it when that one is only a version in lower
+case (``GO_0xxx/v1``), compared without regard to case. So a bundle id the holdings lack,
+such as ``VG_2899``, which ``rms-pdsfile`` answers with the bundleset it would belong to,
+is refused rather than taken as that whole bundleset, and so is a bundle missing from a
+category tree (``metadata/COCIRS_0xxx/COCIRS_0010``) or an archive or checksum path to a
+bundle (``archives/ASTROM_xxxx/ASTROM_0001``), each answered with a bundleset directory.
+``GO_0xxx_v1``, ``GO_0xxx/v1``, ``v1/GO_0xxx``, ``volumes-GO_0xxx``, ``GO_0017_v1`` and
+``GO_0xxx/v1/GO_0017`` are all accepted. A version the holdings lack
+(``VG_28xx_peer_review``) is answered with the version ``rms-pdsfile`` has. A descriptor
+that stands for no bundle is refused too, as an archive or checksum path
+(``VG_28xx.tar.gz``, ``checksums/VG_28xx``) does, every file in its directory having a
+dot in its name. **Every** bad descriptor is logged before the run exits, so one
+invocation reports all of them rather than the first.
+
+Every invocation that reads the holdings validates the descriptors it is given, the
+exclusion included, as soon as the holdings are prepared and before it opens the
+database, so a bad one changes nothing. It does so whether or not it acts on bundles:
+the erase and ``--finalize`` refuse a mistyped ``--exclude-bundles`` as an import does.
+The exclusion is applied only by an invocation that acts on bundles: one that names
+bundles, ``--join``, or ``--import``, which on an append resumes bundles even when it
+names none; any other leaves it unused. An invocation that reads no holdings
+(``--check``, the carry-over and the generation commands) refuses ``--exclude-bundles``,
+as it refuses bundle descriptors.
 
 .. list-table::
    :header-rows: 1
@@ -269,9 +310,10 @@ than the first.
    * - Option
      - Meaning
    * - ``VOL_DESC,VOL_DESC...`` (positional)
-     - The bundle descriptors to import.
-   * - ``--exclude-bundles VOL_NAME,...``
-     - Bundle names to exclude from importing.
+     - The bundle descriptors to act on.
+   * - ``--exclude-bundles VOL_DESC,...``
+     - Bundle descriptors whose bundles are left out of importing, resuming,
+       deleting, requeueing, registering and a ``--join`` importer's claims.
 
 Database selection
 ~~~~~~~~~~~~~~~~~~
@@ -342,8 +384,11 @@ Import steps
        argument error, checked before the database is opened. ``opus_import`` never
        prompts.
    * - ``--analyze-tables``
-     - Recompute the key distributions of every ``obs_`` table and the mult tables,
-       after the auxiliary, cart and search tables are created.
+     - Settle every ``obs_`` table and the mult tables for reading, after the
+       auxiliary, cart and search tables are created: on MySQL ``ANALYZE TABLE``
+       recomputes each table's key distribution, and on PostgreSQL ``VACUUM (ANALYZE)``
+       marks its pages all-visible and recomputes its statistics
+       (:ref:`dev_guide_import_db_brand_statements`).
 
 Parallelism
 ~~~~~~~~~~~
@@ -564,9 +609,10 @@ process, in order:
        auxiliary tables, which makes the switch irreversible, then deletes the rows no
        served generation shows, re-creates the view with no condition, and only then
        clears ``revertible``; last it deletes the values only the deleted rows used and
-       analyzes the tables. Refused while a revert has stopped part way. One that stopped
-       part way refuses the revert, the begin and every rebuild of the served auxiliary
-       tables or the cart until it is run again, which finishes it.
+       settles the tables (``--analyze-tables``). Refused while a revert has stopped
+       part way. One that stopped part way refuses the revert, the begin and every
+       rebuild of the served auxiliary tables or the cart until it is run again, which
+       finishes it.
    * - ``--abandon-generation``
      - Throws an unswitched pending generation away: the rows it added go, the rows it
        retired come back, and the schema is as it was before ``--begin-generation``.
@@ -580,7 +626,7 @@ process, in order:
        observation with its OPUS ID, is not restored. It also undoes a switch that stopped
        part way.
 
-Each generation command holds a server-wide named lock on the schema while it runs, and
+Each generation command holds a named lock on the schema while it runs, and
 is refused while another holds it. Every invocation that writes a schema with a version
 row -- the pending generation or the served rows: an import, a registration, a requeue, a
 delete, ``--finalize``, ``--create-indexes``, ``--create-param-info``,
@@ -809,7 +855,7 @@ To see what a run *would* do without touching anything::
     opus_import --read-only --do-it-all COISS_2002
 
 **Without holdings**, the pipeline can still be exercised end to end against the
-checked-in mini-holdings fixture, which needs a MySQL server and nothing else::
+checked-in mini-holdings fixture, which needs a MySQL or PostgreSQL server and nothing else::
 
     pytest import_tests
 
@@ -820,10 +866,10 @@ checked-in mini-holdings fixture, which needs a MySQL server and nothing else::
 A full-holdings run
 -------------------
 
-A complete import is long -- one measured 3,032 seconds, about 51 minutes, with six
-importers sharing 24 workers at an ``[import] cpu_fraction`` of 0.8, on the Ring-Moon
-Systems Node's development workstation -- and it replaces everything a user sees, so it
-is done into a new schema and switched over afterwards rather than in place.
+A complete import is long -- less than an hour on either brand, with six importers
+sharing 24 workers on the Ring-Moon Systems Node's development workstation -- and it
+replaces everything a user sees, so it is done into a new schema and switched over
+afterwards rather than in place.
 
 The sequence itself is an installed command, :mod:`opus_import.import_all`, run as
 ``opus_import_all``. With no step named it is the **coordinator**, which runs the whole
@@ -902,7 +948,7 @@ it on; under ``nohup``, ``kill -INT <coordinator>`` does the same.
 The steps also run alone when named:
 
 ``--prepare``
-    The registration above, after the erase with ``--scorched-earth``.
+    The registration above, which with ``--scorched-earth`` erases first.
 
 ``--join``
     Starts ``--importers`` importers on this computer (1 when not given) dividing its own
@@ -936,22 +982,31 @@ The steps also run alone when named:
     fails, as one does while a rerun drops the tables, is reported on standard error: a
     single ``--status`` exits with failure, and a watch reads again on a new connection.
 
-**Nothing is erased unless asked for.** ``opus_import_all --scorched-earth`` first runs
-``opus_import --scorched-earth --yes`` as its own invocation, after asking for
-confirmation naming the schema, so the import starts from a schema holding no OPUS
-table; ``--yes`` answers that confirmation and is refused without ``--scorched-earth``.
+**Nothing is erased unless asked for.** ``opus_import_all --scorched-earth`` asks for
+confirmation naming the schema, then runs the registration as
+``opus_import --scorched-earth --yes --register-bundles ...``: one invocation that erases
+every OPUS table and then registers, so the import starts from a schema holding no OPUS
+table. Being one invocation, it validates the descriptors it registers and the ones
+``--exclude-bundles`` names before it erases anything (`Selecting bundles`_), whether
+the descriptors are the bundle sets or ``--sets``, so a bad one ends the run with the
+schema untouched. ``--yes`` answers that confirmation and is refused without
+``--scorched-earth``.
 Without it, running ``opus_import_all`` again after an interruption registers nothing
 new and imports only what is not ``done``.
 
 **Other options are passed on.** An option ``opus_import_all`` does not define is added
-to the ``opus_import`` invocations that import -- the erase, the registration and every
-importer -- and to no other: ``--finish`` and ``--requeue`` run without it. Those read the
+to the ``opus_import`` invocations that import -- the registration, with its erase, and
+every importer -- and to no other: ``--finish`` and ``--requeue`` run without it. Those read the
 holdings too (every invocation does but ``--check``, the carry-over and the generation
 commands), at
 the roots the configuration names, so a holdings option such as
 ``--override-pds3-data-dir`` reaches the importers and not them, and the configured roots
 have to be readable for the database to be finished.
 ``opus_import --exclude-bundles`` and ``--dont-use-shelves-only`` reach a run this way.
+Each of those invocations validates ``--exclude-bundles`` before it opens the database
+(`Selecting bundles`_), so an exclusion that names no bundle or bundleset ends the run
+at the registration, before its erase when there is one, and nothing is erased,
+registered or imported.
 ``--override-db-schema`` is ``opus_import_all``'s own option, and every invocation it
 runs carries it, the closing ones included.
 
@@ -984,10 +1039,13 @@ An importer never erases or finalizes. A bundle whose import raises or logs an e
 marked ``failed`` and its rows are deleted; the importer goes on to the next and does
 not claim it again, and exits with failure at the end. Positional bundle descriptors
 limit the bundles an importer claims, which is how a computer holding only some of the
-holdings joins, and ``--exclude-bundles`` keeps it off the ones it names. An importer
-that finds nothing to claim waits for any registration in progress and looks once more
-before it exits, and one started on a schema with no bundle registry waits the same
-way, then exits with failure if there is still none. An importer's first interrupt makes
+holdings joins, and ``--exclude-bundles`` keeps it off every bundle its descriptors
+name, which are resolved as the positional ones are, bundlesets and shorthands included
+(`Selecting bundles`_); an importer whose exclusion names no bundle or bundleset exits
+with failure before it claims anything. An importer that finds nothing to claim waits
+for any registration in progress and looks once more before it exits, and one started
+on a schema with no bundle registry waits the same way, then exits with failure if
+there is still none. An importer's first interrupt makes
 it finish its bundle and claim nothing new; a second makes it return its bundle to the
 queue and exit, and any later one is ignored until it has.
 
@@ -1019,15 +1077,17 @@ How an importer is known to be alive
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 No timeout decides it. Each importer records itself as a row of ``import_process`` and
-holds a server-wide named lock for its whole life, on a connection opened for that alone
+holds a named lock for its whole life, on a connection opened for that alone
 and never reconnected (:mod:`opus_import.import_processes`). The server frees the lock
 when that connection closes, however the process ends, so any computer can ask the
 server whether an importer is alive. A process that exits or is killed closes it at
 once. A computer that loses power or its network cannot close it, and the server frees
 the lock only when it finds the connection dead, which for an idle connection is when
 the server's TCP keepalive gives up: about two hours and ten minutes on Linux's defaults,
-since the lock connection's idle timeout is a year. Until then the importer counts as
-alive; ``KILL`` of its lock connection on the server frees the lock at once. A server
+since the lock connection's idle timeout is a year on MySQL and none on PostgreSQL,
+which takes no timeout that long. Until then the importer counts as alive; ending its
+lock connection on the server -- ``KILL`` on MySQL, ``pg_terminate_backend`` on
+PostgreSQL -- frees the lock at once. A server
 restart frees every lock, so each bundle in flight is recovered, with a loss counted. The row is committed only once the lock is held, so
 no reader sees a ``running`` row whose lock is free unless its importer is gone.
 

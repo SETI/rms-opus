@@ -470,9 +470,11 @@ Properties worth relying on:
   consumer receives a value already known to be one of the two.
   :mod:`opus_app.settings` dispatches on it blind, through two-entry maps of engine and
   connection; :func:`opus_import.importdb.get_db` re-checks anyway and raises for
-  anything it does not implement, which is PostgreSQL. With the PostgreSQL brand the
-  loader also refuses an empty ``database`` or ``schema``, although ``database`` has a
-  default: PostgreSQL connects to the database and names the schema on the connection.
+  any other. The two brands read ``database`` and ``schema`` differently. MySQL has no
+  level above the schema: it uses ``schema`` as its database and ignores ``database``.
+  PostgreSQL connects to ``database`` and names ``schema`` on the connection, so with
+  that brand the loader also refuses an empty ``database`` or ``schema``, although
+  ``database`` has a default.
 
 :ref:`dev_guide_config` describes the package that reads it, and
 :ref:`user_guide_installation` describes writing a file.

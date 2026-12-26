@@ -7,8 +7,7 @@ OPUS is two programs joined by one database. The import pipeline writes the data
 the PDS holdings; the Django application reads it and answers requests. Nothing flows the
 other way -- the web application never writes an ``obs_`` table -- and the two share only
 :mod:`opus_config`, :mod:`opus_support`, and their understanding of what the tables mean.
-The import writes MySQL. The application runs on MySQL or on PostgreSQL, whichever
-``[database] brand`` names.
+Both run on MySQL or on PostgreSQL, whichever ``[database] brand`` names.
 
 This is the one-page map. Read it before either subsystem's chapters:
 :ref:`dev_guide_import` for the pipeline, :ref:`dev_guide_webapp` for the application.
@@ -19,7 +18,7 @@ This is the one-page map. Read it before either subsystem's chapters:
     flowchart LR
         holdings[(PDS3 and PDS4 holdings)]
         import[opus_import]
-        db[(MySQL: the OPUS database)]
+        db[(MySQL or PostgreSQL: the OPUS database)]
         app[opus_app]
         user([A scientist, or a program using the API])
         logs[(Apache access logs)]

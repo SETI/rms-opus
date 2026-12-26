@@ -102,6 +102,7 @@ _VERTICAL = r'[\n\v\f\r\u0085\u2028\u2029]'
         ('[\x01]', r'[\U00000001]'),
         ('[\\\x01]', r'[\U00000001]'),
         (r'[a\-z]', r'[a\-z]'),
+        ('[a^-z]', r'[a\^-z]'),
         ('[à-é]', '[à-é]'),
     ],
 )
@@ -193,6 +194,7 @@ def test__translated(pattern: str, expected: str) -> None:
         ('[[:alpha:]-z]', 'A range from a class or another range'),
         ('[a-\\d]', 'A range ending in a class'),
         ('[z-a]', 'A range that runs backwards'),
+        ('[a^-!]', 'A range that runs backwards'),
         ('[\\b]', r'The escape \\b inside a set'),
         ('[abc', 'An unclosed set'),
         ('[', 'An unclosed set'),

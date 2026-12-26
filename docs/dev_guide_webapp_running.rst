@@ -3,9 +3,15 @@
 Running the Web Application
 ===========================
 
-The web application needs a database an import has already populated. Everything below
+The web application needs a database an import has already populated, on MySQL or on
+PostgreSQL, whichever the configuration's ``[database] brand`` names. Everything below
 assumes one; :ref:`dev_guide_import_running` is how to get one, and
-:ref:`user_guide_installation` is how to bring up a server from nothing.
+:ref:`user_guide_installation` is how to bring up a server from nothing. Each brand needs
+its driver, which its extra brings and the ``dev`` extra includes
+(:ref:`dev_guide_environment`): ``mysqlclient`` for MySQL, from the ``mysql`` extra
+(``pip install "rms-opus[mysql]"``), and ``psycopg`` for PostgreSQL, from the
+``postgresql`` extra (``pip install "rms-opus[postgresql]"``). Without the configured
+brand's driver, Django stops as it sets up, with an error naming the driver.
 
 The environment
 ---------------
@@ -275,8 +281,8 @@ are chosen from the configured *brand*: on MySQL the connection opens the databa
 ``[database] schema`` names, and on PostgreSQL it opens the database
 ``[database] database`` names and puts ``[database] schema`` alone on its
 ``search_path``, quoted as an identifier, since the name is case-sensitive, so every
-unqualified table name resolves in that schema. The import pipeline reads the
-same brand, and writes MySQL alone.
+unqualified table name resolves in that schema. The import pipeline reads the same
+setting, so the two cannot disagree about which database they talk to.
 
 **Fixed application settings** that no deployment varies: the middleware chain, the
 installed apps, the template configuration, the storage backends, the session policy and
@@ -294,7 +300,8 @@ Three details are easy to trip over. **Nothing here reads the environment** exce
 in this module as a setting, and its only test is :meth:`str.isupper`, which a leading
 underscore does not defeat. And ``DEFAULT_AUTO_FIELD`` stays ``AutoField`` deliberately
 -- it governs the OPUS models that declare no primary key as well as the contrib
-tables, all of which already exist with a 32-bit ``AUTO_INCREMENT`` column.
+tables, all of which already exist with a 32-bit column the server numbers itself:
+``AUTO_INCREMENT`` on MySQL, an identity column on PostgreSQL.
 
 Logging
 -------

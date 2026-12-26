@@ -54,6 +54,7 @@ _DB_NAMES = frozenset(
         'insert_row',
         'insert_rows',
         'read_rows',
+        'settle_table',
         'table_exists',
         'table_info',
         'table_names',

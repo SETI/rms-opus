@@ -38,7 +38,9 @@ shapes returned no rows or different rows, or a probe that could not run, is rec
 the rest of the run, and then the command exits with an error. The probe is refused before
 anything runs when the label's result file holds a ``prototype`` run of an option the schema
 does not carry (`prototype_options`), since its pairs would be timed in their captured shape
-under the names the prototype's figures take.
+under the names the prototype's figures take; and when the running server's buffer pool is
+not the one its cold starts give it, since the result would record the one it found
+(`benchmarks.bench_server.require_sized_pool`).
 
 ``--ascii-columns`` counts, for every column whose form type is ``STRING``, the values
 that do not survive conversion to ASCII.
@@ -60,7 +62,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from benchmarks import option_probe, query_capture, resort_probe
-from benchmarks.app_servers import MemcachedServer
+from benchmarks.app_servers import MemcachedServer, ServerError
 from benchmarks.bench_server import (
     OBS_GENERAL_ROWS_TABLE,
     OBS_GENERAL_TABLE,
@@ -69,6 +71,7 @@ from benchmarks.bench_server import (
     query,
     quote_identifier,
     reexec_with_socket,
+    require_sized_pool,
     server_environment,
 )
 from benchmarks.bench_web import WebBench
@@ -513,6 +516,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     metrics, details = run['metrics'], run['details']
     environment: dict[str, Any] = {**host_environment(), **side.environment()}
     with server.running():
+        if args.option_probe:
+            # The probe's cold starts restart the server after its environment is read.
+            try:
+                require_sized_pool(server)
+            except ServerError as err:
+                raise SystemExit(str(err)) from err
         environment.update(server_environment(server))
         if args.option_probe:
             with contextlib.closing(server.connect(schema)) as connection:

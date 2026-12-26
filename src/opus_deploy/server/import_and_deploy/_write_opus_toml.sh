@@ -79,6 +79,33 @@ case "${OPUS_DEBUG}" in
         ;;
 esac
 
+# OPUS_DB_BRAND is one of the two names the loader knows, so it is checked by value
+# rather than escaped; unset or empty is MySQL, as it is to the deploy.env reader.
+# OPUS_DB_DATABASE is the database a PostgreSQL connection opens, which the PostgreSQL
+# brand requires and MySQL ignores; empty or unset writes "".
+OPUS_DB_BRAND=${OPUS_DB_BRAND:-MySQL}
+case "${OPUS_DB_BRAND}" in
+    MySQL|PostgreSQL) ;;
+    *)
+        echo "ERROR: OPUS_DB_BRAND must be exactly 'MySQL' or 'PostgreSQL' (got '${OPUS_DB_BRAND}')." >&2
+        exit 1
+        ;;
+esac
+OPUS_DB_DATABASE=${OPUS_DB_DATABASE:-}
+case "${OPUS_DB_DATABASE}" in
+    *[[:cntrl:]]*)
+        echo "ERROR: OPUS_DB_DATABASE contains a control character (newline, tab or" >&2
+        echo "       similar). TOML forbids one inside a quoted value, so" >&2
+        echo "       opus.toml cannot be written. Correct the value and re-run." >&2
+        exit 1
+        ;;
+esac
+if [[ ${OPUS_DB_BRAND} == PostgreSQL && -z ${OPUS_DB_DATABASE} ]]; then
+    echo "ERROR: OPUS_DB_DATABASE is empty, and the PostgreSQL brand needs the database" >&2
+    echo "       its connection opens." >&2
+    exit 1
+fi
+
 toml_escape() {
     printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
@@ -114,6 +141,11 @@ case "${OPUS_CACHE_LOCATION}" in
         exit 1
         ;;
 esac
+database_value=""
+if [[ -n ${OPUS_DB_DATABASE} ]]; then
+    database_value=$(toml_escape "${OPUS_DB_DATABASE}")
+fi
+
 cache_location_line=""
 if [[ -n ${OPUS_CACHE_LOCATION} ]]; then
     cache_location_line="cache_location = \"$(toml_escape "${OPUS_CACHE_LOCATION}")\""
@@ -159,9 +191,9 @@ rm -f "${OUTPUT_PATH}.tmp"
 
 ( umask 077; cat > "${OUTPUT_PATH}.tmp" <<EOF
 [database]
-brand = "MySQL"
+brand = "${OPUS_DB_BRAND}"
 host = "$(toml_escape "${OPUS_DB_HOST}")"
-database = ""
+database = "${database_value}"
 schema = "$(toml_escape "${OPUS_DB_NAME}")"
 user = "$(toml_escape "${OPUS_DB_USER}")"
 password = "$(toml_escape "${OPUS_DB_PASSWORD}")"

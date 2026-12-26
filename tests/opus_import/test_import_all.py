@@ -142,17 +142,53 @@ def test_sets_register_in_place_of_every_bundle_set(
     assert recorded_steps[0] == ['--register-bundles', 'COISS_2001,VGISS_6109']
 
 
-def test_scorched_earth_erases_first_as_its_own_invocation(
+def test_scorched_earth_erases_in_the_registration_s_invocation(
     monkeypatch: pytest.MonkeyPatch, recorded_steps: list[list[str]]
 ) -> None:
-    """The erase comes before any registration, after the confirmation."""
+    """The erase comes before the registration, in one invocation, after the
+    confirmation."""
     monkeypatch.setattr('builtins.input', lambda _prompt: import_all.CONFIRMATION)
 
     _run(monkeypatch, '--override-db-schema', 'opus3_new', '--scorched-earth')
 
-    assert recorded_steps[0] == ['--scorched-earth', '--yes', '--override-db-schema', 'opus3_new']
-    assert recorded_steps[1][0] == '--register-bundles'
-    assert recorded_steps[2] == ['coordinate', '1']
+    assert recorded_steps[0][:5] == [
+        '--scorched-earth',
+        '--yes',
+        '--register-bundles',
+        '--override-db-schema',
+        'opus3_new',
+    ]
+    assert recorded_steps[0][-len(import_all.BUNDLE_SETS) :] == list(import_all.BUNDLE_SETS)
+    assert recorded_steps[1] == ['coordinate', '1']
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'carried'),
+    [
+        (
+            ['--exclude-bundles', 'VG_2899'],
+            ['--exclude-bundles', 'VG_2899', *import_all.BUNDLE_SETS],
+        ),
+        (['--sets', 'VG_2899'], ['VG_2899']),
+        (
+            ['--sets', 'VG_28xx', '--exclude-bundles', 'VG_2899'],
+            ['--exclude-bundles', 'VG_2899', 'VG_28xx'],
+        ),
+    ],
+    ids=['exclusion', 'sets', 'both'],
+)
+def test_the_erase_runs_in_the_invocation_that_validates_every_descriptor(
+    arguments: list[str],
+    carried: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_steps: list[list[str]],
+) -> None:
+    """``opus_import`` validates its descriptors before it erases, so the first
+    invocation, the one that erases, is handed every descriptor the run registers or
+    excludes, the default bundle sets included."""
+    _run(monkeypatch, '--scorched-earth', '--yes', *arguments)
+
+    assert recorded_steps[0] == ['--scorched-earth', '--yes', '--register-bundles', *carried]
 
 
 def test_a_total_above_the_ceiling_runs_at_the_ceiling(
@@ -195,7 +231,7 @@ def test_yes_skips_the_confirmation(
 
     _run(monkeypatch, '--scorched-earth', '--yes')
 
-    assert recorded_steps[0] == list(import_all.DROP_OPTIONS)
+    assert recorded_steps[0][:2] == list(import_all.DROP_OPTIONS)
 
 
 def test_each_step_runs_alone_when_named(
@@ -321,8 +357,8 @@ def test_a_dry_run_shows_the_division_and_runs_nothing(
     recorded_steps: list[list[str]],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """``--dry-run`` names the division, the erase, the registration, each importer and
-    the finish, reading neither the database nor the holdings."""
+    """``--dry-run`` names the division, the registration that erases first, each
+    importer and the finish, reading neither the database nor the holdings."""
     _eight_cores(monkeypatch, cpu_fraction=1.0)
     monkeypatch.setattr(
         import_all, 'registry_states', lambda _schema: pytest.fail('read the database')
@@ -355,7 +391,7 @@ def test_a_dry_run_shows_the_division_and_runs_nothing(
         'opus_import --join --override-db-schema opus3_new --workers 3',
         'opus_import --join --override-db-schema opus3_new --workers 2',
     ]
-    assert printed.count('opus_import ') == 2 + 3 + len(import_all.FINALIZATION_OPTIONS)
+    assert printed.count('opus_import ') == 1 + 3 + len(import_all.FINALIZATION_OPTIONS)
 
 
 def test_a_configuration_that_cannot_be_read_is_a_usage_error(
@@ -389,11 +425,11 @@ def test_the_run_stops_at_the_first_step_that_fails(monkeypatch: pytest.MonkeyPa
     """No importer starts over a failed registration, and the status is reported."""
     attempted: list[list[str]] = []
 
-    def fail_on_the_second(arguments: list[str]) -> int:
+    def fail(arguments: list[str]) -> int:
         attempted.append(arguments)
-        return 3 if len(attempted) == 2 else 0
+        return 3
 
-    monkeypatch.setattr(import_all, 'run_step', fail_on_the_second)
+    monkeypatch.setattr(import_all, 'run_step', fail)
     monkeypatch.setattr(import_all, 'coordinate', lambda *a, **k: pytest.fail('coordinated'))
     monkeypatch.setattr('builtins.input', lambda _prompt: import_all.CONFIRMATION)
     _eight_cores(monkeypatch)
@@ -402,4 +438,4 @@ def test_the_run_stops_at_the_first_step_that_fails(monkeypatch: pytest.MonkeyPa
         _run(monkeypatch, '--scorched-earth')
 
     assert raised.value.code == 3
-    assert len(attempted) == 2
+    assert len(attempted) == 1

@@ -36,10 +36,13 @@
 #     naming the script and both forms, and returns 1, so a mistyped spec is refused
 #     before anything runs rather than by pip once the installation is half built.
 #
-# opus_requirement [<version spec>]
+# opus_requirement [<version spec>] [<brand>]
 #     Prints the requirement pip installs for the spec: "rms-opus<specifier>" for a
 #     PEP 440 specifier or none, "rms-opus @ git+<OPUS_GIT_REPOSITORY>@<ref>" for a git
-#     ref, and "rms-opus @ git+<repository>@<ref>" for a direct reference.
+#     ref, and "rms-opus @ git+<repository>@<ref>" for a direct reference. The brand
+#     chooses the distribution's extra, which brings that brand's driver: with MySQL
+#     the distribution is "rms-opus[mysql]", and with PostgreSQL "rms-opus[postgresql]".
+#     With no brand, or any other, it is "rms-opus", which has neither driver.
 #
 # version_spec_revision <version spec>
 #     Prints the revision a git spec names: "<ref>" for the short form and
@@ -88,15 +91,24 @@ check_version_spec() {
 
 opus_requirement() {
     local spec=${1:-}
+    local distribution=rms-opus
     local revision
+    case ${2:-} in
+        MySQL)
+            distribution='rms-opus[mysql]'
+            ;;
+        PostgreSQL)
+            distribution='rms-opus[postgresql]'
+            ;;
+    esac
     if [[ ${spec} == @* ]]; then
         revision=$(version_spec_revision "${spec}")
         if [[ ${revision} == https://* ]]; then
-            echo "rms-opus @ git+${revision}"
+            echo "${distribution} @ git+${revision}"
         else
-            echo "rms-opus @ git+${OPUS_GIT_REPOSITORY}@${revision}"
+            echo "${distribution} @ git+${OPUS_GIT_REPOSITORY}@${revision}"
         fi
     else
-        echo "rms-opus${spec}"
+        echo "${distribution}${spec}"
     fi
 }

@@ -233,11 +233,12 @@ class SQLDialect(ABC):
 
         A statement that runs out of time raises `django.db.DatabaseError`, for which
         `is_time_limit_error` is true, out of the context. The limit ends with the
-        context, inside a `django.db.transaction.atomic` block as outside one. The caller
-        also builds the ``SELECT`` with the same limit as its ``max_execution_time``: a
-        brand that limits the statement through `execution_time_hint` does nothing here.
-        The cursor keeps the result of the caller's last statement in the context after
-        the context ends, so the caller may fetch it then.
+        context, inside a `django.db.transaction.atomic` block as outside one. A brand
+        that limits a ``SELECT`` through `execution_time_hint` does nothing here, so a
+        caller that wants the limit on that brand too also builds the ``SELECT`` with the
+        same limit as its ``max_execution_time``. The cursor keeps the result of the
+        caller's last statement in the context after the context ends, so the caller may
+        fetch it then.
 
         Parameters:
             cursor: The cursor the statements run on.
@@ -253,7 +254,7 @@ class SQLDialect(ABC):
 
     @abstractmethod
     def prepare_connection(self, db_connection: Any) -> None:
-        """Make a new connection return values as a MySQL connection returns them.
+        """Make a new connection return each value in the same form on either brand.
 
         `opus_app.apps.tools.apps.ToolsConfig` calls it as Django opens each connection.
 
@@ -444,13 +445,13 @@ class SQLDialect(ABC):
 
     @abstractmethod
     def text_equal(self, column_sql: str, text: str | None, *, pad_space: bool) -> Fragment:
-        """Return the condition that a text column equals a caller's text, as MySQL compares them.
+        """Return the condition that a text column equals a caller's text, ignoring case.
 
         Parameters:
             column_sql: The rendered column, an ASCII column or a string-search column.
             text: The text, bound as a parameter; None matches nothing.
-            pad_space: True for an ASCII column, whose MySQL collation ignores trailing
-                spaces; False for a column that is not ASCII, whose collation does not.
+            pad_space: True for an ASCII column, whose comparison ignores trailing spaces;
+                False for a column that is not ASCII, whose comparison keeps them.
 
         Returns:
             The condition, holding one placeholder, and its parameter.
@@ -498,10 +499,10 @@ class SQLDialect(ABC):
     def text_form(self, column_sql: str) -> str:
         """Return a column that is neither an ASCII nor a string-search column as text.
 
-        MySQL compares a number, a JSON value or a mult field's text column with a
-        pattern through its text; `text_like`, `text_equal` and `regex_match` take what
-        this returns where they take a string-search column, and match it as MySQL
-        matches the column.
+        A number, a JSON value or a mult field's text column is compared with a pattern
+        through its text; `text_like`, `text_equal` and `regex_match` take what this
+        returns where they take a string-search column, so that it matches alike on both
+        brands.
 
         Parameters:
             column_sql: The rendered column.
@@ -576,8 +577,9 @@ class SQLDialect(ABC):
     def text_sort_keys(self, column_sql: str) -> list[str]:
         """Return the ``ORDER BY`` terms that sort an ASCII or string-search column.
 
-        An ASCII column sorts as MySQL's ``ascii_general_ci`` sorts it, which weighs a
-        letter by its upper case and every other character by its code. The two
+        An ASCII column sorts with a letter weighed by its upper case and every other
+        character by its code: on MySQL by its collation, ``ascii_general_ci``, and on
+        PostgreSQL by ``upper()`` of the column under ``COLLATE "C"``. The two
         string-search columns that are not ASCII sort on MySQL by ``utf8mb4_0900_ai_ci``,
         which puts punctuation, symbols and digits in an order of its own; the PostgreSQL
         terms give them the ASCII order, which differs from MySQL's where two values differ
@@ -592,7 +594,7 @@ class SQLDialect(ABC):
 
     @abstractmethod
     def orm_text_equal(self, field: str, text: str | None) -> Q | Lookup[Any]:
-        """Return the ORM filter that an ASCII column equals a caller's text, as MySQL compares.
+        """Return the ORM filter that an ASCII column equals a caller's text, ignoring case.
 
         Parameters:
             field: The field, or a path to it such as ``obs_general__opus_id``.
@@ -616,7 +618,7 @@ class SQLDialect(ABC):
 
     @abstractmethod
     def orm_text_order(self, field: str) -> list[str | OrderBy]:
-        """Return the ``QuerySet.order_by`` terms that sort an ASCII column ascending, as MySQL.
+        """Return the ``QuerySet.order_by`` terms sorting an ASCII column ascending, ignoring case.
 
         Parameters:
             field: The field.

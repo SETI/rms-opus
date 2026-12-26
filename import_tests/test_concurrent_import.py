@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from import_tests.tools import build_run, fixture_layout, golden_io
+from import_tests.tools import brand_sql, build_run, concurrent_steps, fixture_layout, golden_io
 from opus_import import import_fault, importdb
 from opus_import.steps import do_import, do_import_tables, do_register
 
@@ -106,7 +106,7 @@ def join_run(
             hold_file.unlink(missing_ok=True)
 
     try:
-        imported = build_run.run_concurrently(
+        imported = concurrent_steps.run_concurrently(
             [importer.config_file for importer in paths],
             build_run.JOIN_ARGS,
             extra_environment={import_fault.IMPORT_FAULT_ENV_VAR: hold},
@@ -299,12 +299,9 @@ def test_registration_numbers_bundles_in_the_order_given(
 
 
 def _waiting_for_a_lock(credentials: DatabaseCredentials, schema: str) -> bool:
-    """Return whether another session of the server is waiting in ``GET_LOCK``."""
+    """Return whether another session of the server is waiting for a named lock."""
     rows = golden_io.query(
-        credentials,
-        schema,
-        'SELECT COUNT(*) FROM information_schema.PROCESSLIST '
-        "WHERE INFO LIKE 'SELECT GET_LOCK(%%' AND ID <> CONNECTION_ID()",
+        credentials, schema, brand_sql.waiting_for_a_named_lock_query(credentials)
     )
     return int(rows[0][0]) > 0
 
@@ -327,8 +324,7 @@ def test_an_importer_that_finds_nothing_waits_for_a_registration_in_progress(
     importer: subprocess.Popen[str] | None = None
     try:
         cursor = holder.cursor()
-        cursor.execute('SELECT GET_LOCK(%s, 0)', [lock])
-        assert cursor.fetchall() == ((1,),)
+        assert brand_sql.take_named_lock(db_credentials, cursor, lock)
         importer = subprocess.Popen(  # nosec B603 - this interpreter and the pipeline's module
             [sys.executable, '-m', 'opus_import', *build_run.JOIN_ARGS],
             cwd=fixture_layout.REPO_ROOT,
@@ -344,7 +340,7 @@ def test_an_importer_that_finds_nothing_waits_for_a_registration_in_progress(
             time.sleep(0.5)
         cursor.execute("UPDATE import_bundle SET state = 'pending' WHERE bundle_id = %s", [bundle])
         holder.commit()
-        cursor.execute('SELECT RELEASE_LOCK(%s)', [lock])
+        brand_sql.free_named_lock(db_credentials, cursor, lock)
         stdout, stderr = importer.communicate(timeout=600)
     finally:
         holder.close()

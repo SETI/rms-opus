@@ -97,7 +97,8 @@ def _body_category(db: ImportDBSuper, pi_table_name: str) -> str | None:
     """
     q = db.quote_identifier
     res = db.general_select(
-        f'MIN({q("category_name")}) FROM {q(pi_table_name)} WHERE {q("category_name")} LIKE %s',
+        f'MIN({q("category_name")}) FROM {q(pi_table_name)} '  # nosec B608 - quoted identifiers
+        f'WHERE {db.like_ignoring_case(q("category_name"))}',
         [surface_geometry.TARGET_CATEGORY_PREFIX.replace('_', '\\_') + '%'],
     )
     category = res[0][0] if res else None
@@ -295,9 +296,9 @@ def validate_nulls(ctx: ImportContext) -> None:
         ]
         if not nullable:
             continue
-        (row,) = db.general_select(*null_count_query(db, obs_table_name, nullable, served))
-        for field_name, count in zip(nullable, row, strict=True):
-            if not count:
+        counts = db.count_nulls(*null_count_query(db, obs_table_name, nullable, served))
+        for field_name, count in zip(nullable, counts, strict=True):
+            if count == 0:
                 logger.log(
                     'info',
                     f'Column "{obs_table_name}.{field_name}" allows NULLs but none found '
@@ -539,12 +540,14 @@ def validate_pds_bundle_ids(ctx: ImportContext) -> None:
     if not (db.table_exists('obs_general') and db.table_exists('obs_pds')):
         return
     q = db.quote_identifier
+    pds_bundle = db.folded_text(f'{q("p")}.{q("bundle_id")}')
+    general_bundle = db.folded_text(f'{q("g")}.{q("bundle_id")}')
     # Every interpolation is an identifier produced by quote_identifier
     # (^[A-Za-z0-9_]+$); every value is a parameter.
     cmd = f"""
 COUNT(*) FROM {q('obs_pds')} {q('p')}
 JOIN {q('obs_general')} {q('g')} ON {q('g')}.{q('id')} = {q('p')}.{q('obs_general_id')}
-WHERE {q('p')}.{q('bundle_id')} <> {q('g')}.{q('bundle_id')}"""  # nosec B608
+WHERE {pds_bundle} <> {general_bundle}"""  # nosec B608
     values: list[int] | None = None
     scope = generation_scope(ctx)
     served = served_generation_only(ctx)
@@ -678,16 +681,14 @@ def validate_unique_opus_ids(ctx: ImportContext) -> None:
     generation = [ctx.import_generation] * 2
     # Every interpolation is an identifier produced by quote_identifier
     # (^[A-Za-z0-9_]+$); the generation is a parameter.
-    shared = (
-        f'SELECT {q("opus_id")} FROM {obs_general} {q("g")} '  # nosec B608
-        f'WHERE {generations.in_generation_condition(q, "g")} '
-        f'GROUP BY {q("opus_id")} HAVING COUNT(*) > 1'
+    shared = db.repeated_values_query(
+        q('opus_id'), f'{obs_general} {q("g")}', generations.in_generation_condition(q, 'g')
     )
     count = db.general_select(f'COUNT(*) FROM ({shared}) {q("d")}', generation)[0][0]  # nosec B608
     if count:
         rows = db.general_select(
             f'{q("opus_id")} FROM ({shared}) {q("d")} '  # nosec B608
-            f'ORDER BY {q("opus_id")} LIMIT 10',
+            f'ORDER BY {db.folded_text(q("opus_id"))} LIMIT 10',
             generation,
         )
         shown = ', '.join(f'"{row[0]}"' for row in rows)

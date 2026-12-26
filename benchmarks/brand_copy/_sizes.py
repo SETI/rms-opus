@@ -17,9 +17,9 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from benchmarks.bench_server import query, quote_identifier
-from benchmarks.brand_copy._pg_schema import UPPER_TWIN_SUFFIX, index_name, primary_key
-from benchmarks.brand_copy._pg_types import PRIMARY, pg_name, qualified
+from benchmarks.brand_copy._pg_layout import UPPER_LABEL_SUFFIX, index_labels
 from benchmarks.brand_copy._timings import METRIC_PREFIX
+from opus_import.importdb.pg_layout.names import qualified
 
 if TYPE_CHECKING:
     from benchmarks.bench_server import MysqlServer
@@ -92,17 +92,6 @@ def mysql_sizes(server: MysqlServer, schema: str) -> dict[str, TableSize]:
     return sizes
 
 
-def _postgres_index_labels(definition: SchemaDefinition) -> dict[str, str]:
-    """Map each PostgreSQL index name the copy makes to its MySQL key name."""
-    labels = {}
-    for table in definition.tables:
-        labels[pg_name(table.name, PRIMARY)] = PRIMARY
-        for key in (primary_key(table), *table.keys):
-            labels[index_name(table, key)] = key.name
-            labels[index_name(table, key, upper=True)] = f'{key.name}.{UPPER_TWIN_SUFFIX}'
-    return labels
-
-
 def postgres_sizes(
     server: PostgresServer, database: str, definition: SchemaDefinition
 ) -> dict[str, TableSize]:
@@ -110,13 +99,16 @@ def postgres_sizes(
 
     Parameters:
         server: The owned PostgreSQL server, running.
-        database: The probe's database.
+        database: The copy's database.
         definition: The dump's definition, which names the tables and indexes.
 
     Returns:
         Each table's size, by name.
     """
-    labels = _postgres_index_labels(definition)
+    labels = {
+        name: f'{key}.{UPPER_LABEL_SUFFIX}' if twin else key
+        for name, (key, twin) in index_labels(definition).items()
+    }
     schema = definition.schema
     sizes = {}
     with server.connect(database) as connection:
@@ -139,7 +131,7 @@ def postgres_sizes(
             }
             rows = connection.execute(f'SELECT count(*) FROM {name}').fetchall()[0][0]  # nosec B608 - quoted identifiers
             twins = sum(
-                size for label, size in indexes.items() if label.endswith(f'.{UPPER_TWIN_SUFFIX}')
+                size for label, size in indexes.items() if label.endswith(f'.{UPPER_LABEL_SUFFIX}')
             )
             sizes[table.name] = TableSize(
                 rows=int(rows),

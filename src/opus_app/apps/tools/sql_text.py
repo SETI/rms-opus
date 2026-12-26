@@ -25,10 +25,12 @@ from opus_app.apps.tools.sql_builder import Expr, FromSource, combine_exprs, quo
 def search_comparable(text: str, *, equality: bool) -> str:
     """Return a caller's text as a string search compares it with a column that is not ASCII.
 
-    MySQL's collation for such a column ignores accents and case, so on MySQL the text
-    is bound as it is. On PostgreSQL the column holds ASCII text alone, and the text is
-    folded toward the ASCII text MySQL would find it equal to
-    (`opus_app.apps.tools.sql_dialect.PostgreSQLDialect.search_comparable`).
+    A string search of such a column ignores accents and case, as the collation
+    ``utf8mb4_0900_ai_ci`` weighs them. On MySQL that is the column's collation, and the
+    text is bound as it is. On PostgreSQL the column is compared byte by byte through
+    ``upper()``, and the text is folded toward the ASCII text that collation finds it
+    equal to (`opus_app.apps.tools.sql_dialect.PostgreSQLDialect.search_comparable`); the
+    stored value is not folded.
 
     Parameters:
         text: The text the caller gave, before any escaping.
@@ -54,7 +56,7 @@ def text_equals(column_expr: Expr, text: str | None, *, pad_space: bool = True) 
         text: The text, already folded for the column (`ascii_comparable`,
             `search_comparable`); None matches nothing.
         pad_space: True for an ASCII column; False for a column that is not ASCII, whose
-            MySQL collation does not ignore trailing spaces.
+            trailing spaces the comparison keeps on both brands.
     """
     sql, params = sql_dialect.current().text_equal(column_expr.sql, text, pad_space=pad_space)
     return Expr(sql, [*column_expr.params, *params])
@@ -121,11 +123,11 @@ def text_form(column_expr: Expr) -> Expr:
 
 
 def text_sort_keys(column_expr: Expr) -> list[Expr]:
-    """Return the sort terms that order an ASCII or string-search column as MySQL does.
+    """Return the sort terms that order an ASCII or string-search column without regard to case.
 
-    The column alone on MySQL; `upper(<column>)` and then the column on PostgreSQL, whose
-    byte order would put every lower-case letter after every upper-case one. Each term
-    takes the sort's direction.
+    The column alone on MySQL, whose collation ignores case; `upper(<column>)` and then
+    the column on PostgreSQL, whose byte order would put every lower-case letter after
+    every upper-case one. Each term takes the sort's direction.
 
     Parameters:
         column_expr: The column, which takes no parameters.

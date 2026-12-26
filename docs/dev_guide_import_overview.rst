@@ -95,10 +95,10 @@ scripts refuse to promote it until ``--write-schema-version`` sets it back to
 ``--validate`` and ``--write-schema-version`` follow as invocations of their own, as
 they do after a fresh import. Each finalization step then either does its work again,
 because an append invalidates it -- the duplicate step, the mult step, the auxiliary
-tables, the cart and search tables, ``ANALYZE`` and validation -- or finds nothing to
-do, as ``--create-indexes`` does on tables that already carry every key. A table first
-created by an append, because its bundle is the first to need it, is created with only
-the keys a load needs and keyed by the ``--finalize`` that follows.
+tables, the cart and search tables, the settling of the tables and validation -- or
+finds nothing to do, as ``--create-indexes`` does on tables that already carry every
+key. A table first created by an append, because its bundle is the first to need it, is
+created with only the keys a load needs and keyed by the ``--finalize`` that follows.
 
 A schema holding another release's version is imported into on neither path: it is
 re-imported under the release that will serve it, starting from
@@ -114,8 +114,10 @@ generation update,
 bundle's rows from every observation table with foreign key checks on, so ``cart``'s
 cascading foreign key removes the cart rows that name them; in a generation update the
 served rows are retired instead, and only rows the pending generation added are deleted
-(below). The bundle is then loaded with the checks off, and validation's orphan count
-stands in for them (:ref:`dev_guide_import_steps_do_validate`). A bundle imported again
+(below). The bundle is then loaded: on MySQL with the checks off, validation's orphan
+count standing in for them (:ref:`dev_guide_import_steps_do_validate`), and on
+PostgreSQL with them on, each row checked as it is written against the foreign keys its
+table has (:ref:`dev_guide_import_db_foreign_key_checks`). A bundle imported again
 therefore replaces its earlier rows rather than adding a second copy, and a failed bundle
 is repaired by importing it again.
 
@@ -282,9 +284,9 @@ forced by something:
    :mod:`~opus_import.steps.do_table_names`), **recreate the cart, recreate the search
    tables empty and flush the web application's cache** (:mod:`~opus_import.steps.do_cart`,
    :mod:`~opus_import.steps.do_django`),
-   then analyze the tables. Each auxiliary table is derived from the imported tables --
-   from which of them exist, and from their schemas -- and ``cart`` carries a foreign
-   key onto ``obs_general``, so all of them must follow the import.
+   then settle the tables for reading. Each auxiliary table is derived from the imported
+   tables -- from which of them exist, and from their schemas -- and ``cart`` carries a
+   foreign key onto ``obs_general``, so all of them must follow the import.
 6. **Write the mult presentation from the schemas**
    (:mod:`~opus_import.steps.do_update_mult_info`) and **validate**
    (:mod:`~opus_import.steps.do_validate`).
@@ -381,8 +383,8 @@ whole. Once every row has been computed, the ``obs_`` rows still waiting go out,
 by table in order with ``obs_general`` first. An ``obs_`` row stores the id its value was
 given in the column's mult field, and each ``mult`` row is inserted when its value is
 met, as the row is computed or replayed, so it is written before any ``obs_`` row that
-holds its id is loaded. Nothing enforces the order, because a ``mult_idx`` column carries
-no foreign key, and the bundle loads with foreign key checks off.
+holds its id is loaded. Nothing enforces the order: a ``mult_idx`` column carries no
+foreign key.
 
 Where the surface geometry comes from varies. Most bundles have separate summary files
 per target. Some -- COCIRS_[01]xxx among them -- carry it inline in the primary index

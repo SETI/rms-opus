@@ -8,8 +8,8 @@
 
 r"""Regular expressions in ICU's syntax, written in PostgreSQL's, or refused.
 
-A string search's regular expression is written in the syntax of ICU, the library
-MySQL's ``RLIKE`` runs, and the help page says so. PostgreSQL runs its own engine, whose
+A string search's regular expression is written in the syntax of ICU, and the help page
+says so. MySQL's ``RLIKE`` runs ICU itself. PostgreSQL runs its own engine, whose
 syntax (the "advanced regular expressions" of its documentation) reads many of the same
 characters differently: ``\b`` is a backspace there and a word boundary in ICU, ``.``
 matches a line terminator there and not in ICU, and ``\p{L}`` is an error there. So a
@@ -73,8 +73,9 @@ case of whole strings, so ``ß`` matches ``ss`` and the Kelvin sign ``k``; Postg
 
 A back reference is refused for the time it can take. PostgreSQL's engine matches one by
 backtracking, and a short pattern with a few of them can hold a search for more than a
-minute over a column of short texts, with nothing to stop it; MySQL stops each match at
-its ``regexp_time_limit`` and fails the search.
+minute over a column of short texts, with nothing to stop it but the statement's time
+limit (``settings.SEARCH_REGEX_TIME_LIMIT``), which fails the search; MySQL stops each
+match at its ``regexp_time_limit`` and fails the search.
 """
 
 import re

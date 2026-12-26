@@ -29,8 +29,24 @@ from benchmarks.memory_scope import ScopeMemory
     ids=['below-1g', '2g-half', '4g-half', '24g-three-quarters', 'rounded-to-chunks'],
 )
 def test_the_buffer_pool_follows_the_dedicated_server_rule(budget: int, expected: int) -> None:
-    """Half up to 4 GiB, three quarters above, in whole 128 MiB chunks."""
-    assert bench_server.buffer_pool_size(budget) == expected
+    """Without the scope: half up to 4 GiB, three quarters above, in whole 128 MiB chunks."""
+    assert bench_server.buffer_pool_size(budget, memory_scope=False) == expected
+
+
+@pytest.mark.parametrize(
+    ('budget', 'expected'),
+    [
+        (512 * MIB, 128 * MIB),
+        (2 * GIB, 1 * GIB),
+        (4 * GIB, 2 * GIB),
+        (24 * GIB, 15 * GIB),
+        (10 * GIB + 200 * MIB, 6400 * MIB),
+    ],
+    ids=['below-1g', '2g-half', '4g-half', '24g-five-eighths', 'rounded-to-chunks'],
+)
+def test_a_server_in_its_scope_gets_five_eighths_above_4g(budget: int, expected: int) -> None:
+    """In the scope the pool leaves room for key-build sorts; the small budgets keep their rule."""
+    assert bench_server.buffer_pool_size(budget, memory_scope=True) == expected
 
 
 @pytest.mark.parametrize(
@@ -87,13 +103,17 @@ def _config(tmp_path: Path) -> MysqlConfig:
 )
 def test_the_template_renders_the_baseline(tmp_path: Path, line: str) -> None:
     """Every setting the baseline names reaches the option file the server reads."""
-    text = _config(tmp_path).render_my_cnf(bench_server.MY_CNF_TEMPLATE.read_text())
+    text = _config(tmp_path).render_my_cnf(
+        bench_server.MY_CNF_TEMPLATE.read_text(), memory_scope=False
+    )
     assert line in text.splitlines()
 
 
 def test_the_option_file_has_no_binary_log_setting(tmp_path: Path) -> None:
     """``log_bin = OFF`` would name a log file and turn logging on."""
-    text = _config(tmp_path).render_my_cnf(bench_server.MY_CNF_TEMPLATE.read_text())
+    text = _config(tmp_path).render_my_cnf(
+        bench_server.MY_CNF_TEMPLATE.read_text(), memory_scope=False
+    )
     assert not any(line.startswith('log_bin') for line in text.splitlines())
 
 
@@ -161,16 +181,14 @@ def test_web_commands_share_the_web_runs_lock(tmp_path: Path) -> None:
 
 
 #: What a refusal of the web-runs lock wanted exclusive names as its possible holders.
-_EXCLUSIVE_HOLDERS = (
-    'a brand_copy command, a bench_web command, a generation switch or a brand_probe session'
-)
+_EXCLUSIVE_HOLDERS = 'a brand_copy command, a bench_web command or a generation switch'
 
 
 @pytest.mark.parametrize(
     ('first', 'second', 'holder'),
     [
         (False, True, _EXCLUSIVE_HOLDERS),
-        (True, False, 'a brand_copy command, a generation switch or a brand_probe session'),
+        (True, False, 'a brand_copy command or a generation switch'),
         (True, True, _EXCLUSIVE_HOLDERS),
     ],
     ids=['exclusive-beside-web', 'web-beside-exclusive', 'exclusive-beside-exclusive'],
@@ -191,12 +209,22 @@ def test_an_exclusive_holder_and_a_web_command_exclude_each_other(
 
 
 class _HeldServer:
-    """The owned server as a web command takes it, recording what it does."""
+    """The owned server of a 24 GiB budget as a web command takes it, recording what it does.
 
-    def __init__(self, *, up: bool, switching: bool = False) -> None:
+    Its buffer pool is by default the one a restart outside the memory scope gives it.
+    """
+
+    def __init__(self, *, up: bool, switching: bool = False, pool: int | None = None) -> None:
         self.up = up
         self.switching = switching
         self.calls: list[str] = []
+        self.memory_scope = False
+        self.config = SimpleNamespace(memory_budget_bytes=24 * GIB)
+        self.pool = 18 * GIB if pool is None else pool
+
+    def connect(self) -> '_MaxConnections':
+        self.calls.append('pool read')
+        return _MaxConnections(self.pool)
 
     def is_running(self) -> bool:
         return self.up
@@ -221,13 +249,23 @@ def test_a_web_command_making_every_pass_owns_the_server(up: bool) -> None:
     """It may start the server, and stops it after if so, all under the shared lock."""
     server = _HeldServer(up=up)
     with web_command.hold_server(server, app_cold_only=False):  # type: ignore[arg-type]
-        assert server.calls == ['lock exclusive=False', 'start if down']
-    assert server.calls[2:] == ['stop if started', 'unlock']
+        assert server.calls == ['lock exclusive=False', 'start if down', 'pool read']
+    assert server.calls[3:] == ['stop if started', 'unlock']
+
+
+def test_a_web_command_making_every_pass_refuses_a_pool_its_restarts_would_change() -> None:
+    """Its db-cold passes restart the server after the environment is recorded; what was
+    taken is released."""
+    server = _HeldServer(up=True, pool=15 * GIB)
+    with pytest.raises(ServerError, match=f'innodb_buffer_pool_size {15 * GIB}'):
+        web_command.hold_server(server, app_cold_only=False)  # type: ignore[arg-type]
+    assert server.calls[3:] == ['stop if started', 'unlock']
 
 
 def test_an_app_cold_only_command_never_starts_or_stops_the_server() -> None:
-    """Stopping it would stop the incremental update sharing it."""
-    server = _HeldServer(up=True)
+    """Stopping it would stop the incremental update sharing it; it never restarts it, so
+    the pool it records is the one it measures with, whichever it is."""
+    server = _HeldServer(up=True, pool=15 * GIB)
     with web_command.hold_server(server, app_cold_only=True):  # type: ignore[arg-type]
         pass
     assert server.calls == ['lock exclusive=False', 'unlock']
@@ -450,6 +488,23 @@ def test_mysqld_starts_as_before_without_the_scope(
         f'--defaults-file={tmp_path / "data" / "my.cnf"}',
     ]
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ('scoped', 'line'),
+    [
+        (True, f'innodb_buffer_pool_size = {15 * GIB}'),
+        (False, f'innodb_buffer_pool_size = {18 * GIB}'),
+    ],
+    ids=['in-the-scope', 'without-it'],
+)
+def test_mysqld_starts_with_the_pool_its_scope_sizes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scoped: bool, line: str
+) -> None:
+    """The option file a start writes sizes the pool by whether the server is in its scope."""
+    server, _, _ = _start(tmp_path, monkeypatch, scoped=scoped, memory=_memory())
+    server.start()
+    assert line in server.config.my_cnf.read_text().splitlines()
 
 
 def test_a_mysqld_started_outside_the_budget_is_stopped(

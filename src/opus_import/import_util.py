@@ -2,8 +2,7 @@
 
 Five unrelated groups of helper live here:
 
-* expanding the bundle descriptors given on the command line into bundle ids, and
-  reading a PDS index table -- where a bad PDS3 label is reported and turned into a
+* reading a PDS index table -- where a bad PDS3 label is reported and turned into a
   ``(None, None)`` result, while the PDS4 reader has no such handling and propagates;
 * naming things -- the ``obs_`` table for a mission, instrument or surface geometry
   target, the mult field of a column, and the encoded and slug forms of a target name;
@@ -25,7 +24,6 @@ import fnmatch
 import json
 import os
 import re
-import sys
 import traceback
 from functools import lru_cache
 from importlib.resources import files
@@ -33,14 +31,14 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
 
 import julian
 import numpy as np
-import pdsfile
 import pdsparser
 import pdstable
 
 from opus_import import config_data, config_targets, instruments
+from opus_import.importdb.definition import TABLE_SCHEMA_DIR
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Sequence
     from importlib.abc import Traversable
 
     import pdslogger
@@ -119,231 +117,14 @@ def _is_int(value: object) -> bool:
 
 # Data that ships inside the package, located through importlib.resources rather than
 # from __file__ or the working directory so that it is found in an installed wheel too:
-# the JSON schemas that define every OPUS table, and the dictionary context tree the
-# dictionary import step reads.
-TABLE_SCHEMA_DIR = files('opus_import') / 'table_schemas'
+# the dictionary context tree the dictionary import step reads. The JSON schemas that
+# define every OPUS table are the database layer's
+# `opus_import.importdb.definition.TABLE_SCHEMA_DIR`, which this module reads too.
 DICTIONARY_DATA_DIR = files('opus_import') / 'dictionary_data'
 
 ################################################################################
 # GENERAL UTILITIES
 ################################################################################
-
-# This is necessary because NHK2LO needs to come after NHKELO. See issue #1392.
-# We go ahead and arrange the other volumes in chronological order as well.
-# Also this allows us to only import the 1xxx volumes. The 2xxx volumes are
-# calibrated data that show up as a download product and are not really separate
-# volumes.
-_NHXXLO_BUNDLES = [
-    'NHLALO_1001',
-    'NHJULO_1001',
-    'NHPCLO_1001',
-    'NHPELO_1001',
-    'NHKCLO_1001',
-    'NHKELO_1001',
-    'NHK2LO_1001',
-]
-
-# Might as well do the same for NHxxMV.
-_NHXXMV_BUNDLES = [
-    'NHLAMV_1001',
-    'NHJUMV_1001',
-    'NHPCMV_1001',
-    'NHPEMV_1001',
-    'NHKCMV_1001',
-    'NHKEMV_1001',
-]
-
-
-def yield_import_bundle_ids(ctx: ImportContext) -> Iterator[str]:
-    """Yield the bundle ids named on the command line, in the order they import.
-
-    The ``bundles`` arguments hold bundle descriptors, which are bundle ids, bundleset
-    names, or the mission and instrument shorthands (``ALL``, ``CASSINI``, ``COISS``,
-    ``VOYAGER``, ``HST``, and the rest) that stand for a fixed list of bundlesets. Each
-    is validated as a PDS3 and then a PDS4 path, each bundleset is expanded into its
-    bundles, and anything in ``--exclude-bundles`` is dropped.
-
-    A New Horizons bundleset yields its calibrated (``2xxx``) bundle before its raw
-    (``1xxx``) one, reversing the order the bundleset lists them in. The raw bundle is
-    imported second so that it is the one holding the primary filespec, which is what
-    ``pdsfile`` reports for those observations.
-
-    Parameters:
-        ctx: The import run's context, for the arguments and the logger.
-
-    Yields:
-        One bundle id per bundle to import.
-
-    Raises:
-        SystemExit: If any descriptor is not a bundle or bundleset that exists. Every
-            bad descriptor is logged first, so one run reports all of them.
-    """
-    bundle_descs = []
-    exclude_list = []
-    if ctx.args.exclude_bundles:
-        exclude_list = ctx.args.exclude_bundles.split(',')
-    if ctx.args.bundles:
-        for bundles in ctx.args.bundles:
-            orig_bundle_descs = bundles.split(',')
-            for desc in orig_bundle_descs:
-                if desc.upper() == 'ALL':
-                    bundle_descs.append('COISS_1xxx')
-                    bundle_descs.append('COISS_2xxx')
-                    bundle_descs.append('COCIRS_0xxx')
-                    bundle_descs.append('COCIRS_1xxx')
-                    bundle_descs.append('COCIRS_5xxx')
-                    bundle_descs.append('COCIRS_6xxx')
-                    bundle_descs.append('COUVIS_0xxx')
-                    bundle_descs.append('COVIMS_0xxx')
-                    bundle_descs.append('VGISS_5xxx')
-                    bundle_descs.append('VGISS_6xxx')
-                    bundle_descs.append('VGISS_7xxx')
-                    bundle_descs.append('VGISS_8xxx')
-                    bundle_descs.append('GO_0xxx')
-                    bundle_descs.append('HSTIx_xxxx')
-                    bundle_descs.append('HSTJx_xxxx')
-                    bundle_descs.append('HSTNx_xxxx')
-                    bundle_descs.append('HSTOx_xxxx')
-                    bundle_descs.append('HSTUx_xxxx')
-                    bundle_descs.extend(_NHXXLO_BUNDLES)
-                    bundle_descs.extend(_NHXXMV_BUNDLES)
-                    bundle_descs.append('EBROCC_xxxx')
-                    bundle_descs.append('CORSS_8xxx')
-                    bundle_descs.append('COUVIS_8xxx')
-                    bundle_descs.append('COVIMS_8xxx')
-                    bundle_descs.append('VG_28xx')
-                    bundle_descs.append('uranus_occs_earthbased')
-                    bundle_descs.append('cassini_uvis_solarocc_beckerjarmak2023')
-                    bundle_descs.append('cassini_iss_fring_mosaics_rsfrench2025')
-                elif desc.upper() == 'CASSINI':
-                    bundle_descs.append('COISS_1xxx')
-                    bundle_descs.append('COISS_2xxx')
-                    bundle_descs.append('COCIRS_0xxx')
-                    bundle_descs.append('COCIRS_1xxx')
-                    bundle_descs.append('COCIRS_5xxx')
-                    bundle_descs.append('COCIRS_6xxx')
-                    bundle_descs.append('COUVIS_0xxx')
-                    bundle_descs.append('COVIMS_0xxx')
-                    bundle_descs.append('CORSS_8xxx')
-                    bundle_descs.append('COUVIS_8xxx')
-                    bundle_descs.append('COVIMS_8xxx')
-                elif desc.upper() == 'COISS':
-                    bundle_descs.append('COISS_1xxx')
-                    bundle_descs.append('COISS_2xxx')
-                elif desc.upper() == 'COCIRS':
-                    bundle_descs.append('COCIRS_0xxx')
-                    bundle_descs.append('COCIRS_1xxx')
-                    bundle_descs.append('COCIRS_5xxx')
-                    bundle_descs.append('COCIRS_6xxx')
-                elif desc.upper() == 'COUVIS':
-                    bundle_descs.append('COUVIS_0xxx')
-                    bundle_descs.append('COUVIS_8xxx')
-                elif desc.upper() == 'COVIMS':
-                    bundle_descs.append('COVIMS_0xxx')
-                    bundle_descs.append('COVIMS_8xxx')
-                elif desc.upper() == 'CORSS':
-                    bundle_descs.append('CORSS_8xxx')
-                elif desc.upper() == 'VOYAGER':
-                    bundle_descs.append('VGISS_5xxx')
-                    bundle_descs.append('VGISS_6xxx')
-                    bundle_descs.append('VGISS_7xxx')
-                    bundle_descs.append('VGISS_8xxx')
-                    bundle_descs.append('VG_28xx')
-                elif desc.upper() == 'VGISS':
-                    bundle_descs.append('VGISS_5xxx')
-                    bundle_descs.append('VGISS_6xxx')
-                    bundle_descs.append('VGISS_7xxx')
-                    bundle_descs.append('VGISS_8xxx')
-                    bundle_descs.append('VG_2810')
-                elif desc.upper() == 'VGPPS':
-                    bundle_descs.append('VG_2801')
-                elif desc.upper() == 'VGUVS':
-                    bundle_descs.append('VG_2802')
-                elif desc.upper() == 'VGRSS':
-                    bundle_descs.append('VG_2803')
-                elif desc.upper() == 'GALILEO' or desc.upper() == 'GOSSI':
-                    bundle_descs.append('GO_0xxx')
-                elif desc.upper() == 'HST' or desc.upper() == 'HUBBLE':
-                    bundle_descs.append('HSTIx_xxxx')
-                    bundle_descs.append('HSTJx_xxxx')
-                    bundle_descs.append('HSTNx_xxxx')
-                    bundle_descs.append('HSTOx_xxxx')
-                    bundle_descs.append('HSTUx_xxxx')
-                elif desc.upper() == 'NH' or desc.upper() == 'NEWHORIZONS':
-                    bundle_descs.extend(_NHXXLO_BUNDLES)
-                    bundle_descs.extend(_NHXXMV_BUNDLES)
-                elif desc.upper() == 'NHLORRI':
-                    bundle_descs.extend(_NHXXLO_BUNDLES)
-                elif desc.upper() == 'NHMVIC':
-                    bundle_descs.extend(_NHXXMV_BUNDLES)
-                elif desc.upper() == 'EBROCC':
-                    bundle_descs.append('EBROCC_xxxx')
-                else:
-                    bundle_descs.append(desc)
-        # First make sure everything is valid
-        any_invalid = False
-        for bundle_desc in bundle_descs:
-            if bundle_desc in exclude_list:
-                continue
-            good_bundle = False
-            # Try it as PDS3 and then PDS4
-            try:
-                bundle_pdsfile = pdsfile.pds3file.Pds3File.from_path(bundle_desc)
-                good_bundle = True
-            except (KeyError, ValueError):
-                tb_pds3 = traceback.format_exc()
-                try:
-                    bundle_pdsfile = pdsfile.pds4file.Pds4File.from_path(bundle_desc)
-                    good_bundle = True
-                except (KeyError, ValueError):
-                    any_invalid = True
-                    msg = f'Bad bundle descriptor {bundle_desc}'
-                    if not ctx.args.log_suppress_traceback:
-                        msg += ':\n\n'
-                        msg += ('*' * 80) + '\nPDS3:\n\n'
-                        msg += tb_pds3
-                        msg += '\n' + ('*' * 80) + '\nPDS4:\n\n'
-                        msg += traceback.format_exc()
-                    ctx.logger.log('fatal', msg)
-            if good_bundle:
-                if not bundle_pdsfile.is_bundle_dir and not bundle_pdsfile.is_bundleset_dir:
-                    any_invalid = True
-                    ctx.logger.log(
-                        'fatal', f'Bundle descriptor not a bundle or bundleset: {bundle_desc}'
-                    )
-                if not bundle_pdsfile.exists:
-                    any_invalid = True
-                    ctx.logger.log('fatal', f'Bundle descriptor not found: {bundle_desc}')
-
-        if any_invalid:
-            sys.exit(-1)
-
-        # Expand the bundlesets
-        new_bundledescs = []
-        for bundle_desc in bundle_descs:
-            try:
-                bundle_pdsfile = pdsfile.pds3file.Pds3File.from_path(bundle_desc)
-            except (KeyError, ValueError):
-                bundle_pdsfile = pdsfile.pds4file.Pds4File.from_path(bundle_desc)
-            if bundle_pdsfile.is_bundleset_dir:
-                childnames = bundle_pdsfile.childnames
-                # Make sure 2001 is imported first and then 1001 second for each
-                # New Horizon bundle. That way, the primary filespec will be
-                # raw in OPUS (same as pdsfile).
-                if bundle_pdsfile.bundleset.startswith('NH'):
-                    childnames.reverse()
-                new_bundledescs += childnames
-            else:
-                new_bundledescs.append(bundle_desc)
-
-        # Now actually return the bundle_ids
-        for bundle_id in new_bundledescs:
-            if bundle_id in exclude_list:
-                ctx.logger.log('info', f'Excluding bundle: {bundle_id}')
-                continue
-            if bundle_id.find('.') != -1:
-                continue  # Sometimes a bad tar file gets stuck in the dir
-            yield bundle_id
 
 
 def log_accumulated_warnings(ctx: ImportContext, title: str) -> bool:

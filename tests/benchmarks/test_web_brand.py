@@ -62,11 +62,13 @@ def test_a_mysql_run_refuses_a_postgresql_database() -> None:
     assert _refusals('--copy', '/dump') == ['--copy names the dump directory of a PostgreSQL copy']
 
 
-def test_a_postgresql_run_needs_the_copy_s_verification() -> None:
-    """Without it nothing says the copy served is the load a verification read."""
-    assert _refusals('--brand', 'postgresql', '--database', 'opus_x') == [
-        "--brand postgresql needs --copy DIR, the copy's dump directory holding its "
-        'verification by python -m benchmarks.brand_copy verify'
+def test_a_postgresql_run_needs_the_database_an_import_built_its_schema_in() -> None:
+    """Without --copy it serves a schema an import built, from the database it names."""
+    assert _refusals('--brand', 'postgresql', '--database', 'opus_x') == []
+    assert _refusals('--brand', 'postgresql') == [
+        '--brand postgresql serves a schema an import built in the database --database '
+        'names, or with --copy DIR a copy whose dump directory holds its verification by '
+        'python -m benchmarks.brand_copy verify: give --database NAME'
     ]
 
 
@@ -87,7 +89,7 @@ def test_a_postgresql_run_refuses_the_steps_only_mysql_has() -> None:
         '--app-cold-only',
         '--memory-scope',
     ]
-    assert 'opus_import' in refused[0]
+    assert 'MySQL alone' in refused[0]
     assert _refusals('--brand', 'postgresql', '--database', 'opus_port_r5', '--copy', '/d') == []
 
 
@@ -121,7 +123,7 @@ def test_a_postgresql_run_serves_the_server_its_server_file_names(
         read.append((directory, database))
         return verified_copy('bench_x', database=database)
 
-    monkeypatch.setattr(bench_web, 'read_verified_copy', read_verified_copy)
+    monkeypatch.setattr(web_command, 'read_verified_copy', read_verified_copy)
     args = bench_web._parse_arguments(
         [
             *_BASE,
@@ -136,8 +138,9 @@ def test_a_postgresql_run_serves_the_server_its_server_file_names(
         ]
     )
     assert args.server_file == tmp_path / 'pg16.toml'
-    web = bench_web.postgres_web(args, 'bench_x')
+    web = web_command.postgres_web(args, 'bench_x')
     assert read == [(tmp_path / 'dump', 'opus_x')]
+    assert web.verified is not None
     assert web.verified.source_schema == 'bench_x'
     config = web.server.config
     root = tmp_path.resolve()
@@ -217,11 +220,15 @@ def test_a_postgresql_run_serves_only_a_schema_an_import_recorded(
 
 
 class _Postgres:
-    """A stand-in for `benchmarks.web_postgresql.PostgresWeb` recording what it is asked."""
+    """A stand-in for `benchmarks.web_postgresql.PostgresWeb` recording what it is asked.
 
-    def __init__(self, calls: list[str], state: str | None = 'ready') -> None:
+    It serves a copy, whose saved rows are a placeholder, unless `copy` is false.
+    """
+
+    def __init__(self, calls: list[str], state: str | None = 'ready', *, copy: bool = True) -> None:
         self.calls = calls
         self.state = state
+        self.saved: object | None = object() if copy else None
         self.taken: dict[str, dict[str, int]] = {}
 
     def connect(self) -> object:
@@ -259,8 +266,17 @@ class _Recorder:
         return record
 
 
-def _bench(calls: list[str], peaks: list[int] | None = None, state: str | None = 'ready') -> Any:
-    """Return a WebBench on a stand-in PostgreSQL copy, its scope reading `peaks` in turn."""
+def _bench(
+    calls: list[str],
+    peaks: list[int] | None = None,
+    state: str | None = 'ready',
+    *,
+    copy: bool = True,
+) -> Any:
+    """Return a WebBench on a stand-in PostgreSQL schema, its scope reading `peaks` in turn.
+
+    The schema is a copy, or with `copy` false one an import built.
+    """
     bench = object.__new__(WebBench)
     bench.cold_states = ('db-cold', 'app-cold')
     bench.warm_states = frozenset()
@@ -272,7 +288,7 @@ def _bench(calls: list[str], peaks: list[int] | None = None, state: str | None =
     bench.side = SimpleNamespace(schema_version=lambda: 7)  # type: ignore[assignment]
     bench.schema = 'bench_x'
     bench._connection = None
-    bench.postgres = _Postgres(calls, state)  # type: ignore[assignment]
+    bench.postgres = _Postgres(calls, state, copy=copy)  # type: ignore[assignment]
     readings = iter(peaks or [])
 
     def read() -> ScopeMemory:
@@ -292,6 +308,28 @@ def test_a_postgresql_reset_truncates_and_restarts_cold() -> None:
     assert calls == [
         'postgres.connect',
         'postgres.reset_search_tables',
+        'gunicorn.stop',
+        'postgres.cold_restart web.db-cold.landing',
+        'gunicorn.start',
+        'memcached.restart',
+    ]
+
+
+def test_a_reset_of_a_schema_an_import_built_is_the_sides_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As on MySQL, the side's opus_import empties the search tables; the harness does not."""
+    calls: list[str] = []
+    monkeypatch.setattr(
+        bench_web, 'reset_search_tables', lambda *_args: calls.append('side.reset_search_tables')
+    )
+    bench = _bench(calls, copy=False)
+    bench.spelling = SimpleNamespace()
+    bench.env = {}
+    bench.errors_log = Path('ERRORS.log')
+    bench.reset('db-cold', prefix='web.db-cold.landing')
+    assert calls == [
+        'side.reset_search_tables',
         'gunicorn.stop',
         'postgres.cold_restart web.db-cold.landing',
         'gunicorn.start',
@@ -484,8 +522,10 @@ class _Copy:
 
 
 def _copy_bench(calls: list[str], leftover: str | None = None) -> Any:
-    """Return a stand-in bench on a `_Copy`."""
-    return SimpleNamespace(postgres=_Copy(calls, leftover), connection=object())
+    """Return a stand-in bench whose PostgreSQL copy saves its rows in a `_Copy`."""
+    return SimpleNamespace(
+        postgres=SimpleNamespace(saved=_Copy(calls, leftover)), connection=object()
+    )
 
 
 @pytest.mark.parametrize(
@@ -553,6 +593,8 @@ def test_a_mysql_run_records_its_web_measurement(
     assert facts['web_measurement'] == {
         'server_scope_memory_max_bytes': 24 * GIB if memory_scope else None,
         'served_schema': 'bench_s',
+        'served_origin': None,
+        'served_database': None,
         'copy': None,
         'server_memory_budget_bytes': 24 * GIB,
     }
@@ -572,19 +614,28 @@ def test_a_postgresql_run_records_its_copy_in_its_web_measurement(
             'server_memory_budget_bytes': 6 * GIB,
         },
     )
+    monkeypatch.setattr(web_command, 'schema_state', lambda _connection, _schema: {'tables': 1})
     postgres = SimpleNamespace(
         server=SimpleNamespace(),
-        require_copy=lambda _connection: copy,
-        environment=lambda found: {'copy': dict(found), 'served_schema': 'bench_s'},
+        require_served_schema=lambda _connection: copy,
+        environment=lambda found: {
+            'copy': dict(found),
+            'served_origin': 'copy',
+            'served_database': 'opus',
+            'served_schema': 'bench_s',
+        },
     )
     bench = SimpleNamespace(postgres=postgres, connection=None, schema='bench_s')
     facts = web_command.served_server_facts(bench, SimpleNamespace())  # type: ignore[arg-type]
     assert facts['web_measurement'] == {
         'server_scope_memory_max_bytes': 6 * GIB,
         'served_schema': 'bench_s',
+        'served_origin': 'copy',
+        'served_database': 'opus',
         'copy': copy,
         'server_memory_budget_bytes': 6 * GIB,
     }
+    assert facts['served_schema_state'] == {'tables': 1}
 
 
 def test_memcached_that_fails_to_start_is_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -617,7 +668,7 @@ def test_a_server_file_that_cannot_be_read_is_named(tmp_path: Path) -> None:
     """The refusal names the file, not a traceback of the open."""
     args = _postgres_args(tmp_path, '--server-file', str(tmp_path / 'missing.toml'))
     with pytest.raises(ServerError, match=r'cannot read the server file .*missing\.toml'):
-        bench_web.postgres_web(args, 'bench_x')
+        web_command.postgres_web(args, 'bench_x')
 
 
 @pytest.mark.parametrize(
@@ -638,6 +689,6 @@ def test_a_copy_without_a_clean_verification_of_the_schema_is_refused(
             raise brand_copy.CopyError(f'{directory} holds no verification of database {database}')
         return verified_copy(verified, database=database)
 
-    monkeypatch.setattr(bench_web, 'read_verified_copy', read_verified_copy)
+    monkeypatch.setattr(web_command, 'read_verified_copy', read_verified_copy)
     with pytest.raises(ServerError, match=refused):
-        bench_web.postgres_web(_postgres_args(tmp_path), 'bench_x')
+        web_command.postgres_web(_postgres_args(tmp_path), 'bench_x')

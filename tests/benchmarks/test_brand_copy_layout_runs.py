@@ -25,8 +25,8 @@ from benchmarks.brand_copy._postgres import (
     PostgresLoadOptions,
     load_postgresql,
 )
+from benchmarks.brand_copy._text_profile import TextProfile
 from benchmarks.brand_copy._verify import Verification
-from benchmarks.pg_dialect import TextProfile
 from tests.benchmarks.test_brand_copy_layout import _FULL, _layout
 from tests.benchmarks.test_brand_copy_layout import _dump as _write_dump
 
@@ -200,10 +200,12 @@ class _Unreachable:
         pytest.fail('the load reached the server')
 
 
-def test_a_mult_value_no_type_holds_fails_the_load_before_any_server(tmp_path: Path) -> None:
+def test_a_mult_value_its_type_cannot_hold_fails_the_load_before_any_server(
+    tmp_path: Path,
+) -> None:
     """The type is settled from the dump alone."""
     layout = dataclasses.replace(
-        _layout(tmp_path), mult_id_largest={'obs_mission_cassini.rev_no': 10**20}
+        _layout(tmp_path), mult_id_largest={'obs_mission_cassini.rev_no': 32_768}
     )
     options = PostgresLoadOptions(database='db', layout=layout)
     with pytest.raises(CopyError, match=r'obs_mission_cassini\.rev_no holds a value larger'):

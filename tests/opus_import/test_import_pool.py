@@ -15,6 +15,7 @@ import os
 import signal
 import time
 import warnings
+import weakref
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -24,10 +25,11 @@ import pytest
 from opus_import import bundle_registry, cli, deferred, import_util
 from opus_import.context import ImportContext
 from opus_import.deferred import Capture, DeferredJson, LocalId, MultRef
+from opus_import.importdb import connection
 from opus_import.mult_fields import MultFieldInfo
 from opus_import.steps import do_import_mult, do_import_pool
 
-from .conftest import make_context
+from .conftest import MySQLForms, make_context
 
 #: The mult column every stand-in observation fills.
 PLANET = {'field_name': 'planet', 'pi_form_type': 'GROUP'}
@@ -46,7 +48,18 @@ SCHEMAS = {
 }
 
 
-class _FakeDB:
+@pytest.fixture(autouse=True)
+def _no_connection_to_inherit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fork each pool here from a process that holds no import connection.
+
+    A worker closes the socket descriptor of every connection its process holds when it
+    forks, and the test runner's process may still hold connections other tests made over
+    stand-ins, whose descriptors are not sockets of theirs.
+    """
+    monkeypatch.setattr(connection, '_OPEN_DATABASES', weakref.WeakSet())
+
+
+class _FakeDB(MySQLForms):
     """A stand-in holding the mult rows the import writes, and each field's id counter."""
 
     def __init__(self) -> None:

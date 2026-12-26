@@ -1,36 +1,42 @@
-"""What a web run on PostgreSQL needs of the harness's PostgreSQL server and of the copy.
+"""What a web run on PostgreSQL needs of the harness's PostgreSQL server and of its schema.
 
 `benchmarks.bench_web` times the web application on PostgreSQL with ``--brand
-postgresql``, against a copy of a MySQL import that ``python -m benchmarks.brand_copy
-load-postgresql --application-layout`` loaded into the harness-owned PostgreSQL server
-(`benchmarks.pg_server`). The application, its scenarios, its caches and every check on
-them are the ones a MySQL run makes; what differs is the server and the copy, and that is
-here (`PostgresWeb`):
+postgresql``, on the harness-owned PostgreSQL server (`benchmarks.pg_server`), against one
+of two kinds of schema (`benchmarks.web_pg_served`): one that ``opus_import`` built in a
+database of that server, or, with ``--copy``, a copy of a MySQL import that ``python -m
+benchmarks.brand_copy load-postgresql --application-layout`` loaded there. The
+application, its scenarios, its caches and every check on them are the ones a MySQL run
+makes; what differs is the server and the schema, and that is here (`PostgresWeb`):
 
-- **The copy.** A schema whose load left no completion record of the application layout
-  is refused, as is one that is not the load a clean ``brand_copy verify`` recorded, on
-  this server (`PostgresWeb.require_copy`, `require_verified_server`,
-  `require_verified_load`).
+- **The schema.** A schema an import built is refused unless it holds one ``ready``
+  version row and no copy's completion record
+  (`benchmarks.web_pg_served.require_import_built`). A copy whose load left no
+  completion record of the application layout is refused, as is one that is not the load
+  a clean ``brand_copy verify`` recorded, on this server (`PostgresWeb.require_copy`,
+  `require_verified_server`, `require_verified_load`).
 - **The configuration.** The application connects through the server's socket directory,
   as the account running the harness (the database user of its name, admitted by
-  ``peer`` with no password), to the copy's database, with the copy's schema on its
-  search path (`PostgresWeb.database_section`, `PostgresWeb.client_environment`). A
-  measured side whose application connects anywhere else under that configuration (to
-  another server too, told by its identity), or cannot connect at all, is refused before
-  anything is saved or timed (`PostgresWeb.require_served`).
-- **The search tables.** The import refuses PostgreSQL, so the side's own reset option
-  cannot empty them. One ``TRUNCATE`` empties ``user_searches`` and ``search_results``
-  and leaves each identity where it was, so a new search's id is above every id the
-  tables held, as the side's own reset leaves it; the cache that reset flushes is
-  restarted by every reset of a web run anyway (`PostgresWeb.reset_search_tables`).
+  ``peer`` with no password), to the schema's database, with the schema on its search
+  path (`PostgresWeb.database_section`, `PostgresWeb.client_environment`). A measured side
+  whose application connects anywhere else under that configuration (to another server
+  too, told by its identity), or cannot connect at all, is refused before anything is
+  saved or timed (`PostgresWeb.require_served`).
+- **The search tables.** On a schema an import built, the side's own reset option
+  empties them, as on MySQL. A run on a copy runs no step of the side's ``opus_import``,
+  and that option is such a step: one ``TRUNCATE`` empties ``user_searches`` and
+  ``search_results`` and leaves each identity where it was, so a new search's id is above
+  every id the tables held, as the side's own reset leaves it; the cache that reset
+  flushes is restarted by every reset of a web run anyway
+  (`PostgresWeb.reset_search_tables`).
 - **The cold start.** The server is stopped, its data directory evicted from the page
   cache, and the server started again (`benchmarks.pg_server.PostgresServer.cold_restart`);
-  a start that left more of the data directory cached than ``scenarios/brand_probe.toml``
-  allows a PostgreSQL cold start fails the run (`PostgresWeb.cold_restart`).
-- **The rows a command writes.** The tables the application writes and the version row
-  the harness restamps (`SAVED_TABLES`) are saved into a schema of the harness's own
-  before anything runs and put back when the command ends, so the copy ends the command
-  holding the rows it held before (`PostgresWeb.save_rows`, `PostgresWeb.restore_rows`).
+  a start that left more of the data directory cached than `COLD_START_LIMIT` allows fails
+  the run (`PostgresWeb.cold_restart`).
+- **The rows a command writes.** On a copy, the tables the application writes and the
+  version row the harness restamps are saved into a schema of the harness's own before
+  anything runs and put back when the command ends, so the copy ends the command holding
+  the rows it held before (`PostgresWeb.saved`). A schema an import built keeps what the
+  runs write, as a MySQL schema does.
 - **What a MySQL run records and this one does not**, with the reason (`NOT_APPLICABLE`),
   and the steps it makes another way (`REPLACED_STEPS`), both recorded in the result's
   environment.
@@ -53,17 +59,23 @@ from benchmarks.bench_server import (
 )
 from benchmarks.brand_copy import (
     APPLICATION_LAYOUT,
-    SAVED_MARK,
-    SAVED_SUFFIX,
     CopyError,
     completion_problems,
     read_postgres_completion,
 )
 from benchmarks.opus_config_file import DatabaseSection
-from benchmarks.pg_dialect import quote_identifier
 from benchmarks.pg_server import PORT, os_user
 from benchmarks.side_probe import SERVER_IDENTITY_QUERY
 from benchmarks.sides import SideError
+from benchmarks.web_pg_served import (
+    COPY_ORIGIN,
+    IMPORT_ORIGIN,
+    SavedRows,
+    qualified,
+    require_import_built,
+    rows,
+    version_states,
+)
 
 #: The directory each process of the machine is listed under.
 PROC = Path('/proc')
@@ -82,25 +94,18 @@ BRAND = 'postgresql'
 #: The brand as the application's configuration spells it.
 CONFIG_BRAND = 'PostgreSQL'
 
-#: The tables a reset empties, as the side's own reset option empties them on MySQL.
+#: The tables a reset of a copy empties, as the side's own reset option empties them.
 SEARCH_TABLES = ('user_searches', 'search_results')
 
-#: The tables whose rows a command saves before it runs and puts back when it ends: those
-#: the application writes (its searches, its cart and its sessions) and the version row
-#: the harness restamps. A table the copy lacks is left out.
-SAVED_TABLES = ('user_searches', 'search_results', 'cart', 'django_session', SCHEMA_VERSION_TABLE)
-
-#: The table of the saved schema holding each saved table's identity sequence and its
-#: state, which putting the rows back sets again.
-SAVED_SEQUENCES = 'bench_web_saved_sequences'
-
-#: The longest name PostgreSQL keeps whole, in bytes; a longer one is cut short.
-MAX_IDENTIFIER_BYTES = 63
-
 #: The figure of a cold start that says whether it was cold: the data directory's pages
-#: still cached once the eviction is done. ``scenarios/brand_probe.toml``'s
-#: ``[cold_start.postgresql]`` table sets its limit under this name.
+#: (of the operating system's page size) still in the page cache once the stopped
+#: server's files are synced and evicted.
 COLD_FIGURE = 'cached_pages_after_eviction'
+
+#: The most `COLD_FIGURE` a cold start may leave: a start above it was not cold, and the
+#: run stops with an error naming the figure rather than time what follows. It allows
+#: 1 MiB of 4 KiB pages.
+COLD_START_LIMIT = 256
 
 #: What a MySQL web run records for each scenario that a PostgreSQL run leaves out, and
 #: why; a result's environment records it as ``not_applicable``, beside the options a
@@ -117,67 +122,32 @@ NOT_APPLICABLE = {
     ),
     'top_statements': 'the statement shapes with the most latency, from the same digests',
     'promotion_carts': (
-        "a promotion's window times the side's opus_import --carry-over-sessions-from, "
-        'and the import refuses PostgreSQL'
+        "the harness makes a promotion's source schema, and saves and puts back the served "
+        "schema's sessions and cart rows around it, with statements of MySQL alone"
     ),
     'app_cold_only': (
         'the app-cold pass alone exists to serve a schema beside an incremental update, '
-        "which only MySQL's import makes"
+        'which bench_generation makes on MySQL alone, and a web run on PostgreSQL holds '
+        "the server's lock for itself and restarts the server cold"
     ),
 }
 
+#: The step of a MySQL web run that a run on a copy makes another way, and how.
+HARNESS_RESET = 'reset_search_tables'
+
 #: The steps of a MySQL web run that a PostgreSQL run makes another way, and how; a
-#: result's environment records it as ``replaced_steps``.
+#: result's environment records them as ``replaced_steps``: `HARNESS_RESET` on a copy
+#: alone, since on a schema an import built the side's own reset runs.
 REPLACED_STEPS = {
-    'reset_search_tables': (
-        "TRUNCATE of user_searches and search_results by the harness, since the side's "
-        'opus_import refuses PostgreSQL'
+    HARNESS_RESET: (
+        'TRUNCATE of user_searches and search_results by the harness, since '
+        "a run on a copy runs no step of the side's opus_import"
     ),
     'database_restart': (
         "pg_server's cold restart: the server stopped, its data directory evicted from "
         'the page cache, and the server started again'
     ),
 }
-
-
-def rows(
-    connection: psycopg.Connection[Any], statement: str, parameters: Sequence[Any] = ()
-) -> list[tuple[Any, ...]]:
-    """Run one statement and return its rows.
-
-    Parameters:
-        connection: An open connection.
-        statement: The SQL, with ``%s`` for each parameter.
-        parameters: Its parameters.
-
-    Returns:
-        Every row, as tuples; empty for a statement that returns none.
-    """
-    cursor = connection.execute(statement, parameters)
-    if cursor.description is None:
-        return []
-    return list(cursor.fetchall())
-
-
-def saved_schema_name(schema: str) -> str:
-    """Name the schema a command saves a copy's rows into.
-
-    Parameters:
-        schema: The copy's schema.
-
-    Returns:
-        The name, `SAVED_SUFFIX` after the copy's.
-
-    Raises:
-        ServerError: If PostgreSQL would cut the name short.
-    """
-    name = f'{schema}{SAVED_SUFFIX}'
-    if len(name.encode()) > MAX_IDENTIFIER_BYTES:
-        raise ServerError(
-            f'schema {name} is longer than PostgreSQL keeps ({MAX_IDENTIFIER_BYTES} bytes); '
-            f'serve a copy with a shorter name'
-        )
-    return name
 
 
 def require_verified_server(copy: VerifiedCopy, datadir: Path) -> None:
@@ -353,37 +323,19 @@ def require_no_other_postmaster(own: Path | None, proc: Path = PROC) -> None:
     )
 
 
-def cold_start_limit(limits: Mapping[str, Mapping[str, int]]) -> int:
-    """Return the most `COLD_FIGURE` a PostgreSQL cold start may leave.
-
-    Parameters:
-        limits: ``scenarios/brand_probe.toml``'s limits, by brand
-            (`benchmarks.brand_probe.load_cold_start_limits`).
-
-    Returns:
-        Its ``[cold_start.postgresql]`` table's `COLD_FIGURE`.
-
-    Raises:
-        ServerError: If the file sets none.
-    """
-    figures = limits.get(BRAND, {})
-    if COLD_FIGURE not in figures:
-        raise ServerError(f'scenarios/brand_probe.toml sets no cold_start.{BRAND}.{COLD_FIGURE}')
-    return int(figures[COLD_FIGURE])
-
-
 class PostgresWeb:
-    """The PostgreSQL server a web run serves from, and the copy it serves.
+    """The PostgreSQL server a web run serves from, and the schema it serves.
 
     Attributes:
         server: The owned PostgreSQL server.
-        database: The database holding the copy.
-        schema: The copy's schema, which the application puts on its search path.
+        database: The database holding the schema.
+        schema: The schema, which the application puts on its search path.
         cold_start_limit: The most `COLD_FIGURE` a cold start may leave.
-        verified: The copy's clean verification (`benchmarks.brand_copy.read_verified_copy`),
-            whose load the live copy must still be.
-        saved_schema: The schema `save_rows` saves the copy's rows into.
-        restore_pending: Whether the saved schema holds rows not yet put back.
+        verified: For a copy, its clean verification
+            (`benchmarks.brand_copy.read_verified_copy`), whose load the live copy must
+            still be; None for a schema an import built.
+        saved: For a copy, its rows a command saves and puts back; None for a schema an
+            import built, whose rows nothing saves.
     """
 
     def __init__(
@@ -393,32 +345,36 @@ class PostgresWeb:
         database: str,
         schema: str,
         cold_start_limit: int,
-        verified: VerifiedCopy,
+        verified: VerifiedCopy | None,
     ) -> None:
-        """Describe the server and the copy; nothing is connected.
+        """Describe the server and the schema; nothing is connected.
 
         Parameters:
             server: The owned PostgreSQL server.
-            database: The database holding the copy.
-            schema: The copy's schema.
+            database: The database holding the schema.
+            schema: The schema.
             cold_start_limit: The most `COLD_FIGURE` a cold start may leave.
-            verified: The copy's clean verification.
+            verified: A copy's clean verification, or None to serve a schema an import
+                built.
 
         Raises:
-            ServerError: If the saved schema's name would be cut short.
+            ServerError: If a copy's saved schema's name would be cut short.
         """
         self.server = server
         self.database = database
         self.schema = schema
         self.cold_start_limit = cold_start_limit
         self.verified = verified
-        self.saved_schema = saved_schema_name(schema)
-        self.restore_pending = False
-        self._saved_made = False
+        self.saved = None if verified is None else SavedRows(database=database, schema=schema)
         self._cold_starts: dict[str, dict[str, int]] = {}
 
+    @property
+    def origin(self) -> str:
+        """The kind of schema served: `COPY_ORIGIN` or `IMPORT_ORIGIN`."""
+        return IMPORT_ORIGIN if self.verified is None else COPY_ORIGIN
+
     def connect(self) -> psycopg.Connection[Any]:
-        """Open the harness's own connection to the copy's database, in autocommit mode.
+        """Open the harness's own connection to the schema's database, in autocommit mode.
 
         Returns:
             The connection.
@@ -436,7 +392,7 @@ class PostgresWeb:
         """Return the ``[database]`` table the application's configuration is given.
 
         Returns:
-            The brand, the server's socket directory as its host, the copy's database,
+            The brand, the server's socket directory as its host, the schema's database,
             and the account running the harness, with no password.
         """
         return DatabaseSection(
@@ -512,11 +468,32 @@ class PostgresWeb:
         """
         return self.server.held_to_budget()
 
-    def require_copy(self, connection: psycopg.Connection[Any]) -> dict[str, Any]:
+    def require_served_schema(self, connection: psycopg.Connection[Any]) -> dict[str, Any] | None:
+        """Refuse a schema that is not one of the kind served (`origin`).
+
+        Parameters:
+            connection: A connection to the schema's database.
+
+        Returns:
+            For a copy, what `require_copy` returns; for a schema an import built, None.
+
+        Raises:
+            ServerError: As `require_copy` raises for a copy, and as
+                `benchmarks.web_pg_served.require_import_built` raises otherwise.
+        """
+        if self.verified is not None:
+            return self.require_copy(connection, self.verified)
+        require_import_built(connection, database=self.database, schema=self.schema)
+        return None
+
+    def require_copy(
+        self, connection: psycopg.Connection[Any], verified: VerifiedCopy
+    ) -> dict[str, Any]:
         """Refuse a schema that is not a finished copy in the application layout.
 
         Parameters:
             connection: A connection to the copy's database.
+            verified: The copy's clean verification.
 
         Returns:
             What the result's environment records of the copy: its database and schema,
@@ -545,8 +522,8 @@ class PostgresWeb:
                 f'load it again with `{load} --replace`'
             )
         try:
-            require_verified_server(self.verified, self.server.config.datadir)
-            require_verified_load(self.verified, 'postgresql', record)
+            require_verified_server(verified, self.server.config.datadir)
+            require_verified_load(verified, 'postgresql', record)
         except CopyError as err:
             raise ServerError(str(err)) from err
         return {
@@ -562,7 +539,7 @@ class PostgresWeb:
         """Return the identity of the server a connection reaches, as the side probe reads it.
 
         Parameters:
-            connection: The harness's own connection to the copy's database.
+            connection: The harness's own connection to the schema's database.
 
         Returns:
             The server's system identifier and the time its postmaster started, in
@@ -573,25 +550,24 @@ class PostgresWeb:
     def require_served(
         self, ask: Callable[[], Mapping[str, Any]], connection: psycopg.Connection[Any]
     ) -> None:
-        """Refuse a measured side whose application would not serve the copy.
+        """Refuse a measured side whose application would not serve the schema.
 
         Parameters:
             ask: Asks the side's application, under the configuration written for it,
                 which server, database and schema it connects to (``side_probe
                 database``); raises `benchmarks.sides.SideError` when it cannot say.
-            connection: The harness's own connection to the copy's database, whose server
-                identity (`server_identity`) the application's must equal.
+            connection: The harness's own connection to the schema's database, whose
+                server identity (`server_identity`) the application's must equal.
 
         Raises:
             ServerError: Saying what it connected to instead, unless it connected to
                 PostgreSQL, on the server the harness's connection reaches (the same
-                system identifier and postmaster start time), to the copy's database,
-                resolving unqualified names in the copy's schema; or naming the failure,
-                when it could not connect, as an application that predates PostgreSQL
-                cannot.
+                system identifier and postmaster start time), to the schema's database,
+                resolving unqualified names in the schema; or naming the failure, when it
+                could not connect, as an application that predates PostgreSQL cannot.
         """
         heading = (
-            f"the measured side's application does not serve the copy, schema {self.schema} "
+            f"the measured side's application does not serve schema {self.schema} "
             f'of PostgreSQL database {self.database}'
         )
         try:
@@ -621,21 +597,30 @@ class PostgresWeb:
             instead = f'a {vendor} server, database {connected.get("name")}'
         raise ServerError(f'{heading}: it connected to {instead} instead')
 
-    def environment(self, copy: Mapping[str, Any]) -> dict[str, Any]:
+    def environment(self, copy: Mapping[str, Any] | None) -> dict[str, Any]:
         """Return the result environment's entries of a PostgreSQL web run.
 
         Parameters:
-            copy: What `require_copy` returned.
+            copy: What `require_served_schema` returned: the copy's record, or None for a
+                schema an import built.
 
         Returns:
-            ``copy``, ``served_schema``, ``not_applicable`` (`NOT_APPLICABLE`) and
-            ``replaced_steps`` (`REPLACED_STEPS`).
+            ``copy`` (None for a schema an import built), ``served_origin`` (`origin`),
+            ``served_database``, ``served_schema``, ``not_applicable`` (`NOT_APPLICABLE`)
+            and ``replaced_steps`` (`REPLACED_STEPS`, less `HARNESS_RESET` for a schema an
+            import built, whose search tables the side's own reset empties).
         """
         return {
-            'copy': dict(copy),
+            'copy': None if copy is None else dict(copy),
+            'served_origin': self.origin,
+            'served_database': self.database,
             'served_schema': self.schema,
             'not_applicable': NOT_APPLICABLE,
-            'replaced_steps': REPLACED_STEPS,
+            'replaced_steps': {
+                step: how
+                for step, how in REPLACED_STEPS.items()
+                if step != HARNESS_RESET or self.saved is not None
+            },
         }
 
     @staticmethod
@@ -651,63 +636,43 @@ class PostgresWeb:
         """
         return int(rows(connection, 'SHOW max_connections')[0][0])
 
-    def _qualified(self, table: str, schema: str | None = None) -> str:
-        """Return a table's quoted name in the copy's schema, or in another.
-
-        Parameters:
-            table: The table.
-            schema: Its schema; the copy's when None.
-
-        Returns:
-            Both, quoted.
-        """
-        return f'{quote_identifier(self.schema if schema is None else schema)}.{quote_identifier(table)}'
-
     def reset_search_tables(self, connection: psycopg.Connection[Any]) -> None:
-        """Empty the copy's search tables, keeping their identities where they are.
+        """Empty a copy's search tables, keeping their identities where they are.
 
         Parameters:
             connection: A connection to the copy's database.
         """
-        tables = ', '.join(self._qualified(table) for table in SEARCH_TABLES)
+        tables = ', '.join(qualified(self.schema, table) for table in SEARCH_TABLES)
         rows(connection, f'TRUNCATE {tables}')
 
     def restamp_version(self, connection: psycopg.Connection[Any], version: int) -> str | None:
-        """Set the version in the copy's version row, leaving its state alone.
+        """Set the version in the schema's version row, leaving its state alone.
 
         Only a ``ready`` row is changed, as `benchmarks.bench_server.restamp_version`
         changes a MySQL schema's, and the change is committed before this returns.
 
         Parameters:
-            connection: An autocommit connection to the copy's database (`connect`).
-            version: The version to record, that of the side about to serve the copy.
+            connection: An autocommit connection to the schema's database (`connect`).
+            version: The version to record, that of the side about to serve the schema.
 
         Returns:
-            The row's state, or None when the copy has no version table or the table is
-            empty.
+            The row's state, or None when the schema has no version table or the table
+            is empty.
 
         Raises:
             ServerError: If the table holds more than one row, which no side would serve.
         """
-        found = rows(
-            connection,
-            'SELECT COUNT(*) FROM information_schema.tables '
-            'WHERE table_schema = %s AND table_name = %s',
-            [self.schema, SCHEMA_VERSION_TABLE],
-        )
-        if int(found[0][0]) == 0:
-            return None
-        table = self._qualified(SCHEMA_VERSION_TABLE)
-        states = rows(connection, f'SELECT state FROM {table}')  # nosec B608 - quoted identifier
-        if len(states) == 0:
+        states = version_states(connection, self.schema)
+        if states is None or len(states) == 0:
             return None
         if len(states) > 1:
             raise ServerError(
                 f'schema {self.schema} has {len(states)} schema_version rows, not one; no '
                 'side would serve it'
             )
-        state = str(states[0][0])
+        state = states[0]
         if state == SCHEMA_ROW_READY_STATE:
+            table = qualified(self.schema, SCHEMA_VERSION_TABLE)
             # Committed when the block ends, on the harness's autocommit connection
             # (`connect`), so the application's first connection reads the new version
             # however soon the harness's own connection is closed after it.
@@ -741,7 +706,7 @@ class PostgresWeb:
         if figures[COLD_FIGURE] > self.cold_start_limit:
             raise ServerError(
                 f'{prefix}: the cold start left {COLD_FIGURE} {figures[COLD_FIGURE]}, above '
-                f'the limit of {self.cold_start_limit} that scenarios/brand_probe.toml sets'
+                f'the limit of {self.cold_start_limit}'
             )
         return figures
 
@@ -753,233 +718,3 @@ class PostgresWeb:
         """
         taken, self._cold_starts = self._cold_starts, {}
         return taken
-
-    def drop_leftover(self, connection: psycopg.Connection[Any]) -> bool:
-        """Drop a saved schema an earlier command left, putting its rows back first.
-
-        When its `SAVED_MARK` table holds a row, that command saved the copy's rows and
-        ended before it put them back, so the copy holds what that command's runs wrote and
-        the saved schema the only copy of the rows before them. They are put back first
-        (`restore_rows`'s transaction), and the schema is dropped only once they are.
-
-        Parameters:
-            connection: A connection to the copy's database.
-
-        Returns:
-            Whether rows were put back.
-
-        Raises:
-            ServerError: Naming the schema, if it exists without the `SAVED_MARK` table, so
-                that the harness did not make it, or if putting its rows back fails; either
-                way it is left as it is.
-        """
-        found = rows(
-            connection, 'SELECT COUNT(*) FROM pg_namespace WHERE nspname = %s', [self.saved_schema]
-        )
-        if int(found[0][0]) == 0:
-            return False
-        marked = rows(
-            connection,
-            'SELECT COUNT(*) FROM information_schema.tables '
-            'WHERE table_schema = %s AND table_name = %s',
-            [self.saved_schema, SAVED_MARK],
-        )
-        if int(marked[0][0]) == 0:
-            raise ServerError(
-                f'schema {self.saved_schema} of database {self.database} exists and the '
-                f'harness did not make it (it holds no {SAVED_MARK} table): drop or rename '
-                f'it to serve schema {self.schema}'
-            )
-        mark = self._qualified(SAVED_MARK, self.saved_schema)
-        pending = int(rows(connection, f'SELECT COUNT(*) FROM {mark}')[0][0])  # nosec B608 - quoted identifier
-        if pending > 0:
-            try:
-                self._put_back(connection)
-            except psycopg.Error as err:
-                raise ServerError(
-                    f'schema {self.saved_schema} of database {self.database} holds the rows '
-                    f'of schema {self.schema} that an earlier web run saved and did not put '
-                    f'back, and putting them back failed ({err}): copy them from its tables '
-                    f'into schema {self.schema}, then drop {self.saved_schema}'
-                ) from err
-        rows(connection, f'DROP SCHEMA {quote_identifier(self.saved_schema)} CASCADE')
-        return pending > 0
-
-    def _tables_present(self, connection: psycopg.Connection[Any], schema: str) -> list[str]:
-        """Return the tables of `SAVED_TABLES` a schema holds, in that order.
-
-        Parameters:
-            connection: A connection to the copy's database.
-            schema: The schema.
-
-        Returns:
-            Their names.
-        """
-        present = {
-            str(name)
-            for (name,) in rows(
-                connection,
-                'SELECT table_name FROM information_schema.tables WHERE table_schema = %s '
-                "AND table_type = 'BASE TABLE' AND table_name = ANY(%s)",
-                [schema, list(SAVED_TABLES)],
-            )
-        }
-        return [table for table in SAVED_TABLES if table in present]
-
-    def _sequences(self, connection: psycopg.Connection[Any], tables: Sequence[str]) -> list[str]:
-        """Return the identity and serial sequences of the copy's tables.
-
-        Parameters:
-            connection: A connection to the copy's database.
-            tables: The tables.
-
-        Returns:
-            Each sequence's name as ``pg_get_serial_sequence`` gives it, quoted and
-            qualified, ready to name the sequence in a statement.
-        """
-        found = []
-        for table in tables:
-            for (name,) in rows(
-                connection,
-                'SELECT pg_get_serial_sequence(%s, column_name) FROM information_schema.columns '
-                'WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position',
-                [self._qualified(table), self.schema, table],
-            ):
-                if name is not None:
-                    found.append(str(name))
-        return found
-
-    def save_rows(self, connection: psycopg.Connection[Any]) -> list[str]:
-        """Save the rows of the copy's `SAVED_TABLES` into `saved_schema`.
-
-        The schema is made, in one transaction with the empty, transactional `SAVED_MARK`
-        table, so that a schema of its name without the mark is never the harness's; then a
-        `SAVED_SEQUENCES` table, and a table like each of the copy's `SAVED_TABLES` (same
-        columns in the same order, and nothing else). Then, in one transaction, each
-        table's rows are copied into its like, each identity sequence's state into
-        `SAVED_SEQUENCES`, and a row into the mark; `restore_pending` is set once it has
-        committed. Call `drop_leftover` first.
-
-        Parameters:
-            connection: A connection to the copy's database.
-
-        Returns:
-            The tables saved.
-        """
-        saved = quote_identifier(self.saved_schema)
-        tables = self._tables_present(connection, self.schema)
-        with connection.transaction():
-            rows(connection, f'CREATE SCHEMA {saved}')
-            rows(
-                connection,
-                f'CREATE TABLE {self._qualified(SAVED_MARK, self.saved_schema)} (id integer)',
-            )
-        # Named as soon as it exists, so that a failure below still has it dropped.
-        self._saved_made = True
-        sequences_table = self._qualified(SAVED_SEQUENCES, self.saved_schema)
-        rows(
-            connection,
-            f'CREATE TABLE {sequences_table} (sequence_name text NOT NULL, '
-            'last_value bigint NOT NULL, is_called boolean NOT NULL)',
-        )
-        for table in tables:
-            rows(
-                connection,
-                f'CREATE TABLE {self._qualified(table, self.saved_schema)} '
-                f'(LIKE {self._qualified(table)})',
-            )
-        sequences = self._sequences(connection, tables)
-        with connection.transaction():
-            for table in tables:
-                rows(
-                    connection,
-                    f'INSERT INTO {self._qualified(table, self.saved_schema)} '  # nosec B608 - quoted identifiers
-                    f'SELECT * FROM {self._qualified(table)}',
-                )
-            for sequence in sequences:
-                rows(
-                    connection,
-                    # The name is the server's own, quoted by pg_get_serial_sequence.
-                    f'INSERT INTO {sequences_table} '  # nosec B608 - quoted identifiers
-                    f'SELECT %s, last_value, is_called FROM {sequence}',
-                    [sequence],
-                )
-            rows(
-                connection,
-                f'INSERT INTO {self._qualified(SAVED_MARK, self.saved_schema)} VALUES (1)',  # nosec B608 - quoted identifier
-            )
-        self.restore_pending = True
-        return tables
-
-    def restore_rows(self, connection: psycopg.Connection[Any]) -> None:
-        """Put back the rows `save_rows` saved, then drop the saved schema.
-
-        Parameters:
-            connection: A connection to the copy's database.
-
-        Raises:
-            ServerError: Naming the saved schema, when its rows could not be put back; it
-                is kept, holding the only copy of the copy's rows, and the next command on
-                the copy puts them back (`drop_leftover`).
-        """
-        if not self._saved_made:
-            return
-        if self.restore_pending:
-            try:
-                self._put_back(connection)
-            except psycopg.Error as err:
-                raise ServerError(
-                    f'schema {self.saved_schema} of database {self.database} is kept: it '
-                    f'holds the only copy of the rows of schema {self.schema} that the runs '
-                    f'changed, and putting them back failed ({err}); the next web run on the '
-                    'copy puts them back'
-                ) from err
-        rows(connection, f'DROP SCHEMA {quote_identifier(self.saved_schema)} CASCADE')
-        self._saved_made = False
-
-    def _put_back(self, connection: psycopg.Connection[Any]) -> None:
-        """Replace the copy's rows of each saved table with the saved ones, atomically.
-
-        In one transaction, which is rolled back if a statement fails: every saved table
-        of the copy is emptied, each is filled from its saved rows with their own ids, each
-        identity sequence is set back to its saved state, and the mark is emptied. Each
-        table is then analyzed, as the copy's load left it. `restore_pending` is cleared
-        once the transaction has committed.
-
-        Parameters:
-            connection: A connection to the copy's database.
-
-        Raises:
-            psycopg.Error: If the transaction failed; the rows are where they were.
-            ServerError: If the rows were put back and analyzing a table failed; the
-                saved schema's mark is empty, so the next web run on the copy drops it.
-        """
-        tables = self._tables_present(connection, self.saved_schema)
-        sequences_table = self._qualified(SAVED_SEQUENCES, self.saved_schema)
-        with connection.transaction():
-            if len(tables) > 0:
-                targets = ', '.join(self._qualified(table) for table in tables)
-                rows(connection, f'TRUNCATE {targets}')
-            for table in tables:
-                rows(
-                    connection,
-                    f'INSERT INTO {self._qualified(table)} OVERRIDING SYSTEM VALUE '  # nosec B608 - quoted identifiers
-                    f'SELECT * FROM {self._qualified(table, self.saved_schema)}',
-                )
-            rows(
-                connection,
-                'SELECT setval(sequence_name::regclass, last_value, is_called) '  # nosec B608 - quoted identifier
-                f'FROM {sequences_table}',
-            )
-            rows(connection, f'DELETE FROM {self._qualified(SAVED_MARK, self.saved_schema)}')  # nosec B608 - quoted identifier
-        self.restore_pending = False
-        for table in tables:
-            try:
-                rows(connection, f'ANALYZE {self._qualified(table)}')
-            except psycopg.Error as err:
-                raise ServerError(
-                    f'the rows of schema {self.schema} were put back from schema '
-                    f'{self.saved_schema}, but analyzing {table} failed ({err}); the saved '
-                    'schema holds nothing left to put back, and the next web run on the copy '
-                    'drops it'
-                ) from err

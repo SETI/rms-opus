@@ -45,6 +45,9 @@ Adding a metadata column
    invisible, which ``--validate`` reports. A value of the wrong type is reported
    as the bundle is imported (:mod:`~opus_import.steps.do_import_obs`), not by
    validation, which reads only what was stored.
+6. **Decide the schema version and record the schemas**, as
+   :ref:`dev_guide_table_schemas_version` describes: the unit suite fails until the
+   changed schema is recorded.
 
 .. code-block:: python
 
@@ -246,30 +249,45 @@ as a column names it. The web application reads the same functions -- see
 Adding a database brand
 -----------------------
 
-The pipeline's database layer is written against an abstraction with room for a second
-brand, and :mod:`opus_import.importdb.postgresql` is the stub kept so that adding one is
-a matter of filling it in.
+The pipeline's database layer is written against an abstraction that MySQL and
+PostgreSQL each implement (:ref:`dev_guide_import_db_mysql`,
+:ref:`dev_guide_import_db_postgresql`); another brand implements it the same way.
 
 1. **Implement every abstract member** of
    :class:`~opus_import.importdb.super.ImportDBSuper`, listed in
-   :ref:`dev_guide_import_db_importdb`. Two of their contracts are not optional:
-   :meth:`~opus_import.importdb.super.ImportDBSuper.table_names` must return its names
-   **sorted**, or two imports of identical holdings will disagree about every row id;
-   and every identifier must be validated before it is quoted, because quoting alone
-   does not escape the quote character.
+   :ref:`dev_guide_import_db_importdb`; a class that lacks one cannot be instantiated. Its
+   constructor takes a :class:`~opus_import.importdb.settings.ConnectionSettings`. The
+   layers own every flow brands share -- the catalog's caches and the walk from a table
+   schema to a neutral definition, packets of rows, the bulk load's chunks, guard and
+   fall back, the index build, and what a read-only run answers -- so most abstract
+   members are hooks that render one statement or send one unit: a brand never walks a
+   schema, splits rows or keeps a cache itself. One contract is not optional: every
+   identifier must be validated before it is quoted, because quoting alone does not
+   escape the quote character. Two of the abstract members are how the brand's driver
+   sends a statement, ``_run_statement``, and which of its errors are the database's,
+   ``_translate_error``; every statement goes through the base class's ``_run`` or
+   ``_statements``, which commit, translate and log the same way for every brand
+   (:ref:`dev_guide_import_db_statements`).
 2. **Add the branch** to :func:`opus_import.importdb.get_db`.
 3. **Check the web application's side.** :mod:`opus_app.settings` maps both
    brands :data:`~opus_config.config.DATABASE_BRANDS` accepts to an engine and a
-   connection, and the application's SQL is rendered for either through
-   :mod:`opus_app.apps.tools.sql_dialect`, on PostgreSQL against the schema of
-   :ref:`the application layout <dev_guide_benchmarks_application_layout>`. A
-   PostgreSQL import has to write that schema for the application to run on it.
-4. **Check the schema translation.**
-   :meth:`~opus_import.importdb.super.ImportDBSuper.create_table` and
-   :meth:`~opus_import.importdb.super.ImportDBSuper.table_info` are a matched pair: the
-   first turns a schema's ``field_type`` into the brand's SQL type and the second turns
-   it back. :ref:`dev_guide_table_schemas` lists the types a schema may name, and an
-   unrecognized one must raise rather than be guessed at.
+   connection, and the application's SQL is rendered for each through
+   :mod:`opus_app.apps.tools.sql_dialect`, against the tables that brand's import
+   writes (:ref:`the MySQL brand's types <dev_guide_import_db_type_mapping>`,
+   :ref:`the PostgreSQL layout <dev_guide_import_db_pg_layout>`). A brand's import
+   has to write the layout the application's dialect for that brand reads.
+4. **Check the schema translation.** The brand's ``_create_table_statement`` and
+   ``_read_columns``, behind
+   :meth:`~opus_import.importdb.catalog.ImportDBCatalog.create_table` and
+   :meth:`~opus_import.importdb.catalog.ImportDBCatalog.table_info`, are a matched pair:
+   the first turns a definition's ``field_type`` into the brand's SQL type
+   (:ref:`dev_guide_import_db_definition`) and the second reads a column's SQL type back
+   as a ``field_type``. Where the brand gives each ``field_type`` a type of its own, as
+   MySQL's does, that is the schema's ``field_type``; where it gives several one type,
+   as PostgreSQL's layout does, it is the ``field_type`` the brand maps that type back
+   to, which need not be the column's own (:ref:`dev_guide_import_db_type_mapping`).
+   :ref:`dev_guide_table_schemas` lists the types a schema may name, and an unrecognized
+   one must raise rather than be guessed at, in either direction.
 
 Nothing else in the pipeline names a brand, so there is no third place to change.
 

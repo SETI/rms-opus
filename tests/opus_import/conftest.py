@@ -5,16 +5,31 @@ from __future__ import annotations
 import argparse
 import contextlib
 import re
+import sys
+import types
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import pdslogger
 import pytest
+from pdsfile import Pds3File, Pds4File
 
+import opus_config.config
 from opus_config import OPUS_CONFIG_ENV_VAR
 from opus_config.config import ImportConfig
-from opus_import import bundle_registry, cli, import_processes, import_util
+from opus_import import (
+    bundle_descriptors,
+    bundle_registry,
+    cli,
+    import_processes,
+    import_util,
+    importdb,
+)
 from opus_import.context import ImportContext
+from opus_import.importdb.mysql_queries import MySQLQueries
+from opus_import.importdb.super import ImportDBSuper
 from opus_import.steps import (
     do_import,
     do_import_mult,
@@ -146,6 +161,19 @@ def _opus_config(ci_config_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(OPUS_CONFIG_ENV_VAR, str(ci_config_path))
 
 
+@pytest.fixture(autouse=True)
+def _pdsfile_loggers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give pdsfile back the loggers it had, after every test.
+
+    `opus_import.cli` installs the run's logger on pdsfile's classes, which are
+    process-wide, so a test that runs ``main`` with a stand-in logger would otherwise
+    leave that stand-in to receive the pdsfile messages of every later test in the
+    process.
+    """
+    monkeypatch.setattr(Pds3File, 'LOGGER', Pds3File.LOGGER)
+    monkeypatch.setattr(Pds4File, 'LOGGER', Pds4File.LOGGER)
+
+
 def row_selected(row: dict[str, Any], where: str, params: list[Any]) -> bool:
     """Return whether a row meets a conjunction of ```col`=%s``, ```col` < %s``, ```col` <=
     %s`` and ```col` IS [NOT] NULL``; ``1=1`` holds for every row.
@@ -181,7 +209,26 @@ def row_selected(row: dict[str, Any], where: str, params: list[Any]) -> bool:
     return True
 
 
-class RegistryDB:
+class MySQLForms:
+    """MySQL's form of each part of a step's own query, for a stand-in database.
+
+    A stand-in that answers `general_select` by matching the statement's text sees MySQL's
+    statements, the ones `opus_import.importdb.mysql_queries.MySQLQueries` gives.
+    """
+
+    _null_count = staticmethod(MySQLQueries._null_count)
+    value_or_null_text = staticmethod(MySQLQueries.value_or_null_text)
+    null_safe_equal = staticmethod(MySQLQueries.null_safe_equal)
+    like_ignoring_case = staticmethod(MySQLQueries.like_ignoring_case)
+    folded_text = staticmethod(MySQLQueries.folded_text)
+    repeated_values_query = staticmethod(MySQLQueries.repeated_values_query)
+    largest_integer = staticmethod(MySQLQueries.largest_integer)
+    # The brand-independent methods themselves, over this stand-in's query forms.
+    count_nulls = ImportDBSuper.count_nulls
+    in_values_condition = ImportDBSuper.in_values_condition
+
+
+class RegistryDB(MySQLForms):
     """A stand-in holding a few small tables as lists of rows, and recording events."""
 
     def __init__(self, tables: dict[str, list[dict[str, Any]]] | None = None) -> None:
@@ -442,7 +489,14 @@ def run_import_loop(
     Returns:
         What `do_import_steps` returned, and the context.
     """
-    monkeypatch.setattr(import_util, 'yield_import_bundle_ids', lambda ctx: iter(named))
+    # The names are taken as written: resolving them is pdsfile's, and no holdings are
+    # preloaded here.
+    monkeypatch.setattr(bundle_descriptors, 'yield_import_bundle_ids', lambda ctx: iter(named))
+    monkeypatch.setattr(
+        bundle_descriptors,
+        'excluded_bundle_ids',
+        lambda ctx: set(ctx.args.exclude_bundles.split(',')) if ctx.args.exclude_bundles else set(),
+    )
     monkeypatch.setattr(do_register, 'size_estimate', lambda bundle: BUNDLE_SIZE)
     monkeypatch.setattr(do_import_mult, 'register_pinned_fields', lambda ctx: None)
     monkeypatch.setattr(
@@ -477,3 +531,42 @@ def run_import_loop(
         setattr(args, name, value)
     ctx = make_context(db=db, args=args)
     return do_import.do_import_steps(ctx), ctx
+
+
+#: What the stubbed log handler factories return: a handler naming a log file, which the
+#: run records as its log's path.
+FILE_HANDLER = types.SimpleNamespace(baseFilename='opus_import.log')
+
+
+class HandlerlessLogger(RecordingLogger):
+    """A recording logger that accepts the handlers `cli.main` adds, and keeps none."""
+
+    def add_handler(self, handler: object) -> None:
+        """Ignore a handler.
+
+        Parameters:
+            handler: The handler.
+        """
+
+
+def main_until_refused(
+    arguments: list[str], monkeypatch: pytest.MonkeyPatch
+) -> tuple[RecordingLogger, list[object]]:
+    """Run `cli.main` with handlerless logging and eight detected cores until it exits.
+
+    Returns:
+        The logger, and the connections it would have opened.
+    """
+    monkeypatch.setattr(warnings, 'showwarning', warnings.showwarning)
+    logger = HandlerlessLogger()
+    monkeypatch.setattr(pdslogger, 'PdsLogger', lambda *args, **kwargs: logger)
+    for factory in ('file_handler', 'warning_handler', 'error_handler'):
+        monkeypatch.setattr(pdslogger, factory, lambda *args, **kwargs: FILE_HANDLER)
+    monkeypatch.setattr(opus_config.config, 'detected_cores', lambda: 8)
+    opened: list[object] = []
+    monkeypatch.setattr(importdb, 'get_db', lambda *args, **kwargs: opened.append(args))
+    monkeypatch.setattr(sys, 'argv', ['opus_import', *arguments])
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+    assert excinfo.value.code != 0
+    return logger, opened

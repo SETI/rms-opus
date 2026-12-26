@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from import_tests.tools import build_run, fixture_layout, golden_io, negative_cases
+from import_tests.tools import brand_sql, build_run, fixture_layout, golden_io, negative_cases
 from opus_import import import_fault, table_swap
 
 if TYPE_CHECKING:
@@ -143,8 +143,6 @@ def test_the_swapped_dictionary_keeps_its_foreign_key(
     rows = golden_io.query(
         db_credentials,
         finished_run.schema,
-        'SELECT REFERENCED_TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE '
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'definitions' "
-        'AND REFERENCED_TABLE_NAME IS NOT NULL',
+        brand_sql.referenced_tables_query(db_credentials, 'definitions'),
     )
     assert [row[0] for row in rows] == ['contexts']

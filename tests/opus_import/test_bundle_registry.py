@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from opus_import import bundle_registry, cli, import_processes, import_util, importdb
+from opus_import import bundle_descriptors, bundle_registry, cli, import_processes, importdb
 from opus_import.schema_version import (
     SCHEMA_STATE_APPENDING,
     SCHEMA_STATE_READY,
@@ -291,7 +291,9 @@ def test_registration_refused_for_a_label_registers_nothing(
 
     args = default_arguments()
     args.register_bundles = True
-    monkeypatch.setattr(import_util, 'yield_import_bundle_ids', lambda ctx: iter(['B_1', 'B_2']))
+    monkeypatch.setattr(
+        bundle_descriptors, 'yield_import_bundle_ids', lambda ctx: iter(['B_1', 'B_2'])
+    )
     monkeypatch.setattr(do_register, 'size_estimate', size)
     ctx = make_context(db=db, args=args)
     assert not do_import.do_import_steps(ctx)
@@ -436,6 +438,44 @@ def test_an_append_with_nothing_to_import_leaves_the_schema_ready(
     assert db.states() == {}
 
 
+def test_an_append_does_not_resume_an_excluded_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unfinished bundle ``--exclude-bundles`` names keeps its state and its rows, and
+    the log names it apart from the bundles that are resumed."""
+    db = RegistryDB(
+        {
+            SCHEMA_VERSION_TABLE: [{'version': SCHEMA_VERSION, 'state': SCHEMA_STATE_READY}],
+            'import_bundle': registry_rows({'B_1': 'done', 'B_7': 'pending', 'B_4': 'failed'}),
+        }
+    )
+    succeeded, ctx = run_import_loop(db, ['B_9'], monkeypatch, exclude_bundles='B_7')
+    assert succeeded
+    assert [event for event in db.events if event.startswith('delete')] == [
+        'delete B_4',
+        'delete B_9',
+    ]
+    assert db.states() == {'B_1': 'done', 'B_4': 'done', 'B_7': 'pending', 'B_9': 'done'}
+    assert [msg for level, msg in ctx.logger.messages if 'unfinished bundles' in msg] == [
+        'Resuming the unfinished bundles of an earlier append: B_4',
+        'Leaving the unfinished bundles --exclude-bundles names: B_7',
+    ]
+
+
+def test_an_append_logs_as_resumed_only_the_bundles_not_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A named unfinished bundle is imported where it is named, not logged as resumed."""
+    db = RegistryDB(
+        {
+            SCHEMA_VERSION_TABLE: [{'version': SCHEMA_VERSION, 'state': SCHEMA_STATE_READY}],
+            'import_bundle': registry_rows({'B_7': 'pending', 'B_4': 'failed'}),
+        }
+    )
+    _succeeded, ctx = run_import_loop(db, ['B_7'], monkeypatch)
+    assert [msg for level, msg in ctx.logger.messages if 'unfinished bundles' in msg] == [
+        'Resuming the unfinished bundles of an earlier append: B_4'
+    ]
+
+
 def test_a_fresh_import_does_not_resume(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without a version row the named bundles are imported, and only they."""
     db = RegistryDB({'import_bundle': registry_rows({'B_4': 'failed'})})
@@ -525,17 +565,19 @@ def test_the_registry_reads_nothing_when_it_has_no_table() -> None:
 
 
 def test_ranges_ascend_and_one_past_the_largest_id_is_refused() -> None:
-    """Each range starts where the last ended; one ending past INT UNSIGNED's maximum fails."""
-    rows = bundle_registry.plan_ranges(7, [('A', 2), ('B', 3)], 4)
+    """Each range starts where the last ended; one ending past the largest id fails."""
+    largest = 2**31 - 1
+    rows = bundle_registry.plan_ranges(7, [('A', 2), ('B', 3)], 4, largest_id=largest)
     assert [(row['bundle_id'], row['first_id'], row['id_capacity']) for row in rows] == [
         ('A', 7, 200),
         ('B', 207, 300),
     ]
     assert {row['generation'] for row in rows} == {4}
-    last = bundle_registry.MAX_OBSERVATION_ID + 1
-    assert bundle_registry.plan_ranges(last - 100, [('C', 1)], 1)[0]['first_id'] == last - 100
-    with pytest.raises(bundle_registry.RegistrationError, match='Bundle D'):
-        bundle_registry.plan_ranges(last - 99, [('D', 1)], 1)
+    last = largest + 1
+    planned = bundle_registry.plan_ranges(last - 100, [('C', 1)], 1, largest_id=largest)
+    assert planned[0]['first_id'] == last - 100
+    with pytest.raises(bundle_registry.RegistrationError, match=f'Bundle D .* pass {largest},'):
+        bundle_registry.plan_ranges(last - 99, [('D', 1)], 1, largest_id=largest)
 
 
 def test_a_bundle_that_outgrows_its_range_is_refused_naming_it() -> None:

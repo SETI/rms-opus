@@ -246,7 +246,9 @@ def register_bundles(
             for bundle_id in dict.fromkeys(bundles)
             if bundle_id not in registered
         ]
-        new_rows = bundle_registry.plan_ranges(start, estimates, generation)
+        new_rows = bundle_registry.plan_ranges(
+            start, estimates, generation, largest_id=db.largest_integer('obs_general', 'id')
+        )
         if db.read_only:
             _remember_planned_ranges(ctx, every_range, new_rows)
         with db.transaction():
