@@ -22,7 +22,9 @@ dependencies = [
   # so the same URL can render as a different image than under earlier versions.
   # The recorded citing page (api_help_citing_qr.html) holds 8.3's images.
   "qrcode>=8.3",
-  "regex",
+  # regex 2022.6.2 is the first whose compile() takes cache_pattern, which the
+  # autocomplete passes; an earlier one reads it as a named list and refuses it.
+  "regex>=2022.6.2",
   "requests",
   # rms-julian 3.0.1 built its date grammar with pyparsing's deprecated camelCase
   # synonym `setParseAction`, so merely importing julian raised a DeprecationWarning

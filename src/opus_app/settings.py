@@ -577,6 +577,9 @@ STRINGCHOICE_FULL_SEARCH_COUNT_THRESHOLD = 100000
 STRINGCHOICE_FULL_SEARCH_TIME_THRESHOLD = 500  # ms
 # Timeout for SELECT When not joined with the search's results
 STRINGCHOICE_FULL_SEARCH_TIME_THRESHOLD2 = 500  # ms
+# Time for highlighting the partial query in every choice of one answer together; an
+# answer that runs out of it is returned with no choice highlighted
+STRINGCHOICE_HIGHLIGHT_TIME_LIMIT = 250  # ms
 # Timeout, on PostgreSQL, for the statement that stores the results of a search holding a
 # regular expression, and for the server's check that it compiles the pattern. MySQL
 # stops each match at its regexp_time_limit instead, and sends these statements unlimited.

@@ -5,12 +5,17 @@ no category is a table it does not name. `get_string_query` builds the condition
 string search and of the autocomplete, which may be asked for the choices of any field;
 a field that is not a string field is compared through its text, as MySQL converts it.
 Each test pins the text a brand renders. Whether PostgreSQL's text selects MySQL's rows
-is a property of the two servers.
+is a property of the two servers. The last tests pin how the autocomplete highlights the
+choices the server returned, which is the same on both brands.
 """
 
+import importlib
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import regex
+from django.conf import settings
 
 from opus_app.apps.paraminfo.models import ParamInfo
 from opus_app.apps.search import views as search_views
@@ -261,3 +266,214 @@ def test__postgresql_order_by_places_nulls_as_mysql_does() -> None:
         ' upper("obs_pds"."bundle_id") ASC NULLS FIRST,"obs_pds"."bundle_id" ASC NULLS FIRST,'
         '"obs_general"."time1" DESC NULLS LAST'
     )
+
+
+# Highlighting the partial query in the choices
+
+
+class _SteppingClock:
+    """Stands in for `time.monotonic`, advancing a fixed step at every reading."""
+
+    def __init__(self, step: float) -> None:
+        self.now = 0.0
+        self.step = step
+
+    def monotonic(self) -> float:
+        """Return the time, then advance it by one step."""
+        reading = self.now
+        self.now += self.step
+        return reading
+
+
+@pytest.mark.parametrize(
+    ('choices', 'partial_query', 'qtype', 'expected'),
+    [
+        (['co-iss-n1', 'VIMS'], 'iss', 'contains', ['co-<b>iss</b>-n1', 'VIMS']),
+        (['ISS', 'iss iss'], 'iss', 'begins', ['<b>ISS</b>', '<b>iss</b> <b>iss</b>']),
+        (['a.b', 'axb'], 'a.b', 'contains', ['<b>a.b</b>', 'axb']),
+        (['co-iss', 'go-ssi'], '^co|ssi$', 'regex', ['<b>co</b>-iss', 'go-<b>ssi</b>']),
+        (['co-iss'], '(iss', 'regex', ['co-iss']),
+        ([12, 'x12'], '12', 'contains', [12, 'x12']),
+    ],
+    ids=['contains', 'case-and-repeats', 'literal-dot', 'regex', 'bad-regex', 'not-text'],
+)
+def test__highlighted_choices_within_the_time(
+    choices: list[Any], partial_query: str, qtype: str, expected: list[Any]
+) -> None:
+    """Each match is marked, or no choice is when the pattern or a choice will not match."""
+    assert search_views._highlighted_choices(choices, partial_query, qtype) == expected
+
+
+def test__highlighted_choices_out_of_time_are_returned_as_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no time to spend, every choice comes back as the database gave it."""
+    monkeypatch.setattr(settings, 'STRINGCHOICE_HIGHLIGHT_TIME_LIMIT', 0)
+    choices = ['co-iss-n1', 'co-iss-n2', 'go-ssi']
+    assert search_views._highlighted_choices(choices, 'iss', 'regex') == choices
+
+
+def test__highlighted_choices_share_one_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each choice is given what the earlier ones left, so the first choice's match fits and
+    the second's has no time, and then no choice is highlighted."""
+    monkeypatch.setattr(settings, 'STRINGCHOICE_HIGHLIGHT_TIME_LIMIT', 1000)
+    clock = _SteppingClock(0.6)
+    monkeypatch.setattr(search_views, 'time', clock)
+    choices = ['co-iss-n1', 'co-iss-n2']
+    assert search_views._highlighted_choices(choices, 'iss', 'contains') == choices
+    # The deadline and one reading per choice.
+    assert clock.now == pytest.approx(1.8)
+
+
+def test__highlighted_choices_a_timed_out_match_leaves_every_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A match that raises the regex module's TimeoutError partway leaves no choice marked."""
+    timeouts: list[float] = []
+
+    class TimingOutPattern:
+        """Highlights its first choice and runs out of time on the second."""
+
+        def sub(self, repl: str, text: str, *, timeout: float) -> str:
+            """Put the whole text in the replacement, or raise TimeoutError once a choice has
+            been marked."""
+            timeouts.append(timeout)
+            if len(timeouts) > 1:
+                raise TimeoutError('regex timed out')
+            return repl.replace('\\1', text)
+
+    stand_in = SimpleNamespace(
+        compile=lambda *_, **__: TimingOutPattern(), IGNORECASE=regex.IGNORECASE, V1=regex.V1
+    )
+    monkeypatch.setattr(search_views, 'regex', stand_in)
+    choices = ['iss', 'iss', 'iss']
+    assert search_views._highlighted_choices(choices, 'iss', 'contains') == choices
+    assert len(timeouts) == 2
+
+
+# What a highlighting pattern may cost to compile
+
+
+@pytest.mark.parametrize(
+    ('pattern_text', 'units'),
+    [
+        ('a{10}b{10}', 1000),
+        ('(?:a{2}){3}', 66),
+        ('a{2,100}', 16),
+        ('a{5,}', 25),
+        ('a{,101}', 7),
+        ('a{0}b{5}', 40),
+        ('a{0010}b{3}', 330),
+        ('[a-z]{3}', 54),
+        ('\\p{L}{2}', 36),
+        ('[{3}]', 45),
+        ('a{ 101 }', 8),
+        ('(?<=x)a', 7),
+        ('(?x)a', None),
+        ('(?ix:a)', None),
+    ],
+    ids=[
+        'sequential',
+        'nested',
+        'minimum-of-two',
+        'open-maximum',
+        'no-minimum',
+        'zero-counts-as-one',
+        'leading-zeros',
+        'set',
+        'property',
+        'brace-in-a-set',
+        'not-a-repeat',
+        'lookbehind',
+        'verbose',
+        'scoped-verbose',
+    ],
+)
+def test__compile_units(
+    monkeypatch: pytest.MonkeyPatch, pattern_text: str, units: int | None
+) -> None:
+    """The minimums' product times the length and the weighted sets and properties."""
+    monkeypatch.setattr(search_views, '_HIGHLIGHT_ATOM_WEIGHT', 10)
+    assert search_views._compile_units(pattern_text) == units
+
+
+@pytest.mark.parametrize(
+    'pattern_text',
+    ['a{10}b{10}c{2}', 'a{100000000000000000000000}', '[a-z]{3}[a-z]{3}[a-z]{3}'],
+    ids=['product', 'wide-number', 'sets'],
+)
+def test__compile_units_past_the_limit(monkeypatch: pytest.MonkeyPatch, pattern_text: str) -> None:
+    """A pattern past the limit is reported past it, however far the scan went."""
+    monkeypatch.setattr(search_views, '_HIGHLIGHT_ATOM_WEIGHT', 10)
+    monkeypatch.setattr(search_views, '_HIGHLIGHT_COMPILE_LIMIT', 1000)
+    units = search_views._compile_units(pattern_text)
+    assert units is not None
+    assert units > 1000
+
+
+@pytest.mark.parametrize(
+    'pattern_text',
+    [
+        '\\d{10}_\\d{10}',
+        '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}',
+        '(?<=data/\\d{10}_\\d{10}/)N\\d{10}',
+        '\\d{10}\\d{10}\\d{10}',
+        '.{0,100}x.{0,100}y.{0,100}z.{0,100}',
+        'co-iss-n[0-9]{10}_[0-9]{10}',
+    ],
+    ids=['two-numbers', 'timestamp', 'lookbehind', 'three-numbers', 'wide-gaps', 'sets'],
+)
+def test__ordinary_patterns_are_within_the_compile_limit(pattern_text: str) -> None:
+    """Patterns of the kind the autocomplete is given are compiled and highlighted."""
+    units = search_views._compile_units(pattern_text)
+    assert units is not None
+    assert units <= search_views._HIGHLIGHT_COMPILE_LIMIT
+
+
+def test__a_pattern_over_the_compile_limit_is_not_compiled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Choices are returned as given, and the regex module is never asked to compile."""
+    compiled: list[str] = []
+    stand_in = SimpleNamespace(
+        compile=lambda text, *_, **__: compiled.append(text),
+        IGNORECASE=regex.IGNORECASE,
+        V1=regex.V1,
+    )
+    monkeypatch.setattr(search_views, 'regex', stand_in)
+    monkeypatch.setattr(search_views, '_HIGHLIGHT_COMPILE_LIMIT', 200)
+    choices = ['aaaa', 'baaa']
+    assert search_views._highlighted_choices(choices, '(?:a{2}){51}', 'regex') == choices
+    assert compiled == []
+
+
+def test__a_pattern_within_the_compile_limit_is_highlighted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pattern within the limit is highlighted as any other."""
+    monkeypatch.setattr(search_views, '_HIGHLIGHT_COMPILE_LIMIT', 200)
+    choices = ['n1460961026', 'n14']
+    assert search_views._highlighted_choices(choices, 'n(?:\\d{5}){2}', 'regex') == [
+        '<b>n1460961026</b>',
+        'n14',
+    ]
+
+
+def test__a_literal_query_with_braces_is_highlighted() -> None:
+    """A literal query's braces are escaped, so its numbers are not read as repeats."""
+    choices = ['x{100000000}y', 'xy']
+    assert search_views._highlighted_choices(choices, '{100000000}', 'contains') == [
+        'x<b>{100000000}</b>y',
+        'xy',
+    ]
+
+
+def test__highlighting_keeps_no_compiled_pattern() -> None:
+    """The regex module's own cache holds no pattern compiled for highlighting."""
+    pattern_cache = importlib.import_module('regex._main')._cache
+    pattern_text = 'iss-highlighting-cache-probe'
+    choices = [f'co-{pattern_text}']
+    assert search_views._highlighted_choices(choices, pattern_text, 'regex') == [
+        f'co-<b>{pattern_text}</b>'
+    ]
+    assert [key for key in pattern_cache if key[0] == f'({pattern_text})'] == []

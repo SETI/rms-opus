@@ -91,6 +91,29 @@ log = logging.getLogger(__name__)
 # How many regular expressions the server accepted each process remembers.
 _REGEX_CACHE_SIZE = 1024
 
+# The most a highlighting pattern may cost to compile, in units of _compile_units. The
+# regex module compiles a counted repeat by writing out at most as many copies of what it
+# repeats as the repeat's minimum, and with sets weighted by _HIGHLIGHT_ATOM_WEIGHT no
+# construct costs more than about a kilobyte per unit, so compiling holds at most about
+# this many kilobytes.
+_HIGHLIGHT_COMPILE_LIMIT = 100_000
+
+# How many units one expensive atom counts for beyond its characters. A character set may
+# be written out in full, at up to some forty kilobytes a copy; each "[", and each "\p"
+# and "\P", counts as one such atom.
+_HIGHLIGHT_ATOM_WEIGHT = 100
+
+# A counted repeat ({n}, {n,} or {n,m}, and {,m}), read from a pattern's text, with its
+# minimum as the first group. An escaped brace, or one in a set, is read as a repeat too.
+_COUNTED_REPEAT = re.compile(r'\{([0-9]*)(?:,[0-9]*)?\}')
+
+# Where an expensive atom may start: a set, or a property.
+_EXPENSIVE_ATOM = re.compile(r'\[|\\[pP]')
+
+# Inline flags that turn on verbose mode, in which a counted repeat's numbers may hold
+# whitespace and comments that _COUNTED_REPEAT does not read.
+_VERBOSE_FLAGS = re.compile(r'\(\?[0-9A-Za-z^-]*x[0-9A-Za-z^-]*[:)]')
+
 # How many rows a search's build writes before the planner's statistics of
 # search_results.search_id are refreshed after it
 # (sql_dialect.SQLDialect.refresh_planner_statistics). Under it the planner's
@@ -169,7 +192,8 @@ def api_string_search_choices(request: HttpRequest, slug: str, *, api_code: int)
          "reqno": N}
 
     The portion of each choice selected by the partial search is highlighted
-    with <b>...</b>.
+    with <b>...</b>, unless highlighting runs out of its time
+    (`_highlighted_choices`), when no choice is.
 
     full_search is true if the search was so large that it either exceeded the
     query timeout or the maximum count allowed, thus requiring the results
@@ -402,22 +426,7 @@ def api_string_search_choices(request: HttpRequest, slug: str, *, api_code: int)
 
         final_results = [x[0] for x in final_results]
         if partial_query:
-            esc_partial_query = partial_query
-            if query_qtype != 'regex':
-                # Note - there is no regex.escape function available
-                esc_partial_query = re.escape(partial_query)
-            try:
-                # We have to catch all random exceptions here because the
-                # compile may fail if the user gives a regex that is bad for
-                # the regex library but wasn't caught by _valid_regex
-                # because the database server accepted it
-                pattern = regex.compile(f'({esc_partial_query})', regex.IGNORECASE | regex.V1)
-                final_results = [pattern.sub('<b>\\1</b>', x) for x in final_results]
-            except Exception:
-                # Match highlighting is cosmetic. A query that will not compile as a
-                # regular expression leaves the text unhighlighted rather than failing
-                # the search the user asked for.
-                pass  # nosec B110
+            final_results = _highlighted_choices(final_results, partial_query, query_qtype)
 
     if len(final_results) > limit:
         final_results = final_results[:limit]
@@ -431,6 +440,84 @@ def api_string_search_choices(request: HttpRequest, slug: str, *, api_code: int)
     cache.set(cache_key, result)
     result['reqno'] = reqno
     return json_response(result)
+
+
+def _highlighted_choices(choices: list[Any], partial_query: str, qtype: str) -> list[Any]:
+    """Return the choices with the text the partial query matches in each marked by <b>.
+
+    The query is read as a pattern of the ``regex`` module, ignoring case, when the query
+    type is ``regex``, and as literal text otherwise; each match becomes ``<b>match</b>``.
+    Highlighting is cosmetic, so it never fails the request: the choices are returned as
+    they were given, every one of them, when the pattern does not compile, when a choice
+    cannot be matched, or when compiling and matching take longer than
+    ``settings.STRINGCHOICE_HIGHLIGHT_TIME_LIMIT`` milliseconds. That time is one budget
+    for the pattern and every choice together, so the number of choices does not
+    multiply it. Compiling cannot be stopped once begun, so a pattern that may cost more
+    than `_HIGHLIGHT_COMPILE_LIMIT` units to compile (`_compile_units`), or whose cost the
+    scan cannot bound, is not compiled at all, and the choices are returned as they were
+    given. No compiled pattern is kept past the call.
+
+    Parameters:
+        choices: The choices the database returned.
+        partial_query: What the caller typed, which is not empty.
+        qtype: The query type the choices were matched by.
+
+    Returns:
+        Every choice highlighted, or the choices as they were given.
+    """
+    pattern_text = partial_query if qtype == 'regex' else re.escape(partial_query)
+    units = _compile_units(pattern_text)
+    if units is None or units > _HIGHLIGHT_COMPILE_LIMIT:
+        return choices
+    deadline = time.monotonic() + settings.STRINGCHOICE_HIGHLIGHT_TIME_LIMIT / 1000
+    try:
+        pattern = regex.compile(
+            f'({pattern_text})', regex.IGNORECASE | regex.V1, cache_pattern=False
+        )
+        # A match given no time left raises TimeoutError, and so does one the time left
+        # cuts short.
+        return [pattern.sub('<b>\\1</b>', x, timeout=deadline - time.monotonic()) for x in choices]
+    except Exception:
+        # The database accepted the pattern, which may still be one the regex module
+        # refuses or takes too long over; the choices themselves are unaffected.
+        return choices
+
+
+def _compile_units(pattern_text: str) -> int | None:
+    """Return how much a pattern may cost to compile, in units, or None if it is unbounded.
+
+    The pattern's text is scanned rather than parsed. The units are P * (L + W * C): P is
+    the product of the minimum of every counted repeat (``{n}``, ``{n,}``, ``{n,m}``;
+    ``{,m}`` and a minimum of 0 count as 1), nested or not; L is the text's length; C is
+    the number of ``[``, ``\\p`` and ``\\P`` in it; and W is `_HIGHLIGHT_ATOM_WEIGHT`.
+    Repeats one after another are multiplied as if nested, and an escaped brace or
+    bracket counts too, so the units are never fewer than compiling writes out, and may
+    be more. A pattern that turns on verbose mode, whose repeats the scan cannot read,
+    has no bound.
+
+    Parameters:
+        pattern_text: The pattern, as the ``regex`` module is to compile it.
+
+    Returns:
+        The units, or once they pass `_HIGHLIGHT_COMPILE_LIMIT` some number past it, as
+        the scan stops there; None for a pattern in verbose mode.
+    """
+    if _VERBOSE_FLAGS.search(pattern_text):
+        return None
+    per_copy = len(pattern_text) + _HIGHLIGHT_ATOM_WEIGHT * len(
+        _EXPENSIVE_ATOM.findall(pattern_text)
+    )
+    widest = len(str(_HIGHLIGHT_COMPILE_LIMIT))
+    units = per_copy
+    for repeat in _COUNTED_REPEAT.finditer(pattern_text):
+        minimum = repeat.group(1).lstrip('0')
+        # A minimum wider than the limit is past it, and is not converted at any length.
+        if len(minimum) > widest:
+            return _HIGHLIGHT_COMPILE_LIMIT + 1
+        units *= max(1, int(minimum or '0'))
+        if units > _HIGHLIGHT_COMPILE_LIMIT:
+            break
+    return units
 
 
 def string_choices_cache_key(
@@ -1494,8 +1581,27 @@ def _stamp_last_used(search_id: int) -> bool:
 # multiple, database lookups each time it's called. Thus we cache the results.
 # We don't use the functools @lru_cache decorator because we need to make
 # each return a distinct copy of the ParamInfo, because multiple callers
-# mutate the structure after its returned.
-_PARAMINFO_CACHE: dict[Any, Any] = {}
+# mutate the structure after its returned. A slug is the caller's text, so only the
+# rows' own spellings are kept (_remember_param_info), which bounds the keys by
+# param_info.
+_PARAMINFO_CACHE: dict[tuple[str, str], ParamInfo] = {}
+
+
+def _remember_param_info(key: tuple[str, str], pi: ParamInfo) -> None:
+    """Cache the row a slug resolved to, if the slug is one of the row's own spellings.
+
+    The database compares slugs in a collation that ignores case and accents, so endless
+    spellings of a slug find the same row. One is cached when, less any trailing ``1`` or
+    ``2``, it is the row's ``slug`` or ``old_slug`` less theirs; any other spelling is
+    looked up afresh each time.
+
+    Parameters:
+        key: The slug as given and the source it was looked up for.
+        pi: The row it resolved to.
+    """
+    spellings = {strip_numeric_suffix(spelling) for spelling in (pi.slug, pi.old_slug) if spelling}
+    if strip_numeric_suffix(key[0]) in spellings:
+        _PARAMINFO_CACHE[key] = pi
 
 
 @overload
@@ -1592,13 +1698,13 @@ def get_param_info_by_slug(
                     desired_units,
                 )
                 desired_units = None
-            _PARAMINFO_CACHE[key] = pi
+            _remember_param_info(key, pi)
             return copy.copy(pi), desired_units
 
         if source == 'search':
             if slug[-1] in ('1', '2'):
                 # Search slug has 1/2, param_info has 1/2 - all is good
-                _PARAMINFO_CACHE[key] = pi
+                _remember_param_info(key, pi)
                 return copy.copy(pi)
             # For a single-column range, the slug we were given MUST end
             # in a '1' or '2' - but for non-range types, it's OK to not
@@ -1609,7 +1715,7 @@ def get_param_info_by_slug(
                 # We are missing the numeric suffix - import error
                 return None
 
-        _PARAMINFO_CACHE[key] = pi
+        _remember_param_info(key, pi)
         return copy.copy(pi)
 
     # For widgets, if this is a multi-column range, return the version with
@@ -1625,7 +1731,7 @@ def get_param_info_by_slug(
             except ParamInfo.DoesNotExist:
                 pass
         if pi:
-            _PARAMINFO_CACHE[key] = pi
+            _remember_param_info(key, pi)
             return copy.copy(pi)
 
     # Q-types can never have a '1' or '2' suffix, but the database entries
@@ -1641,7 +1747,7 @@ def get_param_info_by_slug(
             except ParamInfo.DoesNotExist:
                 pass
         if pi:
-            _PARAMINFO_CACHE[key] = pi
+            _remember_param_info(key, pi)
             return copy.copy(pi)
 
     # Searching on a single-column range is done with '1' or '2' suffixes
@@ -1662,10 +1768,8 @@ def get_param_info_by_slug(
             if form_type not in settings.RANGE_FORM_TYPES:
                 # Whoops! It's not a range, but we have a numeric suffix.
                 return None
-            _PARAMINFO_CACHE[key] = pi
+            _remember_param_info(key, pi)
             return copy.copy(pi)
-
-    _PARAMINFO_CACHE[key] = None
 
     log.error('get_param_info_by_slug: Slug "%r" source "%r" not found', slug, source)
 

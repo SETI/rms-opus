@@ -85,10 +85,26 @@ PostgreSQL the column cast to text. The choices read from a column the model dec
 text (:func:`~opus_app.apps.tools.db_utils.is_text_column`) are strings on both brands.
 
 **The matched portion is highlighted** by re-applying the user's pattern to each
-suggestion. It uses the third-party ``regex`` module rather than :mod:`re`, because that
-is closer to ICU, whose syntax a string search's regular expression is written in; and a
-pattern that fails to compile here is swallowed, because the highlighting is cosmetic and
-the results are not.
+suggestion (``_highlighted_choices``). It uses the third-party ``regex`` module rather
+than :mod:`re`, because that is closer to ICU, whose syntax a string search's regular
+expression is written in. The highlighting is cosmetic and the results are not, so it
+never fails the request: a pattern that fails to compile here leaves every suggestion
+unhighlighted, and so does running out of time. The pattern is the user's own, and the
+number of suggestions is the caller's ``limit``, so compiling the pattern and matching
+every suggestion share one budget of ``STRINGCHOICE_HIGHLIGHT_TIME_LIMIT`` milliseconds;
+each match is given what is left of it, through the ``regex`` module's ``timeout``, and a
+match that runs out raises :exc:`TimeoutError`. Compiling takes no time limit, and the
+``regex`` module may compile a counted repeat (``{n}``, ``{n,}`` or ``{n,m}``) by writing
+out as many copies of what it repeats as the repeat's minimum, so a short pattern of
+nested repeats can take long and much memory to compile; a copy of a character set can
+cost far more than a copy of a character. Before compiling, ``_compile_units`` scans the
+pattern's text for a bound on that cost: the product of every counted repeat's minimum,
+nested or not, times the text's length plus a weight (``_HIGHLIGHT_ATOM_WEIGHT``) for
+each ``[``, ``\p`` and ``\P``. A pattern over ``_HIGHLIGHT_COMPILE_LIMIT``, or one that
+turns on verbose mode, whose repeats the scan cannot read, leaves every suggestion
+unhighlighted without compiling. The pattern is compiled with ``cache_pattern=False``,
+so it is not kept after the request. An answer left unhighlighted is cached like any
+other.
 
 Results are cached in the Django cache, under a key
 (:func:`~opus_app.apps.search.views.string_choices_cache_key`) whose variable part is the
@@ -448,9 +464,14 @@ written with a previous spelling resolves.
 very often and each call costs at least one database query. Three properties of that
 cache matter:
 
-* It caches **misses** as well as hits, so an unknown slug is cheap the second time.
-* It is **never cleared and never bounded**. There is no invalidation path anywhere in
-  the repository, so a change to ``param_info`` needs the worker processes restarted; see
+* It keeps **only the rows' own spellings**. The slug is the caller's text, and the
+  server compares slugs in a collation that ignores case and accents, so endless
+  spellings find the same row. A slug is kept when, less any trailing ``1`` or ``2``, it
+  is the row's ``slug`` or ``old_slug`` less theirs, which bounds the cache by
+  ``param_info``. Any other spelling, and a slug that names nothing, is looked up afresh
+  on every call, as on a worker's first.
+* It is **never cleared**. There is no invalidation path anywhere in the repository, so a
+  change to ``param_info`` needs the worker processes restarted; see
   :ref:`user_guide_deployment_after_import`.
 * It is a plain dictionary rather than an :func:`functools.lru_cache`, because several
   callers **mutate** the row they are given, so each needs its own copy.
