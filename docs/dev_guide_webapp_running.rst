@@ -210,8 +210,14 @@ The on-disk directory is ``src/opus_app/static/``; **the public URL prefix is**
 server configuration.
 
 A development installation serves them through Django's staticfiles app and needs no
-further step. A server gathers them into one directory that the web server serves
-directly::
+further step. ``runserver`` is OPUS's own (``opus_app.apps.tools``, listed before
+``django.contrib.staticfiles`` so that its command is the one Django runs): it serves
+each static file as staticfiles' does, marked ``Cache-Control: no-cache``. Without it a
+browser may keep using a script it has cached after the checkout changes branch,
+because the version suffix on the script URLs changes only when the distribution is
+reinstalled; with it the browser asks again on every load, and an unchanged file is
+answered 304 Not Modified. A server gathers them into one directory that the web server
+serves directly::
 
     OPUS_CONFIG=/opt/opus/opus.toml opus_manage collectstatic --noinput
 

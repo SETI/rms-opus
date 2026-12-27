@@ -264,6 +264,9 @@ TEMPLATES = [
 ]
 
 INSTALLED_APPS = [
+    # Before django.contrib.staticfiles, whose runserver its own replaces: Django gives a
+    # command name to the application listed first.
+    'opus_app.apps.tools',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -281,7 +284,6 @@ INSTALLED_APPS = [
     'opus_app.apps.results',
     'opus_app.apps.ui',
     'opus_app.apps.cart',
-    'opus_app.apps.tools',
 ]
 
 if _has_memcache:  # pragma: no cover
