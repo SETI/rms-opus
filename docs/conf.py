@@ -184,6 +184,8 @@ REFERENCE_ALIASES = {
     'django.http.request.HttpRequest': 'django.http.HttpRequest',
     'HttpResponse': 'django.http.HttpResponse',
     'django.http.response.HttpResponse': 'django.http.HttpResponse',
+    'FileResponse': 'django.http.FileResponse',
+    'django.http.response.FileResponse': 'django.http.FileResponse',
     'Http404': 'django.http.Http404',
     'django.http.response.Http404': 'django.http.Http404',
     'django.db.models.base.Model': 'django.db.models.Model',
@@ -268,6 +270,11 @@ nitpick_ignore = [
     # methods but not the class, so its inventory has no entry for either spelling.
     ('py:class', 'OrderBy'),
     ('py:class', 'django.db.models.expressions.OrderBy'),
+    # The bases of OPUS's runserver. Django documents the staticfiles runserver command
+    # and what it does, but neither its command class nor the handler it serves static
+    # files through, so its inventory has no entry for either.
+    ('py:class', 'django.contrib.staticfiles.handlers.StaticFilesHandler'),
+    ('py:class', 'django.contrib.staticfiles.management.commands.runserver.Command'),
 ]
 
 nitpick_ignore_regex: list[tuple[str, str]] = []

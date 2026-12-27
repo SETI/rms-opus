@@ -20,8 +20,12 @@ What is worth pinning, and why:
 * **Each table is read once.** That is the point of the module.
 * **A refused regular expression is asked again.** The server refuses a pattern and a
   dropped connection the same way, so only acceptances are remembered.
+* **The slug cache keeps only the rows' own spellings.** A slug is the caller's text, and
+  the server's collation finds a row for endless spellings of it, so a spelling no row
+  holds, or a slug that names nothing, is looked up afresh rather than kept.
 """
 
+import logging
 from collections.abc import Iterable, Iterator
 from typing import Any
 
@@ -572,3 +576,117 @@ def test__a_suffixed_search_slug_is_looked_up_once(monkeypatch: pytest.MonkeyPat
     assert second is not None
     assert first is not second
     assert manager.queries == 1
+
+
+# The slug cache keeps only the spellings the rows hold
+
+
+class FoldingSlugManager:
+    """Stands in for `ParamInfo.objects`, matching a slug without regard to case, as the
+    database's collation does."""
+
+    def __init__(self) -> None:
+        self.queries = 0
+        self.rows = [
+            ParamInfo(
+                category_name='obs_general',
+                name='time1',
+                slug='time1',
+                old_slug='timesec1',
+                form_type='RANGE',
+            ),
+            ParamInfo(
+                category_name='obs_general',
+                name='observation_duration',
+                slug='observationduration',
+                form_type='RANGE',
+            ),
+        ]
+
+    def get(self, **lookup: str) -> ParamInfo:
+        """Return the row whose slug or old slug, as named, folds to the value's."""
+        self.queries += 1
+        ((column, value),) = lookup.items()
+        for row in self.rows:
+            stored = getattr(row, column)
+            if stored is not None and stored.casefold() == value.casefold():
+                return row
+        raise ParamInfo.DoesNotExist
+
+
+@pytest.fixture
+def folding_slugs(monkeypatch: pytest.MonkeyPatch) -> FoldingSlugManager:
+    """Serve `FoldingSlugManager`'s rows as ``param_info``, with an empty slug cache."""
+    manager = FoldingSlugManager()
+    monkeypatch.setattr(ParamInfo, 'objects', manager)
+    monkeypatch.setattr(search_views, '_PARAMINFO_CACHE', {})
+    return manager
+
+
+@pytest.mark.parametrize(
+    ('slug', 'source', 'name'),
+    [
+        ('time1', 'search', 'time1'),
+        ('time1', 'col', 'time1'),
+        ('timesec1', 'search', 'time1'),
+        ('time', 'widget', 'time1'),
+        ('time', 'qtype', 'time1'),
+        ('observationduration1', 'search', 'observation_duration'),
+    ],
+    ids=['slug', 'column', 'old-slug', 'widget', 'qtype', 'single-column-range'],
+)
+def test__a_rows_own_spelling_is_cached(
+    folding_slugs: FoldingSlugManager, slug: str, source: str, name: str
+) -> None:
+    """A slug a row spells resolves to that row and is looked up once."""
+    first = search_views.get_param_info_by_slug(slug, source)
+    queries = folding_slugs.queries
+    second = search_views.get_param_info_by_slug(slug, source)
+    assert first is not None
+    assert first.name == name
+    assert second is not None
+    assert second.name == name
+    assert folding_slugs.queries == queries
+    assert list(search_views._PARAMINFO_CACHE) == [(slug, source)]
+
+
+def test__a_folded_spelling_resolves_but_is_not_cached(folding_slugs: FoldingSlugManager) -> None:
+    """A spelling the collation matches finds the row each time, and adds no entry."""
+    first = search_views.get_param_info_by_slug('TIME1', 'search')
+    queries = folding_slugs.queries
+    second = search_views.get_param_info_by_slug('TIME1', 'search')
+    assert first is not None
+    assert first.name == 'time1'
+    assert second is not None
+    assert second.name == 'time1'
+    assert folding_slugs.queries == 2 * queries
+    assert search_views._PARAMINFO_CACHE == {}
+
+
+@pytest.mark.parametrize(
+    ('slug', 'source', 'queries'),
+    [
+        ('nosuchslug', 'col', 2),
+        ('nosuchslug', 'search', 2),
+        ('nosuchslug1', 'search', 4),
+        ('nosuchslug', 'widget', 4),
+        ('nosuchslug', 'qtype', 4),
+    ],
+    ids=['column', 'search', 'search-suffix', 'widget', 'qtype'],
+)
+def test__an_unknown_slug_adds_no_entry(
+    folding_slugs: FoldingSlugManager,
+    caplog: pytest.LogCaptureFixture,
+    slug: str,
+    source: str,
+    queries: int,
+) -> None:
+    """An unknown slug is logged and looked up afresh each time, and the cache stays empty."""
+    with caplog.at_level(logging.ERROR):
+        assert search_views.get_param_info_by_slug(slug, source) is None
+        assert search_views.get_param_info_by_slug(slug, source) is None
+    assert folding_slugs.queries == 2 * queries
+    assert search_views._PARAMINFO_CACHE == {}
+    assert [record.getMessage() for record in caplog.records] == 2 * [
+        f'get_param_info_by_slug: Slug "{slug!r}" source "{source!r}" not found'
+    ]

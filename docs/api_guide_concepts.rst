@@ -129,6 +129,8 @@ Strings can be searched using the following query types:
 * **matches**: the search string is exactly equal to the metadata string.
 * **excludes**: the search string does *not* appear anywhere in the metadata string.
 * **regex**: the metadata string matches the given `regular expression <http://userguide.icu-project.org/strings/regexp>`__.
+  Depending on the database the site uses, a few advanced constructs, such as back
+  references, possessive quantifiers and atomic groups, may not be accepted.
 
 Range Fields
 ^^^^^^^^^^^^
