@@ -308,14 +308,15 @@ PostgreSQL's settings
        index scan more likely. It allocates nothing. The default is 4 GiB.
    * - ``max_wal_size``
      - import
-     - Import: larger than the default, 1 GiB, until the server's log no longer warns
-       that checkpoints come too often. Serve only: the default
+     - Import: ``4GB`` to start, raised while the server's log still warns that
+       checkpoints come too often. Serve only: the default, 1 GiB
      - How far the write-ahead log may grow between automatic checkpoints. An import
        writes far more than 1 GiB, and each checkpoint it fills the log to flushes every
        changed page to disk; a larger log means fewer of them. The server writes a
        message to its log when checkpoints caused by a full log come closer together
        than ``checkpoint_warning``, 30 seconds by default, which says the setting ought
-       to be raised. A larger ``shared_buffers`` usually wants a larger one too.
+       to be raised. A larger ``shared_buffers`` usually wants a larger one too. The
+       cost is disk: the write-ahead log may grow to about this size.
    * - ``synchronous_commit``
      - import
      - Import only: ``off``. A server that also serves: the default, ``on``
