@@ -695,8 +695,10 @@ def api_create_download(
     # stubs ask for a `Literal`, and `HttpResponse` is file-like enough for both
     # libraries at run time without matching the file protocols the stubs ask for
     # (zipfile wants a `write` that returns a byte count, and tarfile's protocol
-    # also lists `read` and `seek`). Hence the ignores on the archive calls in the
-    # rest of this function.
+    # also lists `read` and `seek`). Hence the ignores on the four calls that open
+    # the archive. mypy types each of those calls as `Any` and narrows
+    # `archive_file` to it, so the `write` and `add` calls below, each valid only
+    # in its own branch, are not checked and need no ignores.
     archive_file: zipfile.ZipFile | tarfile.TarFile
     # Add each file to the new archive file and create a manifest too
     if return_directly:
@@ -802,9 +804,9 @@ def api_create_download(
                         if not url_file_only:
                             try:
                                 if fmt == 'zip':
-                                    archive_file.write(path, arcname=filename)  # type: ignore[union-attr]  # zip branch; see the note above
+                                    archive_file.write(path, arcname=filename)
                                 else:
-                                    archive_file.add(path, arcname=filename)  # type: ignore[union-attr]  # tar branch; see the note above
+                                    archive_file.add(path, arcname=filename)
                             except Exception:  # pragma: no cover - internal error
                                 log.exception(
                                     'api_create_download threw exception for '
@@ -828,13 +830,13 @@ def api_create_download(
     manifest_fp.close()
     url_fp.close()
     if fmt == 'zip':
-        archive_file.write(manifest_file_name, arcname='manifest.csv')  # type: ignore[union-attr]  # zip branch; see the note above
-        archive_file.write(csv_file_name, arcname='data.csv')  # type: ignore[union-attr]  # zip branch; see the note above
-        archive_file.write(url_file_name, arcname='urls.txt')  # type: ignore[union-attr]  # zip branch; see the note above
+        archive_file.write(manifest_file_name, arcname='manifest.csv')
+        archive_file.write(csv_file_name, arcname='data.csv')
+        archive_file.write(url_file_name, arcname='urls.txt')
     else:
-        archive_file.add(manifest_file_name, arcname='manifest.csv')  # type: ignore[union-attr]  # tar branch; see the note above
-        archive_file.add(csv_file_name, arcname='data.csv')  # type: ignore[union-attr]  # tar branch; see the note above
-        archive_file.add(url_file_name, arcname='urls.txt')  # type: ignore[union-attr]  # tar branch; see the note above
+        archive_file.add(manifest_file_name, arcname='manifest.csv')
+        archive_file.add(csv_file_name, arcname='data.csv')
+        archive_file.add(url_file_name, arcname='urls.txt')
     archive_file.close()
 
     os.remove(csv_file_name)
