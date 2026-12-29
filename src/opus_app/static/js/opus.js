@@ -775,6 +775,13 @@ var opus = {
             o_widgets.attachStringDropdownToInput();
         });
 
+        // A scroll position still waiting to be written was meant for the history
+        // entry being left, so Back and Forward drop it rather than let it replace
+        // the entry they arrive at.
+        $(window).on("popstate", function() {
+            o_hash.replaceURLFromCurrentHash.cancel();
+        });
+
         // Support for tooltips on touch screens
         $(window).on("touchstart", function () {
             // The DOM may have changed since the last touch, so remove

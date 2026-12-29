@@ -273,6 +273,10 @@ var o_hash = {
      * this on every scroll event, and browsers limit how often the History API
      * may be called (WebKit throws once the limit is passed), so the write is
      * throttled; the trailing call writes the position scrolling stopped at.
+     * The URL is therefore behind the scroll position while a trailing call
+     * waits: `o_browse.getDetailURL()`, which copies the hash into a link,
+     * takes the scroll positions from `opus.prefs`, and Back and Forward
+     * call `cancel()` so the call does not replace the entry they select.
      * @returns {void}
      */
     replaceURLFromCurrentHash: _.throttle(function() {
